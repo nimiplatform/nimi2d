@@ -30,7 +30,7 @@ export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
 
 const value = z.number().min(0).max(1);
 const identifier = z.string().regex(/^p\d+$/);
-const slot = z.object({
+export const slot = z.strictObject({
   role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
   pivot: z.tuple([value, value]).optional(),
   width: z.number().min(0.7).max(1.5).optional(),
@@ -42,7 +42,7 @@ const stain = z.object({
   rect: z.tuple([value, value, value, value]).optional(),
   sample: z.object({ rgb: z.tuple([value, value, value]), tolerance: value }).optional(),
 });
-const motion = z.object({
+export const motion = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
   mouth: value,
@@ -125,10 +125,16 @@ export function classify(name: string): Role {
   return 'fixed';
 }
 
-export function structure(page: Page, edits: Edit[]) {
-  const bindings = new Map<string, Binding>(page.layers.map((l) => [l.id, { role: classify(l.name) }]));
+export function structure(
+  page: Page,
+  edits: Edit[],
+  initial?: { bindings: Map<string, Binding>; motion: Motion },
+) {
+  const bindings = new Map<string, Binding>(
+    initial?.bindings ?? page.layers.map((l) => [l.id, { role: classify(l.name) }]),
+  );
   const stains: Stain[] = [];
-  let motion = defaultMotion;
+  let motion = initial?.motion ?? defaultMotion;
   for (const edit of edits) {
     switch (edit.kind) {
       case 'bind':

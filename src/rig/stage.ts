@@ -1,3 +1,4 @@
+import type { Basis } from './document';
 import { parseGLB } from '../glb';
 import * as THREE from 'three';
 import { neckGap, type SeamLayer } from './seam';
@@ -18,17 +19,24 @@ import {
 } from './rig';
 
 type Part = { mesh: Mesh; joint: Joint; layer: Layer; map: HTMLCanvasElement };
-type Figure = { parts: Part[]; issues: string[]; page: Page; structure: Structure; changed: number };
+type Figure = {
+  parts: Part[];
+  basis: Basis;
+  issues: string[];
+  page: Page;
+  structure: Structure;
+  changed: number;
+};
 
 const topology = new WeakMap<HTMLCanvasElement, { width: number; mesh: Mesh }>();
-export function buildFigure(page: Page, structure: Structure): Figure {
+export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
-  const parts = page.layers.map((layer) => {
+  const parts = page.layers.map((layer, i) => {
     const joint = bind(layer);
     const { texture } = layer;
     const width = joint.width ?? 1;
-    let shape = topology.get(texture);
+    let shape = source && width === 1 ? { width, mesh: source.layers[i].mesh } : topology.get(texture);
     if (shape?.width !== width) {
       const { data } = pixels(texture);
       shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
@@ -91,7 +99,17 @@ export function buildFigure(page: Page, structure: Structure): Figure {
     }
     part.map = lens;
   }
-  return { page, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed };
+  const basis: Basis = source ?? {
+    motion: structure.motion,
+    layers: parts.map(({ layer: { id, name, x, y, w, h }, mesh }) => ({
+      id,
+      name,
+      bounds: [x, y, w, h],
+      mesh,
+      binding: structure.bindings.get(id)!,
+    })),
+  };
+  return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed };
 }
 
 function positions({ mesh, layer, joint }: Part, figure: Figure, pose: Pose, z: number) {

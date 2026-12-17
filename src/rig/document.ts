@@ -1,7 +1,54 @@
 import { z } from 'zod';
 import { sha256 } from '../glb';
 import { encode } from '../storage';
-import { editSchema, type Edit } from './rig';
+import { editSchema, slot, motion, type Page, type Edit } from './rig';
+
+const meshSchema = z
+  .strictObject({
+    rest: z.array(z.number().min(-32768).max(32768)).min(6).max(2048),
+    uv: z.array(z.number().min(0).max(1)).min(6).max(2048),
+    triangles: z.array(z.int().nonnegative()).min(3).max(6144),
+  })
+  .refine(
+    (m) =>
+      m.rest.length === m.uv.length &&
+      m.uv.length % 2 === 0 &&
+      m.triangles.length % 3 === 0 &&
+      m.triangles.every((i) => 2 * i < m.uv.length),
+    { message: '网格索引无效' },
+  );
+
+const basis = z.strictObject({
+  motion,
+  layers: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^p[0-9]+$/),
+        name: z.string().max(512),
+        bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+        binding: slot,
+        mesh: meshSchema,
+      }),
+    )
+    .min(2)
+    .max(128),
+});
+export type Basis = z.infer<typeof basis>;
+export function matchBasis(page: Page, source: Basis) {
+  if (source.layers.length !== page.layers.length) throw new Error('分层原稿数量与绑定不匹配');
+  const bindings = new Map<string, Basis['layers'][number]['binding']>();
+  for (const [i, entry] of source.layers.entries()) {
+    const layer = page.layers[i];
+    if (
+      layer.id !== entry.id ||
+      layer.name !== entry.name ||
+      entry.bounds.some((v, k) => [layer.x, layer.y, layer.w, layer.h][k] !== v)
+    )
+      throw new Error('原稿与已保存的绑定错位，请核对 ' + entry.name);
+    bindings.set(entry.id, entry.binding);
+  }
+  return { bindings, motion: source.motion };
+}
 
 const schema = z.strictObject({
   format: z.literal('studio-layers-1'),
@@ -50,24 +97,24 @@ export function edit(doc: Document, action: Edit | 'undo' | 'redo'): Document {
 
 // A strictly sized JSON section followed by the immutable original. No
 // archive member paths, external references or executable project content.
-export function pack({ doc, bytes }: Work) {
-  const meta = encode(doc);
+export function pack({ doc, bytes, basis }: Work & { basis: Basis }) {
+  const meta = encode({ doc, basis });
   const packed = new Uint8Array(4 + meta.length + bytes.length);
-  if (meta.length > 4 * 1024 * 1024 || packed.length > 64 * 1024 * 1024)
+  if (meta.length > 12 * 1024 * 1024 || packed.length > 64 * 1024 * 1024)
     throw new Error('工程超过存档大小限制');
   new DataView(packed.buffer).setUint32(0, meta.length);
   packed.set(meta, 4);
   packed.set(bytes, 4 + meta.length);
   return packed;
 }
-export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work> {
+export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work & { basis: Basis }> {
   const n = new DataView(packed.buffer, packed.byteOffset, packed.length).getUint32(0);
-  if (n > 4 * 1024 * 1024 || 4 + n >= packed.length || packed.length > 64 * 1024 * 1024)
+  if (n > 12 * 1024 * 1024 || 4 + n >= packed.length || packed.length > 64 * 1024 * 1024)
     throw new Error('工程不完整');
-  const doc = schema.parse(
-    JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + n))),
-  );
+  const { doc, basis: saved } = z
+    .strictObject({ doc: schema, basis })
+    .parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + n))));
   const bytes = packed.slice(4 + n);
   if (doc.original !== (await sha256(bytes))) throw new Error('工程原稿发生变化，不能应用旧绑定');
-  return { doc, bytes };
+  return { doc, bytes, basis: saved };
 }

@@ -2,7 +2,7 @@ import { waitForNimiShell, type NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive } from '../storage';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
-import { edit, pack, start, unpack, type Work } from './document';
+import { edit, pack, start, unpack, matchBasis, type Work, type Basis } from './document';
 import { buildFigure, exportGLB, Stage } from './stage';
 import { duration, roles, sample, structure, type Edit, type Page, type Role, type Stain } from './rig';
 import * as ai from './illustrate';
@@ -39,7 +39,14 @@ function slider(
   return input;
 }
 type Figure = ReturnType<typeof buildFigure>;
-type Active = Work & { page: Page; figure: Figure; original: Figure; digest?: string; saved?: number };
+type Active = Work & {
+  basis: Basis;
+  page: Page;
+  figure: Figure;
+  original: Figure;
+  digest?: string;
+  saved?: number;
+};
 const projects = 'rig/projects/';
 function message(error: unknown) {
   if (
@@ -263,7 +270,11 @@ export function mountRigStudio(root: HTMLElement) {
     if (!current) return;
     try {
       const doc = edit(current.doc, action);
-      const figure = buildFigure(current.page, structure(current.page, doc.past));
+      const figure = buildFigure(
+        current.page,
+        structure(current.page, doc.past, current.original.structure),
+        current.basis,
+      );
       if (typeof action === 'object' && action.kind === 'shade' && figure.changed === current.figure.changed)
         throw new Error('选区没有变化，请检查范围和色差');
       current = { ...current, doc, figure };
@@ -411,11 +422,25 @@ export function mountRigStudio(root: HTMLElement) {
     describeSelection();
   };
 
-  async function prepare(work: Work, digest?: string): Promise<Active> {
+  async function prepare(work: Work & { basis?: Basis }, digest?: string): Promise<Active> {
     const page = await importArtwork(work.bytes, work.doc.kind);
-    const original = buildFigure(page, structure(page, []));
-    const figure = work.doc.past.length ? buildFigure(page, structure(page, work.doc.past)) : original;
-    return { ...work, page, figure, original, digest, saved: digest ? work.doc.revision : undefined };
+    const original = buildFigure(
+      page,
+      structure(page, [], work.basis ? matchBasis(page, work.basis) : undefined),
+      work.basis,
+    );
+    const figure = work.doc.past.length
+      ? buildFigure(page, structure(page, work.doc.past, original.structure), original.basis)
+      : original;
+    return {
+      ...work,
+      basis: original.basis,
+      page,
+      figure,
+      original,
+      digest,
+      saved: digest ? work.doc.revision : undefined,
+    };
   }
   function display(work: Active) {
     lifetime.signal.throwIfAborted();

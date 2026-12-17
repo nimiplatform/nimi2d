@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tint } from '../../src/rig/artwork';
-import { edit, start, unpack, pack } from '../../src/rig/document';
+import { edit, start, unpack, pack, matchBasis, type Basis } from '../../src/rig/document';
 import { neckGap, type SeamLayer } from '../../src/rig/seam';
 import {
   type Layer,
@@ -134,9 +134,25 @@ test('a portable work resumes corrections, redo and hand timing, rejects damaged
   const work = await start(Uint8Array.of(1, 2, 3, 4), 'artwork.svg', 'svg');
   let doc = edit(work.doc, { kind: 'motion', motion: { ...defaultMotion, blinkMs: 180 } });
   doc = edit(doc, { kind: 'shade', stain: { layers: ['p0', 'p2'], shade: 0.6, rect: [0.5, 0.1, 0.8, 0.6] } });
-  const packed = pack({ ...work, doc: edit(doc, 'undo') });
+  const basis: Basis = {
+    motion: defaultMotion,
+    layers: page.layers.map((l) => ({
+      id: l.id,
+      name: l.name,
+      bounds: [l.x, l.y, l.w, l.h],
+      binding: { role: classify(l.name) },
+      mesh: meshFor(l),
+    })),
+  };
+  const packed = pack({ ...work, basis, doc: edit(doc, 'undo') });
   const reopened = await unpack(packed);
   assert.equal(reopened.doc.id, doc.id);
+  assert.deepEqual(reopened.basis.layers[0].mesh, basis.layers[0].mesh);
+  const rig = matchBasis(page, reopened.basis);
+  assert.equal(rig.bindings.get('p0')!.role, 'sleeve');
+  assert.throws(() => matchBasis({ ...page, layers: [...page.layers].reverse() }, reopened.basis), /错位/);
+  reopened.basis.layers[0].mesh.triangles[0] = 2 ** 20;
+  await assert.rejects(unpack(pack(reopened)), /网格索引/);
   assert.equal(reopened.doc.revision, 4);
   assert.deepEqual(edit(reopened.doc, 'redo').past, doc.past);
   packed[packed.length - 1] ^= 1;
