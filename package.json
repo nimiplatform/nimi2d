@@ -1,0 +1,51 @@
+{
+  "name": "nimi2d",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.24.0 <25.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "scripts": {
+    "dev": "nimi-app dev --shell electron",
+    "dev:renderer": "vite --host 127.0.0.1 --port 1517 --strictPort",
+    "dev:shell": "nimi-app dev",
+    "init": "nimi-app init",
+    "sync": "nimi-app sync",
+    "check": "nimi-app check",
+    "test": "nimi-app test",
+    "test:app": "tsc --noEmit && tsx --test \"test/**/*.test.ts\"",
+    "app:build": "nimi-app build",
+    "pack": "nimi-app pack",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@pixiv/three-vrm": "3.6.1",
+    "@pixiv/three-vrm-animation": "3.6.1",
+    "three": "0.187.0",
+    "ag-psd": "^30.1.0",
+    "fflate": "^0.8.2",
+    "delaunator": "^5.0.1",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1",
+    "@types/node": "^24.19.5",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.2",
+    "@types/three": "^0.187.0",
+    "tsx": "^4.20.0"
+  },
+  "author": "Nimi"
+}

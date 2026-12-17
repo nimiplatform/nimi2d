@@ -1,0 +1,67 @@
+schema_version: 2
+app_id: ai.nimi.studio
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+locales:
+  en:
+    display_name: Nimi 2D Studio
+    summary: Animate your VRM, adjust the timing of a blink and export a listening motion. Turn layered artwork into an editable 2D rig.
+  zh:
+    display_name: Nimi 2D Studio
+    summary: 为 VRM 角色调整眨眼和倾听动作，导出 VRMA。用分层原画制作可编辑的二维角色。
+surface_tone: dark
+app_access:
+  - runtime.consume
+  - agent.work
+  - integration.provide
+ai_slots:
+  - slot_id: illustrate
+    capability_contract: image.generate
+    label: Character artwork
+    description: Create layered artwork from an approved reference image.
+    required: false
+storage_policy:
+  kind: nimi-mediated-default
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+      - modality: image
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: private
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+desktop:
+  window:
+    title_bar_style: hidden
+metadata:
+  icon: assets/app-icon.png
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:1517
