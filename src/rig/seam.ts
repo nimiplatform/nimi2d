@@ -65,3 +65,84 @@ export function neckGap(head: Box, layers: SeamLayer[]): number {
   }
   return widest;
 }
+
+type Surface = { layer: Box; image: SeamLayer['image'] };
+
+// Measure overlap on the original painted surfaces, excluding hair and skin
+// on the moving arm. Pin only the inner seam. The cuff and outer edge remain
+// free, including when the author changes the width and topology.
+export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, side: number): Float32Array {
+  const { layer: l, image } = sleeve;
+  const rows = 32;
+  const seam = new Float32Array(rows).fill(-1);
+  const opaque = (s: Surface, x: number, y: number) => {
+    const u = Math.floor(((x - s.layer.x) * s.image.width) / s.layer.w);
+    const v = Math.floor(((y - s.layer.y) * s.image.height) / s.layer.h);
+    return (
+      u >= 0 &&
+      v >= 0 &&
+      u < s.image.width &&
+      v < s.image.height &&
+      s.image.data[(v * s.image.width + u) * 4 + 3] >= 128
+    );
+  };
+  const direction = (u: number) => (side > 0 ? u : 1 - u);
+  for (let i = 0; i < rows; i++) {
+    const y = l.y + (l.h * (i + 0.5)) / rows;
+    for (let j = 0; j < image.width; j++) {
+      const distance = (j + 0.5) / image.width;
+      const x = l.x + l.w * direction(distance);
+      if (opaque(sleeve, x, y) && torso.some((s) => opaque(s, x, y))) seam[i] = distance;
+    }
+  }
+  const weight = new Float32Array(mesh.uv.length / 2);
+  const fade = (x: number) => (x <= 0 ? 1 : x >= 1 ? 0 : 1 - x * x * (3 - 2 * x));
+  for (let i = 0; i < weight.length; i++) {
+    const u = direction(mesh.uv[2 * i]),
+      v = mesh.uv[2 * i + 1];
+    for (let j = 0; j < rows && j < 0.68 * rows; j++) {
+      if (seam[j] < 0) continue;
+      const dv = Math.abs((j + 0.5) / rows - v);
+      weight[i] = Math.max(weight[i], fade((dv - 0.035) / 0.23) * fade((u - seam[j] - 0.05) / 0.48));
+    }
+  }
+  return weight;
+}
+
+// Delaunay completes the convex hull. Long faces across concave, transparent
+// areas can invert at a moving joint even when the fabric itself stays pinned.
+// Derive the drawable index buffer from the artwork without changing saved UVs.
+export function paintedTriangles(mesh: Mesh, { width, height, data }: SeamLayer['image']) {
+  const indices: number[] = [];
+  const { triangles: t, uv } = mesh;
+  for (let i = 0; i < t.length; i += 3) {
+    const a = t[i] * 2,
+      b = t[i + 1] * 2,
+      c = t[i + 2] * 2;
+    const x = uv[a] * width,
+      y = uv[a + 1] * height;
+    const dx = uv[b] * width - x,
+      dy = uv[b + 1] * height - y;
+    const ex = uv[c] * width - x,
+      ey = uv[c + 1] * height - y;
+    const area = dx * ey - dy * ex;
+    if (Math.abs(area) < 0.01) continue;
+    const minX = Math.floor(x + Math.min(0, dx, ex)),
+      maxX = Math.min(width, Math.ceil(x + Math.max(0, dx, ex)));
+    const minY = Math.floor(y + Math.min(0, dy, ey)),
+      maxY = Math.min(height, Math.ceil(y + Math.max(0, dy, ey)));
+    let visible = false;
+    for (let row = minY; row < maxY && !visible; row++)
+      for (let col = minX; col < maxX; col++) {
+        if (!data[(row * width + col) * 4 + 3]) continue;
+        const u = ((col + 0.5 - x) * ey - (row + 0.5 - y) * ex) / area;
+        const v = (dx * (row + 0.5 - y) - dy * (col + 0.5 - x)) / area;
+        if (u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) {
+          visible = true;
+          break;
+        }
+      }
+    if (visible) indices.push(t[i], t[i + 1], t[i + 2]);
+  }
+  return indices;
+}

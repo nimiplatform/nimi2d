@@ -1,7 +1,7 @@
 import type { Basis } from './document';
 import { parseGLB } from '../glb';
 import * as THREE from 'three';
-import { neckGap, type SeamLayer } from './seam';
+import { neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
 import {
   type Layer,
@@ -28,12 +28,13 @@ type Figure = {
   changed: number;
 };
 
+const drawable = new WeakMap<Mesh, Mesh>();
 const topology = new WeakMap<HTMLCanvasElement, { width: number; mesh: Mesh }>();
 export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
   const parts = page.layers.map((layer, i) => {
-    const joint = bind(layer);
+    const joint: Joint = bind(layer);
     const { texture } = layer;
     const width = joint.width ?? 1;
     let shape = source && width === 1 ? { width, mesh: source.layers[i].mesh } : topology.get(texture);
@@ -41,6 +42,14 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       const { data } = pixels(texture);
       shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
       topology.set(texture, shape);
+    }
+    let mesh = drawable.get(shape.mesh);
+    if (!mesh) {
+      const triangles = paintedTriangles(shape.mesh, pixels(texture));
+      if (!triangles.length) throw new Error('网格未覆盖可见图层 · ' + layer.name);
+      mesh = { ...shape.mesh, triangles };
+      drawable.set(shape.mesh, mesh);
+      drawable.set(mesh, mesh);
     }
     const stains = structure.stains.filter((s) => s.layers.includes(layer.id));
     let map = texture;
@@ -50,7 +59,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       for (const stain of stains) changed += tint(image.data, map.width, map.height, layer, page, stain);
       map.getContext('2d')!.putImageData(image, 0, 0);
     }
-    return { layer, joint, mesh: shape.mesh, map };
+    return { layer, joint, mesh, map };
   });
   if (face && body) {
     const contact = parts
@@ -60,6 +69,12 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
           ((p.joint.role === 'body' || p.joint.role === 'collar') && !/shadow/i.test(p.layer.name)),
       )
       .map((p) => ({ ...p, image: pixels(p.layer.texture) }));
+    const torso = contact.filter((p) => p.layer !== face);
+    for (const { joint, layer, mesh } of parts) {
+      if (joint.role === 'sleeve') {
+        joint.seam = sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
+      }
+    }
     for (const [label, pose] of [
       ['中性', neutral],
       ['转头', sample(structure.motion, 950)],

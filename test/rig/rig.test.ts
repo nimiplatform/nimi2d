@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tint } from '../../src/rig/artwork';
 import { edit, start, unpack, pack, matchBasis, type Basis } from '../../src/rig/document';
-import { neckGap, type SeamLayer } from '../../src/rig/seam';
+import { neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from '../../src/rig/seam';
 import {
   type Layer,
   type Box,
@@ -158,4 +158,45 @@ test('a portable work resumes corrections, redo and hand timing, rejects damaged
   packed[packed.length - 1] ^= 1;
   await assert.rejects(unpack(packed), /原稿/);
   await assert.rejects(unpack(packed.slice(0, 3)));
+});
+
+test('an attached seam follows the torso while the cuff swings, with no pin when artwork has no overlap', () => {
+  const l = page.layers[0],
+    mesh = meshFor(l);
+  const fabric = { layer: l, image: image(l.w, l.h) };
+  const trunk = { layer: { ...torso, w: 55 }, image: image(55, torso.h) };
+  const seam = sleeveWeights(fabric, [trunk], mesh, 1);
+  const joint = { ...skeleton(page, structure(page, [])).bind(l), seam };
+  const pose = sample({ ...defaultMotion, turn: 0 }, 1200);
+  const xy = poseMesh(mesh, l, joint, pose, 0);
+  const free = poseMesh(mesh, l, { ...joint, attachment: 0 }, pose, 0);
+  const root = seam.findIndex((v, i) => v === 1 && mesh.uv[i * 2 + 1] > 0.4);
+  assert.ok(root >= 0);
+  assert.equal(xy[root * 2], mesh.rest[root * 2]);
+  assert.notEqual(free[root * 2], mesh.rest[root * 2]);
+  const cuff = seam.findIndex((v, i) => v === 0 && mesh.uv[i * 2 + 1] === 1);
+  assert.ok(cuff >= 0);
+  assert.equal(xy[cuff * 2], free[cuff * 2]);
+  assert.notEqual(xy[cuff * 2], mesh.rest[cuff * 2]);
+  assert.ok(sleeveWeights(fabric, [], mesh, 1).every((x) => x === 0));
+});
+
+test('inertial motion responds independently to body and arm movement and settles exactly on seek', () => {
+  const hand = sample({ ...defaultMotion, turn: 0 }, 730);
+  assert.equal(hand.sway, 0);
+  assert.ok(hand.cloth < 0);
+  const head = sample({ ...defaultMotion, arm: 0 }, 470);
+  assert.equal(head.cloth, 0);
+  assert.ok(head.sway < 0);
+  assert.equal(sample(defaultMotion, 3200).sway, 0);
+  assert.equal(sample(defaultMotion, 3200).cloth, 0);
+  assert.equal(sample({ ...defaultMotion, drag: 0 }, 470).sway, 0);
+});
+
+test('empty hull faces and collinear UVs never enter the drawable index buffer', () => {
+  const imageData = image(10, 10);
+  imageData.data.fill(0);
+  imageData.data[3] = 255;
+  const mesh = { rest: [], uv: [0, 0, 1, 0, 0, 1, 1, 1, 0.5, 0.5], triangles: [0, 1, 2, 1, 2, 3, 0, 3, 4] };
+  assert.deepEqual(paintedTriangles(mesh, imageData), [0, 1, 2]);
 });

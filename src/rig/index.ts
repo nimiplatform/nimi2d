@@ -212,6 +212,10 @@ export function mountRigStudio(root: HTMLElement) {
         commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } });
         status('已重算 ' + l.name + ' 的轮廓与绑定。请播放检查袖口和肩部。');
       });
+    if (binding.role === 'sleeve')
+      slider(host, '肩袖贴合', binding.attachment ?? 1, 0, 1, 0.05, (n) => {
+        commit({ kind: 'bind', layer: l.id, settings: { ...binding, attachment: n } });
+      });
     if (['arm', 'sleeve'].includes(binding.role)) {
       const part = current.figure.parts.find((p) => p.layer === l)!;
       const [px, py] = part.joint.pivot;
@@ -255,7 +259,7 @@ export function mountRigStudio(root: HTMLElement) {
       ['blinkMs', '停顿 ms', 40],
       ['mouth', '张口', 0],
       ['arm', '摆臂', 0],
-      ['drag', '发梢惯性', 0],
+      ['drag', '发梢与袖摆', 0],
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls)

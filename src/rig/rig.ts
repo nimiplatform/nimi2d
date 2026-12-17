@@ -35,6 +35,7 @@ export const slot = z.strictObject({
   pivot: z.tuple([value, value]).optional(),
   width: z.number().min(0.7).max(1.5).optional(),
   gain: z.number().min(0).max(1.5).optional(),
+  attachment: value.optional(),
 });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
@@ -71,8 +72,8 @@ export const defaultMotion: Motion = {
   blinkMs: 120,
   leftCorrection: 0,
 };
-export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection'> & { sway: number };
-export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0 };
+export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection'> & { sway: number; cloth: number };
+export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0, cloth: 0 };
 export const duration = 3200;
 
 function clamp(n: number) {
@@ -86,21 +87,37 @@ function windowed(t: number, start: number, rise: number, hold: number, fall: nu
   return ease((t - start) / rise) - ease((t - start - rise - hold) / fall);
 }
 
-// The shoulder and head settle at different times. A damped step response
-// contributes the trailing displacement, with no hidden frame history on seek.
+// A spring follows the actual driving motion. A fixed time grid anchored at
+// the start of the take makes scrubbing, playback and export agree.
+function follow(ms: number, drive: (t: number) => number, frequency: number) {
+  let lag = 0,
+    velocity = 0;
+  const dt = 1 / 120;
+  const steps = (ms * 120) / 1000;
+  let last = drive(0);
+  for (let i = 1; i <= Math.ceil(steps); i++) {
+    const h = Math.min(1, steps - i + 1) * dt;
+    const target = drive(Math.min((i * 1000) / 120, ms));
+    lag += last - target;
+    velocity -= h * (frequency * frequency * lag + 1.18 * frequency * velocity);
+    lag += h * velocity;
+    last = target;
+  }
+  return lag * ease((duration - ms) / 350);
+}
+
 export function sample(m: Motion, ms: number): Pose {
-  const head = windowed(ms, 150, 760, 870, 880);
-  const trail = (t: number) => {
-    const s = Math.max(0, t) / 1000;
-    return Math.exp(-4.5 * s) * Math.sin(s * 12);
-  };
+  const turn = (t: number) => windowed(t, 150, 760, 870, 880);
+  const lift = (t: number) => windowed(t, 380, 650, 540, 900);
+  const head = turn(ms);
   return {
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
     blink: m.blink * windowed(ms, 755, 105, m.blinkMs, 160),
     mouth: m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290)),
-    arm: m.arm * windowed(ms, 380, 650, 540, 900),
-    sway: m.drag * m.turn * (trail(ms - 520) - trail(ms - 2160)) * ease((duration - ms) / 350),
+    arm: m.arm * lift(ms),
+    sway: m.drag && m.turn && ms < duration ? m.drag * m.turn * follow(ms, turn, 12) : 0,
+    cloth: m.drag && m.arm && ms < duration ? m.drag * m.arm * follow(ms, lift, 16) : 0,
   };
 }
 
@@ -215,7 +232,7 @@ export function skeleton(page: Page, structure: Structure) {
   };
   return { bind, issues, face, body };
 }
-export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']>;
+export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & { seam?: Float32Array };
 
 // Cover occupied texels, retaining transparent gutters at the silhouette.
 // Independent UVs allow the author to change the outline without stretching neighbours.
@@ -290,7 +307,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     let x = mesh.rest[i],
       y = mesh.rest[i + 1];
     if (limb) {
-      const influence = ease((y - py + layer.h * 0.08) / (head.h * 0.52));
+      const influence = ease((y - py + head.h * 0.09) / (head.h * 0.52));
       x += ((x - px) * (c - 1) - (y - py) * s) * influence;
       y += ((mesh.rest[i] - px) * s + (y - py) * (c - 1)) * influence;
     }
@@ -329,6 +346,18 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       x += upper * pose.turn * head.w * 0.055;
       y += upper * pose.arm * head.h * -0.018;
       if (role === 'skirt') x += pose.sway * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
+    }
+    if (role === 'sleeve') {
+      const v = mesh.uv[i + 1];
+      x += dir * pose.cloth * gain * layer.w * 0.095 * ease(v);
+      if (j.seam) {
+        const lock = j.seam[i / 2] * (j.attachment ?? 1);
+        const originalX = layer.x + mesh.uv[i] * layer.w;
+        const originalY = mesh.rest[i + 1];
+        const torso = ease((j.waistY - originalY) / Math.max(j.waistY - j.shoulderY, 1));
+        x += lock * (originalX + torso * pose.turn * head.w * 0.055 - x);
+        y += lock * (originalY - torso * pose.arm * head.h * 0.018 - y);
+      }
     }
     result[i] = x;
     result[i + 1] = y;
