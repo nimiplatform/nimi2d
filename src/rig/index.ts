@@ -20,6 +20,7 @@ import {
 } from './rig';
 import * as ai from './illustrate';
 import { layout } from './view';
+import { ProjectShelf, projects, selectedProject } from './shelf';
 import { compareReference, reviewFigure } from './visibility';
 import './style.css';
 
@@ -66,7 +67,6 @@ function buildRevision(original: Figure, changes: Edit[], textures: Textures) {
   const controls = structure(original.page, changes, original.structure);
   return buildFigure(redrawPage(original.page, controls, textures), controls, original.basis);
 }
-const projects = 'rig/projects/';
 function message(error: unknown) {
   if (
     typeof error === 'object' &&
@@ -759,6 +759,7 @@ export function mountRigStudio(root: HTMLElement) {
     lifetime.signal.throwIfAborted();
     stage ??= new Stage(viewport);
     current = work;
+    updateGenerationMode();
     trial = donor = reviewed = undefined;
     selected.clear();
     clearRange();
@@ -830,32 +831,43 @@ export function mountRigStudio(root: HTMLElement) {
     input('file').value = '';
     if (file && allowReplace()) void run(() => openFile(file));
   };
-  async function list() {
+  const shelf = new ProjectShelf();
+  const stored = select('stored');
+  let listVersion = 0,
+    selectionVersion = 0;
+  function showStored() {
+    const option = stored.selectedOptions[0];
+    el('storedHint').textContent = option?.dataset.hint ?? '';
+    el('storedHint').hidden = !stored.value;
+    stored.title = option?.text ?? '';
+    button('open').disabled = !stored.value || !!option?.disabled;
+  }
+  stored.onchange = () => {
+    selectionVersion++;
+    showStored();
+  };
+  async function list(prefer?: string, selection = selectionVersion) {
+    const version = ++listVersion;
     const s = await scope();
-    const box = select('stored');
-    const items = [];
-    let cursor = '';
-    do {
-      const result = await s.client.storage.assets.list({ prefix: projects, ...(cursor ? { cursor } : {}) });
-      items.push(...result.assets);
-      cursor = result.nextCursor;
-    } while (cursor);
-    const requests = await ai.requests(s);
+    const items = await shelf.list(s.client.storage.assets, lifetime.signal);
+    if (version !== listVersion) return;
+    const next = selectedProject(items, stored.value, selection === selectionVersion ? prefer : undefined);
+    const options = items.map((item) => {
+      const option = new Option(item.label, item.relativePath);
+      option.disabled = item.disabled;
+      option.dataset.hint = item.hint;
+      return option;
+    });
+    stored.replaceChildren(new Option(items.length ? '选择工程' : '暂无本机存档', ''), ...options);
+    stored.value = next;
+    showStored();
+  }
+  async function listHistory() {
+    const requests = await ai.requests(await scope());
     lifetime.signal.throwIfAborted();
-    box.replaceChildren(
-      ...items
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .map(
-          (a) =>
-            new Option(
-              new Date(a.updatedAt).toLocaleString() +
-                ' · ' +
-                a.relativePath.slice(projects.length, projects.length + 6),
-              a.relativePath,
-            ),
-        ),
-    );
-    select('history').replaceChildren(
+    const history = select('history'),
+      selected = history.value;
+    history.replaceChildren(
       ...requests.map(
         (r) =>
           new Option(
@@ -864,6 +876,7 @@ export function mountRigStudio(root: HTMLElement) {
           ),
       ),
     );
+    if (requests.some((r) => r.relativePath === selected)) history.value = selected;
   }
   async function save(s: NimiAppScope, w: Active) {
     const body = pack(w),
@@ -885,7 +898,10 @@ export function mountRigStudio(root: HTMLElement) {
     }
     return { ...w, saved: w.doc.revision, digest };
   }
-  button('refresh').onclick = () => void run(list);
+  button('refresh').onclick = () =>
+    void run(async () => {
+      await Promise.all([list(), listHistory()]);
+    });
   button('open').onclick = () =>
     void run(async () => {
       const path = select('stored').value;
@@ -901,26 +917,29 @@ export function mountRigStudio(root: HTMLElement) {
   button('save').onclick = () =>
     void run(async () => {
       if (!current) return;
-      const w = current;
+      const w = current,
+        selection = selectionVersion;
       const saved = await save(await scope(), w);
       if (current.doc.id === w.doc.id) {
         current = { ...current, saved: saved.saved, digest: saved.digest };
         refreshTitle();
       }
       status('已保存 r' + w.doc.revision + '。工程包含原稿、局部修改和动作。');
-      await list();
+      if (completedFor === w.doc.id) job('');
+      await list(projects + w.doc.id + '.nrig', selection);
     });
   button('copy').onclick = () =>
     void run(async () => {
       if (!current) return;
-      const w = current;
+      const w = current,
+        selection = selectionVersion;
       const name = input('copyName').value.trim() || w.doc.name + ' 副本';
       if (name.length > 256) throw new Error('工程名称过长');
       const duplicate = { ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined };
       const saved = await save(await scope(), duplicate);
       if (current === w) display(saved);
       status('已另存 ' + name);
-      await list();
+      await list(current === saved ? projects + saved.doc.id + '.nrig' : undefined, selection);
     });
   button('carry').onclick = () => {
     try {
@@ -939,9 +958,11 @@ export function mountRigStudio(root: HTMLElement) {
       download(new Uint8Array(glb), w.doc.name + '-r' + w.doc.revision + '.glb');
       status('已生成独立 GLB · Listening。保留 .nrig 工程以继续编辑。');
     });
+  showStored();
   void list().catch(() => {
-    el('stored').replaceChildren(new Option('连接 Nimi 后刷新', ''));
+    if (listVersion === 1) stored.replaceChildren(new Option('连接 Nimi 后刷新', ''));
   });
+  void listHistory().catch(() => select('history').replaceChildren(new Option('连接 Nimi 后刷新', '')));
 
   let choice: ai.Choice | undefined,
     candidate: Active | undefined,
@@ -949,8 +970,20 @@ export function mountRigStudio(root: HTMLElement) {
     raw: Uint8Array<ArrayBuffer> | undefined;
   let jobId = '',
     jobOwner: NimiAppScope | undefined;
-  function job(text: string) {
+  let completedFor: string | undefined;
+  function job(text: string, documentId?: string) {
+    completedFor = documentId;
     el('job').textContent = text;
+  }
+  function updateGenerationMode() {
+    const mode = ai.generationMode(current?.doc, completedFor);
+    const auto = input('auto');
+    el('autoChoice').hidden = !mode.initial;
+    auto.disabled = !mode.initial || !!jobAbort;
+    if (!mode.initial) auto.checked = false;
+    el('generationMode').hidden = !mode.notice;
+    el('generationMode').textContent = mode.notice;
+    if (mode.clearCompletion) job('');
   }
   const invalidate = () => {
     choice = undefined;
@@ -993,7 +1026,9 @@ export function mountRigStudio(root: HTMLElement) {
     const place = epoch;
     const direction = el<HTMLTextAreaElement>('intent').value;
     const file = input('reference').files?.[0];
-    const auto = !current && !resume && input('auto').checked;
+    const auto = ai.generationMode(current?.doc).initial && !resume && input('auto').checked;
+    updateGenerationMode();
+    job(resume ? '正在找回候选…' : '正在准备生成…');
     const canShow = () => auto && !current && epoch === place && !signal.aborted && !!studio.offsetWidth;
     const selectedChoice = choice;
     let source: HTMLCanvasElement | undefined;
@@ -1022,7 +1057,7 @@ export function mountRigStudio(root: HTMLElement) {
         source = await decodeCanvas(file);
         job('正在保存请求…');
         const submission = await ai.submit(s, selectedChoice, file, direction, signal, () => {
-          void list().catch(fail);
+          void listHistory().catch(fail);
           job('已保留请求身份。若结果未知，可用原请求找回。');
         });
         submitted = submission.job;
@@ -1044,6 +1079,7 @@ export function mountRigStudio(root: HTMLElement) {
       raw = svg;
       button('raw').hidden = false;
       const work = await start(svg, 'AI-' + submissionId.slice(0, 8) + '.svg', 'svg', true);
+      button('raw').textContent = '下载 ' + work.doc.name + ' 原稿文本';
       signal.throwIfAborted();
       candidate = await prepare(work);
       signal.throwIfAborted();
@@ -1058,13 +1094,17 @@ export function mountRigStudio(root: HTMLElement) {
           display(candidate);
           candidate = undefined;
           button('redrawAi').hidden = button('adopt').hidden = true;
-          job('已保存本机初稿。请与参考图对照检查遮挡与比例。');
-          await list();
+          job('已保存「' + work.doc.name + '」本机初稿，请与参考图对照检查遮挡与比例。', work.doc.id);
+          await list(projects + work.doc.id + '.nrig').catch(() =>
+            status('工程已保存。存档列表暂不可用，请刷新列表。', true),
+          );
           return;
         }
       }
       job(
-        '已保留候选。' +
+        '已保留候选「' +
+          work.doc.name +
+          '」。' +
           (review.length ? '请人工核对 · ' + review.join('。') : '请确认后打开，不会修改当前作品。'),
       );
     } catch (e) {
@@ -1073,6 +1113,7 @@ export function mountRigStudio(root: HTMLElement) {
       // A failed local save must leave the reviewed candidate accessible.
       if (!signal.aborted && candidate) button('redrawAi').hidden = button('adopt').hidden = false;
       jobAbort = undefined;
+      updateGenerationMode();
       jobId = '';
       jobOwner = undefined;
       button('find').disabled = false;
@@ -1096,6 +1137,7 @@ export function mountRigStudio(root: HTMLElement) {
   button('adopt').onclick = () => {
     if (!candidate || !allowReplace()) return;
     display(candidate);
+    job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
     candidate = undefined;
     button('redrawAi').hidden = button('adopt').hidden = true;
   };

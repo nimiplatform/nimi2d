@@ -250,3 +250,12 @@
   display: block;
   width: 100%;
 }
+
+.rig-workspace #rig-stored {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+.rig-workspace :is(#rig-storedHint, #rig-generationMode, #rig-job) {
+  overflow-wrap: anywhere;
+}

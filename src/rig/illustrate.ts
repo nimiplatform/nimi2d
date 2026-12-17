@@ -3,6 +3,14 @@ import { z } from 'zod';
 import { sha256 } from '../glb';
 import { Archive, encode } from '../storage';
 
+export function generationMode(current?: { id: string; name: string }, completedFor?: string) {
+  return {
+    initial: !current,
+    notice: current ? '正在编辑「' + current.name + '」。生成结果只保留为候选，不会自动替换当前工程。' : '',
+    clearCompletion: !!completedFor && completedFor !== current?.id,
+  };
+}
+
 const prefix = 'rig/requests/';
 const slotId = 'illustrate';
 const mime = 'image/svg+xml';
@@ -31,7 +39,8 @@ export async function describe(scope: NimiAppScope) {
     throw new Error('请在 Nimi 中选择可用的绘图模型');
   }
   const image = profile.detail.image;
-  if (!image.supportedOutputFormats.includes('svg')) throw new Error('当前模型不支持 SVG 输出，请更换绘图模型');
+  if (!image.supportedOutputFormats.includes('svg'))
+    throw new Error('当前模型不支持 SVG 输出，请更换绘图模型');
   const roles = profile.inputRoles.filter(
     (r) =>
       r.mediaKind === 'image' &&
@@ -74,7 +83,8 @@ export async function submit(
   const { storage, ai } = scope.client;
   if (choice.limit && png.size > choice.limit) throw new Error('参考图超过该模型的输入上限');
   const next = await describe(scope);
-  if (JSON.stringify(next) !== JSON.stringify(choice)) throw new Error('绘图配置已更改，请重新核对模型与费用');
+  if (JSON.stringify(next) !== JSON.stringify(choice))
+    throw new Error('绘图配置已更改，请重新核对模型与费用');
   signal.throwIfAborted();
   const ref = await ai.artifacts.uploadStream({ body: png, mimeType: 'image/png', signal });
   signal.throwIfAborted();
@@ -187,6 +197,7 @@ export async function result(
   const primary = job.artifacts.find((a) => a.mimeType === mime && a.artifactRole !== 'preview');
   if (!primary) throw new Error('作业结束，未收到分层 SVG');
   const art = await artifacts.read(primary.artifactId);
-  if (art.mimeType !== mime || art.bytes.length !== art.sizeBytes) throw new Error('作业结果类型错误或不完整');
+  if (art.mimeType !== mime || art.bytes.length !== art.sizeBytes)
+    throw new Error('作业结果类型错误或不完整');
   return new Uint8Array(art.bytes);
 }

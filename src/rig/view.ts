@@ -14,6 +14,7 @@ export const layout = `
     <h2>本机存档</h2>
     <div class="row"><input id="copyName" class="name" type="text" maxlength="256" placeholder="副本名称" aria-label="副本名称" /><button id="copy" disabled>另存</button></div>
     <select id="stored" aria-label="本机存档"><option value="">选择工程</option></select>
+    <small id="storedHint" hidden></small>
     <div class="row"><button id="open">打开</button><button id="refresh">刷新列表</button></div>
   </div>
   <div class="block">
@@ -130,7 +131,8 @@ export const layout = `
     <textarea id="intent" placeholder="可选，例如保留衣领上的刺绣" maxlength="1600" rows="2" aria-label="制作要求"></textarea>
     <button id="verify">核对模型与费用</button>
     <p id="choice">提交 1 次 SVG 生成，包含参考图和制作要求。云端或外部模型会收到这些材料，可能计费，取消后仍可能产生费用。</p>
-    <label><input id="auto" type="checkbox" /> 初次制作通过检查后自动保存并展示</label>
+    <label id="autoChoice"><input id="auto" type="checkbox" /> 初次制作通过检查后自动保存并展示</label>
+    <p id="generationMode" hidden></p>
     <div class="row"><button id="send" disabled>同意并生成</button><button id="stop" disabled>取消生成</button></div>
     <select id="history" aria-label="原请求"><option value="">选择原请求</option></select>
     <button id="find">找回原请求</button>

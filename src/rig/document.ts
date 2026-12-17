@@ -62,6 +62,31 @@ const schema = z.strictObject({
   generated: z.boolean(),
   referenceReview: z.array(z.string().max(150)).max(4).optional(),
 });
+// These fields precede the edit history in the v1 metadata. Even a
+// 256-character title made entirely of JSON escapes fits in this prefix.
+const heading = schema.pick({
+  format: true,
+  id: true,
+  name: true,
+  kind: true,
+  revision: true,
+  original: true,
+});
+export const headingBytes = 2048;
+export function readHeading(prefix: Uint8Array, size: number) {
+  const length = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength).getUint32(0);
+  if (length > 12 * 1024 * 1024 || length + 4 >= size || size > 64 * 1024 * 1024)
+    throw new Error('工程不完整');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(prefix.subarray(4, 4 + length), {
+    stream: true,
+  });
+  // The quote after a comma in a title is escaped by JSON.stringify.
+  const end = text.indexOf(',"past":[');
+  if (end < 0) throw new Error('工程标题不完整');
+  const { id, name, revision } = heading.parse(JSON.parse(text.slice(0, end) + '}}').doc);
+  return { id, name, revision };
+}
+
 export type Document = z.infer<typeof schema>;
 export type Work = { doc: Document; bytes: Uint8Array<ArrayBuffer> };
 
@@ -89,7 +114,9 @@ export function edit(doc: Document, action: Edit | 'undo' | 'redo'): Document {
   const { past, future } = doc;
   const revision = doc.revision + 1;
   if (action === 'undo')
-    return past.length ? { ...doc, revision, past: past.slice(0, -1), future: [past.at(-1)!, ...future] } : doc;
+    return past.length
+      ? { ...doc, revision, past: past.slice(0, -1), future: [past.at(-1)!, ...future] }
+      : doc;
   if (action === 'redo')
     return future.length ? { ...doc, revision, past: [...past, future[0]], future: future.slice(1) } : doc;
   if (past.length >= 2048) throw new Error('已到达此工程的修订上限');
@@ -99,7 +126,8 @@ export function edit(doc: Document, action: Edit | 'undo' | 'redo'): Document {
 // A strictly sized JSON section followed by the immutable original. No
 // archive member paths, external references or executable project content.
 export function pack({ doc, bytes, basis }: Work & { basis: Basis }) {
-  const meta = encode({ doc, basis });
+  const { format, id, name, kind, revision, original, ...history } = doc;
+  const meta = encode({ doc: { format, id, name, kind, revision, original, ...history }, basis });
   const packed = new Uint8Array(4 + meta.length + bytes.length);
   if (meta.length > 12 * 1024 * 1024 || packed.length > 64 * 1024 * 1024)
     throw new Error('工程超过存档大小限制');
