@@ -102,6 +102,10 @@ function fragments(root: Element) {
   walk(root, root, 0);
   if (groups.length < 2 || groups.length > 128)
     throw new Error('需要 2–128 个有名称的图层。单幅原画请使用 AI 分层');
+  function hidden(el: Element) {
+    const value = el.getAttribute('opacity')?.trim();
+    return !!value && Number(value) === 0;
+  }
   return groups.map(({ owner, leaves }, index) => {
     const keep = new Set<Element>();
     for (const leaf of leaves) {
@@ -109,7 +113,7 @@ function fragments(root: Element) {
     }
     const clone = (el: Element): Element => {
       const copy = el.cloneNode(false) as Element;
-      if (el.getAttribute('opacity') === '0' && variants(owner.id)) copy.removeAttribute('opacity');
+      if (hidden(el) && variants(owner.id)) copy.removeAttribute('opacity');
       for (const child of Array.from(el.children)) {
         if (child.localName === 'defs') copy.append(child.cloneNode(true));
         else if (keep.has(child)) copy.append(clone(child));
@@ -118,7 +122,13 @@ function fragments(root: Element) {
     };
     const sliced = clone(root);
     const name = owner.id || 'Fragment ' + (index + 1);
-    return { name, svg: new XMLSerializer().serializeToString(sliced) };
+    const visibleAlternate =
+      variants(name) &&
+      leaves.some((leaf) => {
+        for (let n: Element | null = leaf; n; n = n.parentElement) if (hidden(n)) return false;
+        return true;
+      });
+    return { name, visibleAlternate, svg: new XMLSerializer().serializeToString(sliced) };
   });
 }
 
@@ -183,8 +193,12 @@ export function svgLayerBounds(
   const [cx, cy, w, h] = crop;
   if (
     clipped ||
-    Math.max(Math.abs(x - cx), Math.abs(y - cy), Math.abs(right + 1 - cx - w), Math.abs(bottom + 1 - cy - h)) >
-      scale
+    Math.max(
+      Math.abs(x - cx),
+      Math.abs(y - cy),
+      Math.abs(right + 1 - cx - w),
+      Math.abs(bottom + 1 - cy - h),
+    ) > scale
   )
     throw new Error('原稿与已保存的绑定错位，请核对 ' + saved!.name);
   return { x: cx, y: cy, w, h };
@@ -195,7 +209,9 @@ async function readSvgLayers(source: string, basis?: Basis): Promise<Page> {
   const layers: Layer[] = [];
   const warnings: string[] = [];
   let area = 0;
-  for (const { name, svg } of fragments(root)) {
+  const review: string[] = [];
+  for (const { name, svg, visibleAlternate } of fragments(root)) {
+    if (visibleAlternate) review.push(name + ' 在原稿中没有隐藏，请对照中性眼口和替换帧');
     const image = await decodeCanvas(new Blob([svg], { type: 'image/svg+xml' }));
     const bounds = svgLayerBounds(pixels(image), scale, basis?.layers[layers.length]);
     if (!bounds) {
@@ -219,7 +235,7 @@ async function readSvgLayers(source: string, basis?: Basis): Promise<Page> {
       h: th / scale,
     });
   }
-  return { w, h, layers, warnings };
+  return { w, h, layers, warnings, review };
 }
 
 function readPsdLayers(bytes: Uint8Array): Page {
@@ -276,7 +292,8 @@ function readPsdLayers(bytes: Uint8Array): Page {
 
 export async function importArtwork(bytes: Uint8Array, type: 'svg' | 'psd', basis?: Basis) {
   if (bytes.length > 64 * 1024 * 1024) throw new Error('源文件超过 64 MiB');
-  const page = type === 'svg' ? await readSvgLayers(new TextDecoder().decode(bytes), basis) : readPsdLayers(bytes);
+  const page =
+    type === 'svg' ? await readSvgLayers(new TextDecoder().decode(bytes), basis) : readPsdLayers(bytes);
   if (page.layers.length < 2) throw new Error('需要分层原稿');
   return page;
 }

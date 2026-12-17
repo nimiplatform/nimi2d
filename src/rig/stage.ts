@@ -18,8 +18,8 @@ import {
   triangulate,
 } from './rig';
 
-type Part = { mesh: Mesh; joint: Joint; layer: Layer; map: HTMLCanvasElement };
-type Figure = {
+type Part = { mesh: Mesh; joint: Joint; layer: Layer; map: HTMLCanvasElement; lens?: Part[] };
+export type Figure = {
   parts: Part[];
   basis: Basis;
   issues: string[];
@@ -35,7 +35,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
   const missedMasks = new Map<string, number>();
-  const parts = page.layers.map((layer, i) => {
+  const parts: Part[] = page.layers.map((layer, i) => {
     const joint: Joint = bind(layer);
     const { texture } = layer;
     const width = joint.width ?? 1;
@@ -88,7 +88,10 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     }
     for (const [label, pose] of [
       ['中性', neutral],
-      ['转头', sample(structure.motion, 950)],
+      ['半闭眼 · 807 ms', sample(structure.motion, 807)],
+      ['转头 · 950 ms', sample(structure.motion, 950)],
+      ['摆臂 · 1460 ms', sample(structure.motion, 1460)],
+      ['收臂 · 2200 ms', sample(structure.motion, 2200)],
     ] as const) {
       const gap = neckGap(
         face,
@@ -102,9 +105,26 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
         ),
         pose,
       );
-      if (gap > 1) issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
+      if (gap > 1) {
+        issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
+        break;
+      }
     }
   }
+  const basis: Basis = source ?? {
+    motion: structure.motion,
+    layers: parts.map(({ layer: { id, name, x, y, w, h }, mesh }) => ({
+      id,
+      name,
+      bounds: [x, y, w, h],
+      mesh,
+      binding: structure.bindings.get(id)!,
+    })),
+  };
+  // Keep the saved basis in source order. Reordering a surface affects the
+  // drawing stack, including its clipped contents, never the source IDs.
+  const ranks = new Map(structure.order.map((id, i) => [id, i]));
+  parts.sort((a, b) => ranks.get(a.layer.id)! - ranks.get(b.layer.id)!);
   // A lens is one surface in the delivery mesh. Clip the pupil and
   // highlights against the sclera before warping that surface.
   const merged = new Set<Part>();
@@ -124,18 +144,9 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       ctx.drawImage(child.map, x - part.layer.x, y - part.layer.y, w, h);
       merged.add(child);
     }
+    part.lens = children;
     part.map = lens;
   }
-  const basis: Basis = source ?? {
-    motion: structure.motion,
-    layers: parts.map(({ layer: { id, name, x, y, w, h }, mesh }) => ({
-      id,
-      name,
-      bounds: [x, y, w, h],
-      mesh,
-      binding: structure.bindings.get(id)!,
-    })),
-  };
   return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed, missedMasks };
 }
 

@@ -60,6 +60,7 @@ const schema = z.strictObject({
   past: z.array(editSchema).max(2048),
   future: z.array(editSchema).max(2048),
   generated: z.boolean(),
+  referenceReview: z.array(z.string().max(150)).max(4).optional(),
 });
 export type Document = z.infer<typeof schema>;
 export type Work = { doc: Document; bytes: Uint8Array<ArrayBuffer> };

@@ -53,6 +53,7 @@ export const layout = `
 <aside class="column controls">
   <div class="block" id="diagnostic">
     <h2>绑定检查</h2>
+    <p class="warn" id="review" hidden></p>
     <p id="issues">使用 RGB 8 位 PSD 或静态 SVG。请给脸部、眼白、虹膜、闭眼线、张口和闭唇分别命名。</p>
   </div>
   <div id="editing" hidden>
@@ -102,8 +103,13 @@ export const layout = `
       <h2>局部重绑</h2>
       <p id="part">选择一个图层</p>
       <select id="role" aria-label="绑定部位"></select>
+      <div id="stack" hidden>
+        <label>画序参考层<select id="behind" aria-label="画序参考层"></select></label>
+        <button id="raise">将所选层放到它前面</button>
+        <p>虹膜和高光随眼白移动。请检查转头、眨眼和张口时的遮挡。</p>
+      </div>
       <div id="joint" style="display:grid;gap:10px"></div>
-      <p>改变袖型将重算这只袖子的网格。保留动作和相对支点，请检查袖口与手臂的搭接。</p>
+      <p id="sleeveNote" hidden>改变袖型将重算这只袖子的网格。保留动作和相对支点，请检查袖口与手臂的搭接。</p>
     </div>
   </div>
   <div class="block">

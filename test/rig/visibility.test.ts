@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { type Edit, type Layer, type Page, skeleton, structure, triangulate } from '../../src/rig/rig';
+import { comparePixels, reviewFigure } from '../../src/rig/visibility';
+import { start, edit } from '../../src/rig/document';
+import type { Figure } from '../../src/rig/stage';
+
+function ink(width: number, height: number, color: number) {
+  const data = new Uint8ClampedArray(width * height * 4).fill(color);
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  return { width, height, data };
+}
+
+function art() {
+  const layers: Layer[] = [];
+  const add = (name: string, x: number, y: number, w: number, h: number, color = 100) => {
+    const image = ink(w, h, color);
+    const texture = {
+      width: w,
+      height: h,
+      getContext: () => ({ getImageData: () => ({ ...image, data: image.data.slice() }) }),
+    } as unknown as HTMLCanvasElement;
+    layers.push({ name, x, y, w, h, id: 'p' + layers.length, texture });
+  };
+  add('leg_L', 56, 121, 10, 30);
+  add('leg_R', 33, 121, 10, 30);
+  add('body_inner', 23, 56, 54, 73);
+  add('arm_L', 70, 67, 12, 34);
+  add('arm_R', 19, 67, 12, 34);
+  add('eye_L_closed', 56, 40, 16, 2);
+  add('face_base', 22, 15, 56, 51);
+  add('eye_R_closed', 28, 40, 16, 2);
+  for (const [side, x] of [
+    ['L', 56],
+    ['R', 28],
+  ] as const) {
+    add('eye_' + side + '_sclera', x, 36, 16, 7, 255);
+    add('eye_' + side + '_iris', x + 4, 36, 8, 7, 30);
+    add('eye_' + side + '_highlight', x + 6, 37, 2, 2, 255);
+  }
+  add('mouth_closed', 42, 53, 16, 2);
+  add('mouth_open', 42, 53, 16, 6);
+  return { w: 100, h: 160, layers, warnings: [] };
+}
+
+const reorder: Edit = { kind: 'stack', layer: 'p5', inFrontOf: 'p6' };
+function check(page: Page, history: Edit[]) {
+  const controls = structure(page, history),
+    rig = skeleton(page, controls);
+  const all: Figure['parts'] = controls.order.map((id) => {
+    const l = page.layers.find((o) => o.id === id)!;
+    const image = l.texture.getContext('2d')!.getImageData(0, 0, l.w, l.h);
+    const mesh = triangulate(l, image.data, l.w, l.h);
+    return { mesh, layer: l, joint: rig.bind(l), map: l.texture };
+  });
+  for (const entry of all)
+    if (entry.joint.role === 'white')
+      entry.lens = all.filter(
+        (o) => ['iris', 'light'].includes(o.joint.role) && o.joint.white === entry.layer,
+      );
+  const parts = all.filter((o) => !['iris', 'light'].includes(o.joint.role));
+  return reviewFigure({ page, parts, structure: controls });
+}
+
+test('an opaque face hides the closed eyelid only in motion; reorder keeps the binding and is reversible', async () => {
+  const page = art();
+  const { doc } = await start(new Uint8Array([1]), 'Drawing', 'svg');
+  const fixed = edit(doc, reorder);
+  assert.match(check(page, doc.past).join(), /左眼闭眼线在 890 ms 不可见/);
+  assert.deepEqual(check(page, fixed.past), []);
+  assert.deepEqual(structure(page, doc.past).bindings, structure(page, fixed.past).bindings);
+  assert.deepEqual(check(page, edit(fixed, 'undo').past), check(page, doc.past));
+  assert.throws(() => structure(page, [{ ...reorder, inFrontOf: 'p500' }]), /画序/);
+});
+
+test('highlight on white, not on iris, has no visible contrast; missing limbs and detached joints are flagged', () => {
+  const page = art();
+  page.layers.find((l) => l.name === 'eye_L_highlight')!.x = 57;
+  page.layers.find((l) => l.name === 'arm_R')!.x = 2;
+  page.layers = page.layers.filter((l) => l.name !== 'leg_L');
+  const review = check(page, [reorder]).join();
+  assert.match(review, /左眼高光/);
+  assert.match(review, /右臂.*搭接/);
+  assert.match(review, /左腿/);
+});
+
+test('a different silhouette and a large color replacement require comparison with the reference', () => {
+  const source = ink(12, 12, 120),
+    other = ink(12, 12, 120);
+  assert.deepEqual(comparePixels(source, other), []);
+  assert.match(comparePixels(source, ink(12, 12, 20)).join(), /颜色/);
+  other.data.fill(0, 0, 12 * 6 * 4);
+  assert.match(comparePixels(source, other).join(), /轮廓/);
+});

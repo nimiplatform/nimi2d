@@ -1,0 +1,222 @@
+import { canvas, pixels } from './artwork';
+import { poseMesh, sample, type Box, type Role } from './rig';
+import { rasterize } from './seam';
+import type { Figure } from './stage';
+
+type Part = Figure['parts'][number];
+type Ink = Pick<ImageData, 'data' | 'width' | 'height'>;
+const body = 1,
+  leftArm = 2,
+  rightArm = 4,
+  leftSleeve = 8,
+  rightSleeve = 16,
+  face = 32;
+function contact(part: Part) {
+  const { role, dir } = part.joint;
+  if (role === 'arm') return dir > 0 ? leftArm : rightArm;
+  if (role === 'sleeve') return dir > 0 ? leftSleeve : rightSleeve;
+  if (role === 'face') return face;
+  if (role === 'body' && !/shadow/i.test(part.layer.name)) return body;
+  return 0;
+}
+
+// The iris and glints are composited into the sclera before deformation.
+// Track which child supplies each covered texel through that same warp.
+function lensSource(part: Part, ink: Ink) {
+  if (!part.lens) return;
+  const layer = part.layer;
+  const marks = new Uint8Array(ink.width * ink.height);
+  const base = pixels(layer.texture).data;
+  for (const child of part.lens) {
+    const image = pixels(child.map),
+      c = child.layer;
+    const left = ((c.x - layer.x) * ink.width) / layer.w,
+      top = ((c.y - layer.y) * ink.height) / layer.h;
+    const w = (c.w * ink.width) / layer.w,
+      h = (c.h * ink.height) / layer.h;
+    for (let y = Math.max(0, Math.ceil(top - 0.5)); y < Math.min(top + h - 0.5, ink.height); y++) {
+      const row = Math.floor(((y + 0.5 - top) * image.height) / h);
+      for (let x = Math.max(0, Math.ceil(left - 0.5)); x < Math.min(left + w - 0.5, ink.width); x++) {
+        const col = Math.floor(((x + 0.5 - left) * image.width) / w);
+        const from = (row * image.width + col) * 4,
+          to = (y * ink.width + x) * 4;
+        if (image.data[from + 3] < 100) continue;
+        // A white glint on the white of the eye has no visual contribution.
+        const distinct = [0, 1, 2].some((j) => Math.abs(base[to + j] - image.data[from + j]) > 12);
+        const glint = child.joint.role === 'light';
+        marks[to / 4] = distinct && (!glint || marks[to / 4] === 1) ? (glint ? 2 : 1) : 0;
+        for (let channel = 0; channel < 3; channel++) base[to + channel] = image.data[from + channel];
+      }
+    }
+  }
+  return marks;
+}
+
+// A review flag prevents unattended adoption. Authors may intentionally use
+// partial figures, scarves or hidden features, so the review never deletes art.
+export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'>) {
+  const {
+    page,
+    parts,
+    structure: { motion },
+  } = figure;
+  const findings = new Map<string, string>();
+  const warn = (key: string, text: string) => {
+    if (!findings.has(key)) findings.set(key, text);
+  };
+  const head = parts.find((p) => p.joint.role === 'face')?.layer;
+  if (!head) return page.review ?? [];
+  for (const { joint, layer } of parts) {
+    if (!['arm', 'leg', 'sleeve', 'white', 'blink', 'lash'].includes(joint.role)) continue;
+    const side = layer.name.match(/(?:^|[_-])(L|R)(?=$|[_-])/i)?.[1]?.toUpperCase();
+    if (side && side !== (joint.dir > 0 ? 'L' : 'R'))
+      warn('side', '左右命名与画面位置不符，请复核 ' + layer.name + ' 等图层');
+  }
+  const inputs = parts.map((part) => {
+    const image = pixels(part.map);
+    return { part, image, mesh: part.mesh, mask: contact(part), marks: lensSource(part, image) };
+  });
+  const full = { x: 0, y: 0, w: page.w, h: page.h };
+  const region = { x: head.x - 0.3 * head.w, y: head.y - 0.1 * head.h, w: 1.6 * head.w, h: 1.2 * head.h };
+  const sides = [1, -1] as const;
+  const any = (role: Role, dir: number) => parts.some((p) => p.joint.role === role && p.joint.dir === dir);
+  const name = (dir: number) => (dir > 0 ? '左' : '右');
+  for (const dir of sides) {
+    if (!any('arm', dir)) warn('arm' + dir, '未识别角色' + name(dir) + '臂，请核对缺层与部位绑定');
+    if (any('sleeve', -dir) && !any('sleeve', dir))
+      warn('sleeve' + dir, '仅识别一侧衣袖，请确认另一侧是否需要补层');
+    if (!any('leg', dir)) warn('leg' + dir, '未识别角色' + name(dir) + '腿，请核对全身范围与遮挡');
+    const lens = parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir);
+    if (!lens?.lens?.some((child) => child.joint.role === 'light'))
+      warn('light' + dir, name(dir) + '眼缺少独立高光，请对照原稿');
+  }
+
+  for (const ms of [0, 650, 807, 890, 1460, 2200]) {
+    const pose = sample(motion, ms);
+    const posed = inputs.map((p) => ({
+      ...p,
+      xy: poseMesh(p.mesh, p.part.layer, p.part.joint, pose, motion.leftCorrection),
+    }));
+    const visible = (area: Box, w: number, h: number, detail: boolean) => {
+      const front = new Uint16Array(w * h),
+        occupied = new Uint8Array(w * h);
+      for (const [i, item] of posed.entries()) {
+        rasterize(item, area, w, h, (idx, pixel) => {
+          occupied[idx] |= item.mask;
+          front[idx] = (i + 1) * 4 + (detail ? (item.marks?.[pixel] ?? 0) : 0);
+        });
+      }
+      if (detail && !ms) {
+        // Look below the actual chin, including when a scarf has a generic name.
+        let covered = 0,
+          total = 0;
+        for (let x = Math.floor(0.45 * w); x <= 0.55 * w; x++) {
+          let y = h - 1;
+          while (y >= 0 && !(occupied[y * w + x] & face)) y--;
+          if (y < 0) continue;
+          const end = Math.min(h, y + Math.ceil(h * 0.1));
+          for (y++; y < end; y++) {
+            const layer = front[y * w + x] >> 2;
+            if (layer && parts[layer - 1].joint.role === 'collar') covered++;
+            total++;
+          }
+        }
+        if (covered > total * 0.35) warn('collar', '领口覆盖下颌下方，请确认与参考图一致');
+      }
+      const count = new Uint32Array((parts.length + 1) * 4);
+      let exposed = 0;
+      for (let i = 0; i < front.length; i++) {
+        const key = front[i];
+        count[key]++;
+        if (!detail || !key || occupied[i] & face) continue;
+        const role = parts[(key >> 2) - 1].joint.role;
+        if (role === 'white' || role === 'blink' || role === 'mouth' || role === 'lips') exposed++;
+      }
+      const seen = (role: Role, dir?: number, channel = 0) =>
+        parts.reduce(
+          (n, p, i) =>
+            p.joint.role === role && (dir === undefined || p.joint.dir === dir)
+              ? n + count[(i + 1) * 4 + channel]
+              : n,
+          0,
+        );
+      const overlap = (mask: number) => occupied.some((n) => (n & mask) === mask);
+      return { seen, overlap, exposed };
+    };
+    const figureView = visible(full, 288, 384, false);
+    const close = visible(region, 288, 256, true);
+    const label = '在 ' + ms + ' ms ';
+    if (close.exposed > 10) warn('skin', '眼口下方' + label + '缺少脸部底色，请检查遮挡补全');
+    if (!close.seen('face')) {
+      warn('hidden', '脸部' + label + '不可见，请检查头发与脸部画序');
+      continue;
+    }
+    if (pose.mouth > 0.35 && !close.seen('mouth'))
+      warn('mouth', '张口' + label + '不可见，请检查口部图层和画序');
+    if (!pose.mouth && !close.seen('lips')) warn('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
+    for (const dir of sides) {
+      const side = name(dir),
+        arm = dir > 0 ? leftArm : rightArm,
+        sleeve = dir > 0 ? leftSleeve : rightSleeve;
+      if (!figureView.seen('leg', dir))
+        warn('leg' + dir, side + '腿' + label + '不可见，请核对衣物遮挡和画序');
+      if (any('arm', dir) && !figureView.seen('arm', dir) && !figureView.seen('sleeve', dir))
+        warn('arm' + dir, side + '臂' + label + '被完全挡住，请检查画序');
+      if (any('arm', dir) && any('sleeve', dir)) {
+        if (!figureView.overlap(body | sleeve) || !figureView.overlap(sleeve | arm))
+          warn('joint' + dir, side + '肩袖' + label + '与躯干或手臂缺少搭接，请检查补绘和支点');
+      } else if (any('arm', dir) && !figureView.overlap(body | arm))
+        warn('joint' + dir, side + '臂' + label + '与躯干缺少搭接，请检查肩部');
+      if (pose.blink < 0.6) {
+        if (!close.seen('white', dir, 1))
+          warn('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
+        if (!close.seen('white', dir, 2))
+          warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
+      } else if (pose.blink === 1 && !close.seen('blink', dir))
+        warn('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
+    }
+  }
+  return [...(page.review ?? []), ...findings.values()];
+}
+
+export function comparePixels(reference: Ink, art: Ink) {
+  let common = 0,
+    union = 0,
+    colors = 0;
+  for (let i = 0; i < reference.data.length; i += 4) {
+    const left = reference.data[i + 3] >= 128,
+      right = art.data[i + 3] >= 128;
+    if (left || right) union++;
+    if (!left || !right) continue;
+    common++;
+    for (let channel = i; channel < i + 3; channel++) {
+      if (Math.abs(reference.data[channel] - art.data[channel]) > 80) {
+        colors++;
+        break;
+      }
+    }
+  }
+  const notes: string[] = [];
+  if (!union || common / union < 0.8) notes.push('轮廓与参考图差异较大，请检查头身比例、服装和背景');
+  if (common && colors / common > 0.18) notes.push('大面积颜色与参考图不同，请核对头发、肤色和服装');
+  return notes;
+}
+
+// Compare at neutral in the source coordinate system. Do not stretch an
+// unrelated reference to fit the candidate, or retain its pixels in the work.
+export function compareReference(figure: Figure, reference: HTMLCanvasElement) {
+  const { w, h } = figure.page;
+  if (Math.abs((reference.width * h) / (reference.height * w) - 1) > 0.02)
+    return ['参考图与分层稿的画布比例不同，请检查裁切和角色比例'];
+  const plate = canvas(216, 288),
+    ctx = plate.getContext('2d')!;
+  ctx.drawImage(reference, 0, 0, 216, 288);
+  const before = pixels(plate);
+  ctx.clearRect(0, 0, 216, 288);
+  ctx.scale(216 / w, 288 / h);
+  for (const { map, layer, joint } of figure.parts) {
+    if (joint.role === 'blink' || joint.role === 'mouth') continue;
+    ctx.drawImage(map, layer.x, layer.y, layer.w, layer.h);
+  }
+  return comparePixels(before, pixels(plate));
+}

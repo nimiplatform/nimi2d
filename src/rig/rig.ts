@@ -24,7 +24,7 @@ export const roles = {
 export type Role = keyof typeof roles;
 export type Box = { x: number; y: number; w: number; h: number };
 export type Layer = Box & { id: string; name: string; texture: HTMLCanvasElement; sourceBounds?: Box };
-export type Page = { w: number; h: number; layers: Layer[]; warnings: string[] };
+export type Page = { w: number; h: number; layers: Layer[]; warnings: string[]; review?: string[] };
 export type Point = [number, number];
 export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
 
@@ -70,6 +70,7 @@ export const editSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('shade'), stain }),
   z.object({ kind: z.literal('motion'), motion }),
   redraw,
+  z.strictObject({ kind: z.literal('stack'), layer: identifier, inFrontOf: identifier }),
 ]);
 export type Edit = z.infer<typeof editSchema>;
 export type Stain = z.infer<typeof stain>;
@@ -163,11 +164,20 @@ export function structure(
   const bindings = new Map<string, Binding>(
     initial?.bindings ?? page.layers.map((l) => [l.id, { role: classify(l.name) }]),
   );
+  const order = page.layers.map((l) => l.id);
   const stains: Stain[] = [];
   const redraws = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
   for (const edit of edits) {
     switch (edit.kind) {
+      case 'stack': {
+        const { layer, inFrontOf } = edit;
+        if (layer === inFrontOf || !bindings.has(layer) || !bindings.has(inFrontOf))
+          throw new Error('画序引用的图层无效');
+        order.splice(order.indexOf(layer), 1);
+        order.splice(order.indexOf(inFrontOf) + 1, 0, layer);
+        break;
+      }
       case 'redraw':
         if (!bindings.has(edit.layer)) throw new Error('重绘目标已不存在');
         redraws.set(edit.layer, edit);
@@ -190,7 +200,7 @@ export function structure(
         motion = edit.motion;
     }
   }
-  return { bindings, motion, stains, redraws };
+  return { bindings, motion, stains, redraws, order };
 }
 export type Structure = ReturnType<typeof structure>;
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];

@@ -239,3 +239,14 @@
   width: 100%;
   border-radius: 6px;
 }
+
+.rig-workspace #rig-stack:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rig-workspace #rig-behind {
+  display: block;
+  width: 100%;
+}

@@ -18,6 +18,7 @@ import {
 } from './rig';
 import * as ai from './illustrate';
 import { layout } from './view';
+import { compareReference, reviewFigure } from './visibility';
 import './style.css';
 
 function download(data: Uint8Array<ArrayBuffer>, name: string) {
@@ -403,7 +404,7 @@ export function mountRigStudio(root: HTMLElement) {
     trial = undefined;
     const name = reviewed.target.name;
     donor = undefined;
-    renderLayers(current.page);
+    renderLayers(current);
     refresh();
     status('已替换 ' + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
@@ -415,11 +416,28 @@ export function mountRigStudio(root: HTMLElement) {
       host = el('joint'),
       role = select('role');
     host.replaceChildren();
+    el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     describeRedraw(l);
     el('part').textContent = l ? l.name : '选一个图层以调整部位和支点';
     if (!current || !l) return;
     const binding = current.figure.structure.bindings.get(l.id)!;
+    const visible = current.figure.parts;
+    if (visible.some((p) => p.layer === l)) {
+      el('stack').hidden = false;
+      const behind = select('behind');
+      const options = visible.filter((p) => p.layer.id !== l.id).reverse();
+      behind.replaceChildren(
+        new Option('选择放在下方的图层', ''),
+        ...options.map(({ layer }) => new Option(layer.name, layer.id)),
+      );
+      button('raise').disabled = true;
+      behind.onchange = () => {
+        button('raise').disabled = !behind.value;
+      };
+      button('raise').onclick = () => commit({ kind: 'stack', layer: l.id, inFrontOf: behind.value });
+    }
+    el('sleeveNote').hidden = binding.role !== 'sleeve';
     role.value = binding.role;
     role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
     if (binding.role === 'sleeve')
@@ -458,6 +476,9 @@ export function mountRigStudio(root: HTMLElement) {
     const { figure } = current;
     const { motion } = figure.structure;
     input('original').checked = false;
+    const review = [...(current.doc.referenceReview ?? []), ...reviewFigure(figure)];
+    el('review').hidden = !review.length;
+    el('review').textContent = '请人工核对 · ' + review.join('。');
     el('issues').classList.toggle('warn', !!figure.issues.length);
     el('issues').textContent = figure.issues.length
       ? figure.issues.join(' · ')
@@ -502,7 +523,7 @@ export function mountRigStudio(root: HTMLElement) {
       if (typeof action === 'object' && action.kind === 'shade' && figure.changed === current.figure.changed)
         throw new Error('选区没有变化，请检查范围和色差');
       current = { ...current, doc, figure, page: figure.page };
-      if (action === 'undo' || action === 'redo') renderLayers(current.page);
+      if (action === 'undo' || action === 'redo' || action.kind === 'stack') renderLayers(current);
       refresh();
       status(
         '修订 ' +
@@ -685,16 +706,18 @@ export function mountRigStudio(root: HTMLElement) {
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
     for (const id of buttons) button(id).disabled = false;
-    renderLayers(work.page);
+    renderLayers(work);
     refresh();
     seek(0);
     status('已打开 ' + work.doc.name + '。拖动时间线检查动作，修改后请保存。');
   }
-  function renderLayers(page: Page) {
+  function renderLayers({ page, figure }: Active) {
     const layers = el('layers');
     layers.replaceChildren();
     el('layerTitle').textContent = '图层 · ' + page.layers.length;
-    for (const l of [...page.layers].reverse()) {
+    const byId = new Map(page.layers.map((l) => [l.id, l]));
+    for (const id of [...figure.structure.order].reverse()) {
+      const l = byId.get(id)!;
       const label = document.createElement('label'),
         check = document.createElement('input');
       check.type = 'checkbox';
@@ -910,6 +933,7 @@ export function mountRigStudio(root: HTMLElement) {
     const auto = !current && !resume && input('auto').checked;
     const canShow = () => auto && !current && epoch === place && !signal.aborted && !!studio.offsetWidth;
     const selectedChoice = choice;
+    let source: HTMLCanvasElement | undefined;
     invalidate();
     button('find').disabled = true;
     button('stop').disabled = false;
@@ -932,7 +956,7 @@ export function mountRigStudio(root: HTMLElement) {
       } else {
         if (!file || file.type !== 'image/png' || !selectedChoice) throw new Error('请选择 PNG 并核对模型');
         if (file.size > 32 * 1024 * 1024) throw new Error('原图超过 32 MiB');
-        await decodeCanvas(file);
+        source = await decodeCanvas(file);
         job('正在保存请求…');
         const submission = await ai.submit(s, selectedChoice, file, direction, signal, () => {
           void list().catch(fail);
@@ -960,8 +984,12 @@ export function mountRigStudio(root: HTMLElement) {
       signal.throwIfAborted();
       candidate = await prepare(work);
       signal.throwIfAborted();
-      button('redrawAi').hidden = button('adopt').hidden = false;
-      if (canShow() && !candidate.figure.issues.length) {
+      const referenceReview = source
+        ? compareReference(candidate.figure, source)
+        : ['原请求未重新读取参考图，请自行对照原画'];
+      if (referenceReview.length) candidate.doc.referenceReview = referenceReview;
+      const review = [...candidate.figure.issues, ...referenceReview, ...reviewFigure(candidate.figure)];
+      if (canShow() && !review.length) {
         candidate = await save(s, candidate);
         if (canShow()) {
           display(candidate);
@@ -972,10 +1000,15 @@ export function mountRigStudio(root: HTMLElement) {
           return;
         }
       }
-      job('候选已就绪。' + (candidate.figure.issues.join(' · ') || '请确认后打开，不会修改当前作品。'));
+      job(
+        '已保留候选。' +
+          (review.length ? '请人工核对 · ' + review.join('。') : '请确认后打开，不会修改当前作品。'),
+      );
     } catch (e) {
       if (!signal.aborted) job(message(e) + '。已提交的请求请按原记录核对，不会自动重试。');
     } finally {
+      // A failed local save must leave the reviewed candidate accessible.
+      if (!signal.aborted && candidate) button('redrawAi').hidden = button('adopt').hidden = false;
       jobAbort = undefined;
       jobId = '';
       jobOwner = undefined;
