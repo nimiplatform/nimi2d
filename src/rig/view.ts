@@ -57,6 +57,34 @@ export const layout = `
   </div>
   <div id="editing" hidden>
     <div class="block">
+      <h2>局部重绘</h2>
+      <p>选择分层 SVG 或 PSD，画布比例需一致。只替换选中的一层，保留原稿、画序和动作。</p>
+      <div class="row">
+        <button id="redrawFile">选择重绘稿</button>
+        <input id="redrawInput" type="file" accept=".svg,.psd,.svg.txt" hidden/>
+        <button id="redrawAi" hidden>选用 AI 候选图层</button>
+      </div>
+      <div id="redraw" hidden>
+        <p id="donorName"></p>
+        <label>重绘稿中的图层
+          <select id="donorLayer" aria-label="重绘稿中的图层"></select>
+        </label>
+        <div class="redraw-pair">
+          <div>当前图层<canvas id="beforeLayer" width="108" height="78"></canvas></div>
+          <div>候选图层<canvas id="afterLayer" width="108" height="78"></canvas></div>
+        </div>
+        <p id="mapping" class="warn"></p>
+        <label id="bindingChoice"><input type="checkbox" id="keepBind" checked/> 保留手调幅度、相对支点和袖型</label>
+        <label id="shadeChoice"><input type="checkbox" id="keepShade" checked/> 在原选区重用这一层的调色</label>
+        <div class="row">
+          <button id="previewLayer">试放这一层</button>
+          <button class="primary" id="adoptLayer" disabled>采用这一层</button>
+          <button id="dismissLayer">收起</button>
+        </div>
+        <p id="previewNote"></p>
+      </div>
+    </div>
+    <div class="block">
       <h2>倾听 · 3.2 秒</h2>
       <div class="row"><button id="test">转头与眼口</button><button id="half">半闭眼</button></div>
       <div id="motion" style="display:grid;gap:10px"></div>

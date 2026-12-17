@@ -23,7 +23,7 @@ export const roles = {
 } as const;
 export type Role = keyof typeof roles;
 export type Box = { x: number; y: number; w: number; h: number };
-export type Layer = Box & { id: string; name: string; texture: HTMLCanvasElement };
+export type Layer = Box & { id: string; name: string; texture: HTMLCanvasElement; sourceBounds?: Box };
 export type Page = { w: number; h: number; layers: Layer[]; warnings: string[] };
 export type Point = [number, number];
 export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
@@ -53,10 +53,23 @@ export const motion = z.strictObject({
   blinkMs: z.number().int().min(40).max(420),
   leftCorrection: z.number().min(-1).max(1),
 });
+const redraw = z.strictObject({
+  kind: z.literal('redraw'),
+  layer: identifier,
+  sourceName: z.string().min(1).max(512),
+  generated: z.boolean(),
+  bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
+  png: z.base64().max(12 * 1024 * 1024),
+  digest: z.hash('sha256'),
+  settings: slot,
+  keepShade: z.boolean(),
+});
+export type Redraw = z.infer<typeof redraw>;
 export const editSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bind'), layer: identifier, settings: slot }),
   z.object({ kind: z.literal('shade'), stain }),
   z.object({ kind: z.literal('motion'), motion }),
+  redraw,
 ]);
 export type Edit = z.infer<typeof editSchema>;
 export type Stain = z.infer<typeof stain>;
@@ -151,9 +164,20 @@ export function structure(
     initial?.bindings ?? page.layers.map((l) => [l.id, { role: classify(l.name) }]),
   );
   const stains: Stain[] = [];
+  const redraws = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
   for (const edit of edits) {
     switch (edit.kind) {
+      case 'redraw':
+        if (!bindings.has(edit.layer)) throw new Error('重绘目标已不存在');
+        redraws.set(edit.layer, edit);
+        if (!edit.keepShade) {
+          for (const [index, stain] of stains.entries()) {
+            stains[index] = { ...stain, layers: stain.layers.filter((id) => id !== edit.layer) };
+          }
+        }
+        bindings.set(edit.layer, edit.settings);
+        break;
       case 'bind':
         if (!bindings.has(edit.layer)) throw new Error('找不到绑定目标');
         bindings.set(edit.layer, edit.settings);
@@ -166,7 +190,7 @@ export function structure(
         motion = edit.motion;
     }
   }
-  return { bindings, motion, stains };
+  return { bindings, motion, stains, redraws };
 }
 export type Structure = ReturnType<typeof structure>;
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
@@ -212,7 +236,14 @@ export function skeleton(page: Page, structure: Structure) {
     // white carries the pupil, but the lashes and closed lid use separate art.
     const eyeGain =
       eye && (settings.role === 'lash' || settings.role === 'blink') ? bindings.get(eye.id)?.gain : undefined;
-    const limb = find(arms.filter((a) => bindings.get(a.id)!.role === 'sleeve')) || find(arms);
+    // A redrawn sleeve can move its own pivot, but not the existing arm's
+    // implicit anchor. Use the original shoulder reference for that arm.
+    const sleeves = arms.filter((a) => bindings.get(a.id)!.role === 'sleeve');
+    const anchor =
+      settings.role === 'arm'
+        ? sleeves.map((s) => s.sourceBounds ?? s).find((s) => side(s) === dir)
+        : find(sleeves);
+    const limb = anchor || find(arms);
     const arm = settings.role === 'arm' || settings.role === 'sleeve';
     const pivot: Point = settings.pivot
       ? [l.x + settings.pivot[0] * l.w, l.y + settings.pivot[1] * l.h]

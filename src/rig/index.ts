@@ -4,7 +4,18 @@ import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { edit, pack, start, unpack, matchBasis, type Work, type Basis } from './document';
 import { buildFigure, exportGLB, Stage } from './stage';
-import { duration, roles, sample, structure, type Edit, type Page, type Role, type Stain } from './rig';
+import { compareLayers, makeRedraw, readRedraws, redrawPage, suggestedLayer, type Textures } from './redraw';
+import {
+  duration,
+  roles,
+  sample,
+  structure,
+  type Edit,
+  type Layer,
+  type Page,
+  type Role,
+  type Stain,
+} from './rig';
 import * as ai from './illustrate';
 import { layout } from './view';
 import './style.css';
@@ -41,12 +52,17 @@ function slider(
 type Figure = ReturnType<typeof buildFigure>;
 type Active = Work & {
   basis: Basis;
+  textures: Textures;
   page: Page;
   figure: Figure;
   original: Figure;
   digest?: string;
   saved?: number;
 };
+function buildRevision(original: Figure, changes: Edit[], textures: Textures) {
+  const controls = structure(original.page, changes, original.structure);
+  return buildFigure(redrawPage(original.page, controls, textures), controls, original.basis);
+}
 const projects = 'rig/projects/';
 function message(error: unknown) {
   if (
@@ -84,6 +100,9 @@ export function mountRigStudio(root: HTMLElement) {
     return active;
   };
   let current: Active | undefined, stage: Stage | undefined, loaded: Figure | undefined;
+  let donor: { page: Page; generated: boolean; name: string } | undefined;
+  let trial: Active | undefined;
+  let reviewed: { target: Layer; source: Layer; replace: Layer } | undefined;
   let frame = 0,
     playing = false,
     epoch = 0,
@@ -127,7 +146,7 @@ export function mountRigStudio(root: HTMLElement) {
   }
   function draw() {
     if (!current || !stage) return;
-    const figure = input('original').checked ? current.original : current.figure;
+    const figure = input('original').checked ? current.original : (trial?.figure ?? current.figure);
     if (loaded !== figure) {
       stage.load(figure);
       stage.focus(select('focus').value);
@@ -139,7 +158,7 @@ export function mountRigStudio(root: HTMLElement) {
       active &&
       figure.parts.find(
         (p) =>
-          p.layer === active ||
+          p.layer.id === active.id ||
           (['iris', 'light'].includes(figure.structure.bindings.get(active.id)!.role) &&
             p.joint.role === 'white' &&
             p.joint.dir === (active.x + active.w / 2 >= p.joint.headX ? 1 : -1)),
@@ -181,18 +200,213 @@ export function mountRigStudio(root: HTMLElement) {
   button('test').onclick = () => seek(890);
   button('half').onclick = () => seek(807);
   timeline.oninput = () => seek(timeline.valueAsNumber);
-  for (const id of ['wire', 'solo', 'original']) input(id).onchange = draw;
+  for (const id of ['wire', 'solo']) input(id).onchange = draw;
+  input('original').onchange = () => {
+    clearTrial();
+    draw();
+  };
   select('focus').onchange = () => {
     stage?.focus(select('focus').value);
     draw();
     showRange();
   };
   input('compare').onchange = () => {
+    clearTrial();
     el('comparison').hidden = !input('compare').checked;
     viewport.hidden = !current || input('compare').checked;
     el('intro').hidden = !!current || input('compare').checked;
   };
 
+  function swatch(id: string, layer?: Layer) {
+    const panel = el<HTMLCanvasElement>(id);
+    const ctx = panel.getContext('2d')!;
+    ctx.clearRect(0, 0, panel.width, panel.height);
+    if (!layer) return;
+    const scale = Math.min(panel.width / layer.w, panel.height / layer.h);
+    ctx.drawImage(
+      layer.texture,
+      (panel.width - layer.w * scale) / 2,
+      (panel.height - layer.h * scale) / 2,
+      layer.w * scale,
+      layer.h * scale,
+    );
+  }
+  function clearTrial() {
+    const active = !!trial;
+    trial = undefined;
+    button('adoptLayer').disabled = true;
+    el('previewNote').textContent = '';
+    if (current) {
+      button('copy').disabled = button('carry').disabled = false;
+      refreshTitle();
+    }
+    button('previewLayer').textContent = '试放这一层';
+    if (active) {
+      status('已退出试放，保留当前工程。');
+      draw();
+    }
+  }
+  function describeRedraw(target?: Layer) {
+    clearTrial();
+    reviewed = undefined;
+    el('redraw').hidden = !donor;
+    if (!current || !donor) {
+      select('donorLayer').onchange = null;
+      return;
+    }
+    const { page, name, generated } = donor;
+    el('donorName').textContent = (generated ? 'AI 候选 · ' : '重绘稿 · ') + name;
+    swatch('beforeLayer', target);
+    swatch('afterLayer');
+    const options = select('donorLayer');
+    const suggested = target ? suggestedLayer(current.page, page, target) : undefined;
+    options.replaceChildren(
+      new Option('请选择对应层', ''),
+      ...page.layers.map((l, i) => new Option(l.name + ' · ' + (i + 1), l.id)),
+    );
+    options.value = suggested?.layer?.id ?? '';
+    options.disabled = !target;
+    button('previewLayer').disabled = true;
+    input('keepBind').checked = true;
+    input('keepShade').checked = true;
+    const binding = target ? current.figure.structure.bindings.get(target.id) : undefined;
+    el('bindingChoice').hidden = !binding || Object.keys(binding).length <= 1;
+    el('shadeChoice').hidden =
+      !target || !current.figure.structure.stains.some((s) => s.layers.includes(target.id));
+    const inspect = () => {
+      clearTrial();
+      reviewed = undefined;
+      const source = page.layers.find((l) => l.id === options.value);
+      swatch('afterLayer', source);
+      button('previewLayer').disabled = !target || !source;
+      if (!current || !target || !source) {
+        el('mapping').textContent = suggested?.message ?? '请在左侧只选一个需要替换的图层。';
+        return;
+      }
+      const result = compareLayers(current.page, page, target, source);
+      const dimensions = (l: Layer) => Math.round(l.w) + ' × ' + Math.round(l.h);
+      el('mapping').textContent = [
+        target.name +
+          ' ← ' +
+          source.name +
+          '。' +
+          dimensions(target) +
+          ' → ' +
+          dimensions(result.replace) +
+          '。',
+        source === suggested?.layer ? '同名层仅供定位。' : '手动指定的对应层，请核对角色左右与部位。',
+        result.sameOutline ? '轮廓一致。' : '轮廓或位置已改变，将按新形状重绑。请检查相邻部位与遮挡。',
+        binding?.role === 'sleeve' ? '手臂支点保持不变，请检查袖口搭接。' : '',
+        binding?.role === 'face' || binding?.role === 'body'
+          ? '脸部与躯干会影响整体联动，请检查其他部位。'
+          : '',
+        result.reversed ? '两稿的相对层序不同，保留当前工程画序。' : '',
+        result.rescaled ? '新稿按原画布比例对齐。' : '',
+      ].join('');
+      reviewed = { target, source, replace: result.replace };
+    };
+    options.onchange = inspect;
+    inspect();
+  }
+  function offerRedraw(page: Page, name: string, generated: boolean) {
+    if (!current) throw new Error('请先打开待修改的工程');
+    if (page.w * current.page.h !== page.h * current.page.w)
+      throw new Error('两份画布比例不同，请先对齐原画边界');
+    donor = { page, name, generated };
+    describeRedraw(currentLayer());
+    status('已读取候选。请核对目标层并试放，原稿未修改。');
+  }
+  button('redrawFile').onclick = () => input('redrawInput').click();
+  input('redrawInput').onchange = () => {
+    const file = input('redrawInput').files?.[0];
+    input('redrawInput').value = '';
+    if (!file || !current) return;
+    const owner = current.doc.id;
+    void run(async () => {
+      if (file.size > 64 * 1024 * 1024 || !/[.](svg([.]txt)?|psd)$/i.test(file.name))
+        throw new Error('请选择 64 MiB 以内的分层 SVG 或 PSD');
+      const page = await importArtwork(
+        new Uint8Array(await file.arrayBuffer()),
+        /[.]psd$/i.test(file.name) ? 'psd' : 'svg',
+      );
+      lifetime.signal.throwIfAborted();
+      if (current?.doc.id !== owner) throw new Error('工程已切换，请在目标工程中重新选择重绘稿。');
+      offerRedraw(page, file.name, false);
+    });
+  };
+  button('redrawAi').onclick = () => {
+    const result = candidate;
+    if (result) void run(async () => offerRedraw(result.page, result.doc.name, true));
+  };
+  input('keepBind').onchange = input('keepShade').onchange = clearTrial;
+  button('previewLayer').onclick = () =>
+    void run(async () => {
+      if (trial) {
+        clearTrial();
+        return;
+      }
+      const w = current,
+        pair = reviewed;
+      if (!w || !pair || !donor) return;
+      const binding = w.figure.structure.bindings.get(pair.target.id)!;
+      const retain = input('keepBind').checked,
+        keepShade = input('keepShade').checked;
+      const action = await makeRedraw(
+        pair.replace,
+        pair.source,
+        retain ? binding : { role: binding.role },
+        donor.generated,
+        keepShade,
+      );
+      const doc = edit(w.doc, action);
+      pack({ ...w, doc });
+      const textures = await readRedraws(w.original.page, doc.past);
+      lifetime.signal.throwIfAborted();
+      if (
+        w !== current ||
+        pair !== reviewed ||
+        retain !== input('keepBind').checked ||
+        keepShade !== input('keepShade').checked
+      )
+        throw new Error('编辑依据已改变，请按最新工程重新试放。');
+      const figure = buildRevision(w.original, doc.past, textures);
+      trial = { ...w, doc, textures, figure, page: figure.page };
+      input('original').checked = false;
+      input('compare').checked = false;
+      el('comparison').hidden = true;
+      viewport.hidden = false;
+      button('previewLayer').textContent = '返回当前';
+      button('adoptLayer').disabled = false;
+      button('deliver').disabled =
+        button('save').disabled =
+        button('copy').disabled =
+        button('carry').disabled =
+          true;
+      const missed =
+        (figure.missedMasks.get(pair.target.id) ?? 0) > (w.figure.missedMasks.get(pair.target.id) ?? 0);
+      el('previewNote').classList.toggle('warn', missed || !!figure.issues.length);
+      el('previewNote').textContent =
+        '正在试放。' +
+        (missed ? '原选区调色未命中，请检查新轮廓或取色范围。' : '') +
+        (figure.issues.join(' · ') || '确认后才会修改这一层，可撤销。');
+      status('预览重绘 · ' + pair.target.name + '。未写入工程，编辑其他内容会退出试放。');
+      draw();
+    });
+  button('dismissLayer').onclick = () => {
+    donor = undefined;
+    describeRedraw(currentLayer());
+    status('已返回当前工程。');
+  };
+  button('adoptLayer').onclick = () => {
+    if (!trial || !current || !reviewed) return;
+    current = trial;
+    trial = undefined;
+    const name = reviewed.target.name;
+    donor = undefined;
+    renderLayers(current.page);
+    refresh();
+    status('已替换 ' + name + ' 并保留当前动作。可撤销，请保存工程。');
+  };
   function describeSelection() {
     const label = selected.size + ' 层 · ' + (rect ? '框内' : '全层') + (rgb ? ' · 已取色' : '');
     el('selection').textContent = label + '。同层含皮肤时请框选布料或取色。';
@@ -202,6 +416,7 @@ export function mountRigStudio(root: HTMLElement) {
       role = select('role');
     host.replaceChildren();
     role.hidden = !l;
+    describeRedraw(l);
     el('part').textContent = l ? l.name : '选一个图层以调整部位和支点';
     if (!current || !l) return;
     const binding = current.figure.structure.bindings.get(l.id)!;
@@ -263,27 +478,38 @@ export function mountRigStudio(root: HTMLElement) {
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls)
-      slider(panel, label, motion[key], min, key === 'blinkMs' ? 420 : 1, key === 'blinkMs' ? 5 : 0.05, (n) => {
-        commit({ kind: 'motion', motion: { ...motion, [key]: n } });
-        if (!playing) seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
-      });
+      slider(
+        panel,
+        label,
+        motion[key],
+        min,
+        key === 'blinkMs' ? 420 : 1,
+        key === 'blinkMs' ? 5 : 0.05,
+        (n) => {
+          commit({ kind: 'motion', motion: { ...motion, [key]: n } });
+          if (!playing) seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
+        },
+      );
     describeSelection();
     draw();
   }
   function commit(action: Edit | 'undo' | 'redo') {
     if (!current) return;
     try {
+      const recheck = !!trial;
       const doc = edit(current.doc, action);
-      const figure = buildFigure(
-        current.page,
-        structure(current.page, doc.past, current.original.structure),
-        current.basis,
-      );
+      const figure = buildRevision(current.original, doc.past, current.textures);
       if (typeof action === 'object' && action.kind === 'shade' && figure.changed === current.figure.changed)
         throw new Error('选区没有变化，请检查范围和色差');
-      current = { ...current, doc, figure };
+      current = { ...current, doc, figure, page: figure.page };
+      if (action === 'undo' || action === 'redo') renderLayers(current.page);
       refresh();
-      status('修订 ' + doc.revision + ' 已保留在工作区');
+      status(
+        '修订 ' +
+          doc.revision +
+          ' 已保留在工作区' +
+          (recheck ? '。重绘尚未采用，请按最新修订重新试放。' : ''),
+      );
     } catch (e) {
       fail(e);
     }
@@ -433,13 +659,13 @@ export function mountRigStudio(root: HTMLElement) {
       structure(page, [], work.basis ? matchBasis(page, work.basis) : undefined),
       work.basis,
     );
-    const figure = work.doc.past.length
-      ? buildFigure(page, structure(page, work.doc.past, original.structure), original.basis)
-      : original;
+    const textures = await readRedraws(page, [...work.doc.past, ...work.doc.future]);
+    const figure = work.doc.past.length ? buildRevision(original, work.doc.past, textures) : original;
     return {
       ...work,
       basis: original.basis,
-      page,
+      page: figure.page,
+      textures,
       figure,
       original,
       digest,
@@ -450,6 +676,7 @@ export function mountRigStudio(root: HTMLElement) {
     lifetime.signal.throwIfAborted();
     stage ??= new Stage(viewport);
     current = work;
+    trial = donor = reviewed = undefined;
     selected.clear();
     clearRange();
     input('copyName').value = '';
@@ -458,14 +685,21 @@ export function mountRigStudio(root: HTMLElement) {
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
     for (const id of buttons) button(id).disabled = false;
+    renderLayers(work.page);
+    refresh();
+    seek(0);
+    status('已打开 ' + work.doc.name + '。拖动时间线检查动作，修改后请保存。');
+  }
+  function renderLayers(page: Page) {
     const layers = el('layers');
     layers.replaceChildren();
-    el('layerTitle').textContent = '图层 · ' + work.page.layers.length;
-    for (const l of [...work.page.layers].reverse()) {
+    el('layerTitle').textContent = '图层 · ' + page.layers.length;
+    for (const l of [...page.layers].reverse()) {
       const label = document.createElement('label'),
         check = document.createElement('input');
       check.type = 'checkbox';
       check.value = l.id;
+      check.checked = selected.has(l.id);
       check.onchange = () => {
         if (check.checked) selected.add(l.id);
         else selected.delete(l.id);
@@ -490,9 +724,6 @@ export function mountRigStudio(root: HTMLElement) {
       label.append(check, preview, text);
       layers.append(label);
     }
-    refresh();
-    seek(0);
-    status('已打开 ' + work.doc.name + '。拖动时间线检查动作，修改后请保存。');
   }
   async function openFile(file: File) {
     if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MiB');
@@ -687,7 +918,7 @@ export function mountRigStudio(root: HTMLElement) {
       jobId = '';
       candidate = undefined;
       raw = undefined;
-      button('adopt').hidden = button('raw').hidden = true;
+      button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
       let submissionId: string, svg: Uint8Array<ArrayBuffer> | undefined;
       let submitted: Awaited<ReturnType<typeof ai.submit>>['job'] | undefined;
       if (resume) {
@@ -729,13 +960,13 @@ export function mountRigStudio(root: HTMLElement) {
       signal.throwIfAborted();
       candidate = await prepare(work);
       signal.throwIfAborted();
-      button('adopt').hidden = false;
+      button('redrawAi').hidden = button('adopt').hidden = false;
       if (canShow() && !candidate.figure.issues.length) {
         candidate = await save(s, candidate);
         if (canShow()) {
           display(candidate);
           candidate = undefined;
-          button('adopt').hidden = true;
+          button('redrawAi').hidden = button('adopt').hidden = true;
           job('已保存本机初稿。请与参考图对照检查遮挡与比例。');
           await list();
           return;
@@ -770,7 +1001,7 @@ export function mountRigStudio(root: HTMLElement) {
     if (!candidate || !allowReplace()) return;
     display(candidate);
     candidate = undefined;
-    button('adopt').hidden = true;
+    button('redrawAi').hidden = button('adopt').hidden = true;
   };
   return () => {
     lifetime.abort();

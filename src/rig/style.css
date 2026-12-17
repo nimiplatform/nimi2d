@@ -216,3 +216,26 @@
     padding: 10px;
   }
 }
+
+.rig-workspace #rig-redraw:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rig-workspace #rig-redraw select {
+  display: block;
+  width: 100%;
+}
+.rig-workspace .redraw-pair {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  gap: 8px;
+}
+.rig-workspace .redraw-pair canvas {
+  display: block;
+  background: var(--bg);
+  width: 100%;
+  border-radius: 6px;
+}

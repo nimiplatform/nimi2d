@@ -26,22 +26,27 @@ type Figure = {
   page: Page;
   structure: Structure;
   changed: number;
+  missedMasks: Map<string, number>;
 };
 
 const drawable = new WeakMap<Mesh, Mesh>();
-const topology = new WeakMap<HTMLCanvasElement, { width: number; mesh: Mesh }>();
+const topology = new WeakMap<Layer, { width: number; mesh: Mesh }>();
 export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
+  const missedMasks = new Map<string, number>();
   const parts = page.layers.map((layer, i) => {
     const joint: Joint = bind(layer);
     const { texture } = layer;
     const width = joint.width ?? 1;
-    let shape = source && width === 1 ? { width, mesh: source.layers[i].mesh } : topology.get(texture);
+    let shape =
+      source && width === 1 && !layer.sourceBounds
+        ? { width, mesh: source.layers[i].mesh }
+        : topology.get(layer);
     if (shape?.width !== width) {
       const { data } = pixels(texture);
       shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
-      topology.set(texture, shape);
+      topology.set(layer, shape);
     }
     let mesh = drawable.get(shape.mesh);
     if (!mesh) {
@@ -56,7 +61,13 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     if (stains.length) {
       map = canvas(texture.width, texture.height);
       const image = pixels(texture);
-      for (const stain of stains) changed += tint(image.data, map.width, map.height, layer, page, stain);
+      for (const stain of stains) {
+        const count = tint(image.data, map.width, map.height, layer, page, stain);
+        if (!count && (stain.sample || stain.rect)) {
+          missedMasks.set(layer.id, (missedMasks.get(layer.id) ?? 0) + 1);
+        }
+        changed += count;
+      }
       map.getContext('2d')!.putImageData(image, 0, 0);
     }
     return { layer, joint, mesh, map };
@@ -125,7 +136,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       binding: structure.bindings.get(id)!,
     })),
   };
-  return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed };
+  return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed, missedMasks };
 }
 
 function positions({ mesh, layer, joint }: Part, figure: Figure, pose: Pose, z: number) {
@@ -242,7 +253,8 @@ export class Stage {
     const span = selection
       ? Math.min(1, Math.max((selection.w / page.w) * 1.7, (selection.h / page.h) * 1.25))
       : wholeTakeSpan(this.figure);
-    const origin = (c: number) => (selection ? Math.max(0, Math.min(1 - span, c - span / 2)) : (1 - span) / 2);
+    const origin = (c: number) =>
+      selection ? Math.max(0, Math.min(1 - span, c - span / 2)) : (1 - span) / 2;
     const x = origin(selection ? (selection.x + selection.w / 2) / page.w : 0.5);
     const y = origin(selection ? (selection.y + selection.h / 2) / page.h : 0.5);
     this.view = { x, y, span };

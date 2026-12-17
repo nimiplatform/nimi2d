@@ -7,6 +7,7 @@ Open a local VRM 1.0 file in **角色动作** and play the listening motion. Cho
 - Motion projects save to this installation’s managed storage. Export an editable JSON project and retain the matching original VRM. The JSON includes edits, AI instructions and candidates. Share it only with intended collaborators.
 - Export a VRMA for playback. Supply the exact body separately to a compatible receiver. Importing blinks from a VRMA replaces only the blink track, with millisecond precision and LINEAR interpolation.
 - In **原画制皮**, open a static layered SVG or an 8-bit RGB PSD. Check bindings, eye and mouth layers, joints and seams in motion. Save often. A portable `.nrig` contains the original artwork and revisions. GLB export bakes the animation for playback.
+- To update one layer, select it and use **选择重绘稿** with a layered file of the same aspect ratio, or pick an AI candidate. Review the outline, pivot and color selections in motion before applying. The project stores the accepted layer as pixels. Keep the source file separately for vector editing.
 
 Previews and exports never change your companion’s selected work. Studio uses no Cubism Core. It does not open proprietary editor projects.
 
