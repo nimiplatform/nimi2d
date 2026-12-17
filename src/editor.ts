@@ -1,5 +1,5 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
-import { VRMUtils } from '@pixiv/three-vrm';
+import { VRMUtils, type VRM } from '@pixiv/three-vrm';
 import { ZodError } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
 import { atTime, exportMotion } from './motion';
@@ -22,8 +22,9 @@ import {
   type Blink,
   type Patch,
   type PartnerReceipt,
+  type Suggestion,
 } from './project';
-import { Stage, loadModel } from './stage';
+import { Stage, headEffect, loadModel, reviewChanges } from './stage';
 import { Archive, encode, type OpenProject } from './storage';
 import { serve, receiveSuggestion } from './integration';
 
@@ -83,7 +84,7 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
-type Session = OpenProject & { body: Body };
+type Session = OpenProject & { body: Body; model: VRM };
 
 export function createEditor(scope: NimiAppScope) {
   const archive = new Archive(scope.client.storage.assets);
@@ -97,6 +98,7 @@ export function createEditor(scope: NimiAppScope) {
     position = 0,
     opened = 0;
   let task: AbortController | undefined;
+  const candidateChecks: (() => void)[] = [];
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
@@ -294,7 +296,7 @@ export function createEditor(scope: NimiAppScope) {
     opened++;
     time = 0;
     selected = project.current.motion.blinks.at(-1)!.id;
-    session = { project, digest, body };
+    session = { project, digest, body, model };
     checkingArchive = true;
     input('auto').checked = false;
     viewed = undefined;
@@ -328,7 +330,7 @@ export function createEditor(scope: NimiAppScope) {
     if (!session) return;
     const saved = await archive.save(next, session);
     if (scope.signal.aborted) return;
-    session = { ...saved, body: session.body };
+    session = { ...session, ...saved };
     updateAddress();
     if (!sameView) {
       position++;
@@ -448,13 +450,15 @@ export function createEditor(scope: NimiAppScope) {
       );
     input('lock').checked = !!m.locked;
     const target = atTime(session.body, m, m.enter);
+    const effect = headEffect(target);
     get('gaze').textContent =
       (m.locked
         ? '曲线已锁定 · 目标偏差 ' + Math.abs(target.error).toFixed(2) + '°'
         : '跟随目标 · 眼球补偿 ' + target.required.toFixed(2) + '°') +
       ' · 头部补偿 ' +
       target.headAssist.toFixed(2) +
-      '°';
+      '°' +
+      (effect ? ' · ' + effect : '');
     select('selectBlink').replaceChildren(
       ...m.blinks.map((b, i) => new Option('第 ' + (i + 1) + ' 次', b.id, false, b.id === selected)),
     );
@@ -474,11 +478,21 @@ export function createEditor(scope: NimiAppScope) {
     show();
     candidates();
   }
+  function review(candidate: Suggestion, selected = candidate.changes.map((_, i) => i)) {
+    return reviewChanges(session!.model, session!.body, current(), candidate, selected, {
+      happy: +input('happy').value,
+      aa: +input('aa').value,
+      relaxSmile: input('protect').checked,
+    });
+  }
   function candidates(append = false) {
     const p = session!.project;
     const panel = get('candidates');
     // A late suggestion must not rebuild the checkboxes under the author's cursor.
-    if (!append) panel.replaceChildren();
+    if (!append) {
+      panel.replaceChildren();
+      candidateChecks.length = 0;
+    }
     panel.append(
       ...p.candidates.slice(panel.childElementCount).map((c) => {
         const article = document.createElement('article'),
@@ -487,18 +501,30 @@ export function createEditor(scope: NimiAppScope) {
         article.append(heading);
         const boxes = c.changes.map((op) => {
           const label = document.createElement('label'),
+            description = document.createTextNode(''),
             check = document.createElement('input');
-          const warning = conflict(current(), c, op);
           check.type = 'checkbox';
-          check.checked = !warning;
+          check.checked = !conflict(current(), c, op);
           check.onchange = () => {
             if (viewed) show();
+            checkEffects();
           };
-          label.append(check, describe(op, current()) + (warning ? ' · ' + warning : ''));
+          label.append(check, description);
           article.append(label);
-          return check;
+          return { check, description };
         });
-        const choices = () => boxes.flatMap((v, i) => (v.checked ? [i] : []));
+        const choices = () => boxes.flatMap(({ check }, i) => (check.checked ? [i] : []));
+        function checkEffects(initial = false) {
+          const warnings = review(c, choices());
+          boxes.forEach(({ check, description }, i) => {
+            const warning = warnings[i];
+            if (initial && warning) check.checked = false;
+            description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
+          });
+          return warnings;
+        }
+        checkEffects(true);
+        candidateChecks.push(checkEffects);
         const row = document.createElement('div');
         row.className = 'row';
         row.append(
@@ -515,7 +541,8 @@ export function createEditor(scope: NimiAppScope) {
             run(async () => {
               const ids = choices();
               if (!ids.length) throw new Error('请勾选要采用的修改。');
-              const warnings = ids.map((i) => conflict(current(), c, c.changes[i])).filter(Boolean);
+              const effects = checkEffects();
+              const warnings = ids.map((i) => effects[i]).filter(Boolean);
               if (warnings.length && !(await confirm('确认冲突项', warnings.join('\n')))) return;
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
               await commit(decide(session.project, c.id, ids, true));
@@ -619,10 +646,12 @@ export function createEditor(scope: NimiAppScope) {
       await enqueue(async () => {
         const visible = session?.project.id === base.id;
         const open = visible ? session! : await archive.open('motion/projects/' + base.id + '.json');
+        const untouched = auto && before === position && visible && !viewed && !controller.signal.aborted;
+        const needsReview = untouched && review(candidate).some(Boolean);
         const next = offer(open.project, candidate, {
           initialRevision: base.revision,
-          untouched: auto && before === position && visible && !viewed && !controller.signal.aborted,
-          validated: !!session && !session.body.limitations.length,
+          untouched,
+          validated: !!session && !session.body.limitations.length && !needsReview,
         });
         if (next !== open.project) {
           if (visible) await commit(next, next.current === open.project.current);
@@ -635,7 +664,11 @@ export function createEditor(scope: NimiAppScope) {
             : next.current === open.project.current
               ? '已保存候选'
               : '已保存本地版本';
-        if (receipt) await finish(receipt, '伙伴任务结束 · ' + base.name + ' · ' + result);
+        if (receipt)
+          await finish(
+            receipt,
+            '伙伴任务结束 · ' + base.name + ' · ' + result + (needsReview ? '，请核对冲突项。' : ''),
+          );
       });
     } catch (e) {
       if (scope.signal.aborted) return;
@@ -714,7 +747,12 @@ export function createEditor(scope: NimiAppScope) {
     button('play').onclick = play;
     button('stop').onclick = () => seek(0);
     input('scrub').oninput = () => seek(+input('scrub').value);
-    for (const key of ['happy', 'aa', 'protect', 'split']) input(key).oninput = draw;
+    input('split').oninput = draw;
+    for (const key of ['happy', 'aa', 'protect'])
+      input(key).oninput = () => {
+        draw();
+        candidateChecks.forEach((update) => update());
+      };
     input('lock').onchange = () => update((m) => ({ ...m, locked: m.locked ? null : pose(m) }), '切换眼球锁定');
     select('selectBlink').onchange = () => {
       selected = select('selectBlink').value;

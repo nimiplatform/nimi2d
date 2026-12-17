@@ -26,18 +26,23 @@ function solve(body: Body, p: Pose, duration: number, t: number) {
   }
   const positive = body.lookAt?.rangeMapVerticalUp ?? { inputMaxValue: 90, outputScale: 10 };
   const negative = body.lookAt?.rangeMapVerticalDown ?? { inputMaxValue: 90, outputScale: 10 };
-  let head = p.nod * k;
-  // Keep away from ±90° quaternion-to-Euler singularities. If the eyes saturate, share the turn with the head.
-  for (let i = 0; i < 4; i++) {
-    const angle = pitchFor(head);
-    const range = angle < 0 ? negative : positive;
-    const limit = range.outputScale * Math.min(1, 85 / range.inputMaxValue);
-    head += angle - clamp(angle, -limit, limit);
+  const requested = p.nod * k;
+  let head = requested;
+  // Stay clear of the Euler singularity. Turning the head also moves the eyes, so refine
+  // against the same eye limit even when the first correction went further than needed.
+  let required = pitchFor(requested);
+  const map = required < 0 ? negative : positive;
+  const limit = map.outputScale * Math.min(1, 85 / map.inputMaxValue);
+  const boundary = clamp(required, -limit, limit);
+  for (let i = 0; i < 8; i++) {
+    const delta = required - boundary;
+    if (Math.abs(delta) < 1e-7) break;
+    head += delta;
+    required = pitchFor(head);
   }
-  const required = pitchFor(head);
   const range = required < 0 ? negative : positive;
   const input = clamp((required * range.inputMaxValue) / range.outputScale, -85, 85);
-  return { spine, head, input, required, headAssist: head - p.nod * k };
+  return { spine, head, input, required, headAssist: head - requested };
 }
 export function atTime(body: Body, m: Motion, t: number) {
   const pose = solve(body, m, m.duration, t);
@@ -110,13 +115,14 @@ export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Ar
     blinkKeys.push([b.start, 0], [b.start + b.close, b.weight], [endOf(b) - b.open, b.weight], [endOf(b), 0]);
   blinkKeys.push([m.duration, 0]);
   track(blink, blinkKeys, 'translation');
-  const times = new Set([0, m.enter, m.duration - m.leave, m.duration]);
-  if (m.locked) {
-    times.add(m.locked.enter);
-    times.add(m.duration - m.locked.leave);
+  function sample(p: Pose) {
+    const times = new Set([0, p.enter, m.duration - p.leave, m.duration]);
+    for (let t = 33; t < m.duration; t += 33) times.add(t);
+    return [...times].sort((a, b) => a - b).map((t) => ({ t, ...solve(body, p, m.duration, t) }));
   }
-  for (let t = 33; t < m.duration; t += 33) times.add(t);
-  const frames = [...times].sort((a, b) => a - b).map((t) => ({ t, ...atTime(body, m, t) }));
+  const frames = sample(m);
+  // Adding a timing key from the edited torso would change a locked LINEAR eye curve.
+  const eyes = m.locked ? sample(m.locked) : frames;
   track(
     humanBones.spine.node,
     frames.map((f) => [f.t, f.spine]),
@@ -127,7 +133,7 @@ export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Ar
   );
   track(
     lookAt,
-    frames.map((f) => [f.t, f.input]),
+    eyes.map((f) => [f.t, f.input]),
   );
   const json = {
     asset: {

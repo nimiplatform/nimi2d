@@ -134,8 +134,9 @@ test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock
   const m = p.current.motion;
   const revised = { ...m, lean: 5, blinks: [m.blinks[0], { ...m.blinks[1], hold: 140 }] };
   const locked = { ...revised, locked: pose(m) };
+  const retimed = { ...locked, enter: 550, leave: 420 };
   const clips: VRMAnimation[] = [];
-  for (const motion of [m, revised, locked]) {
+  for (const motion of [m, revised, locked, retimed]) {
     const binary = exportMotion(body, hash, motion);
     assert.deepEqual(
       importBlinks(binary, hash).map(({ id, ...b }) => b),
@@ -163,6 +164,12 @@ test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock
   }
   assert.notDeepEqual(clips[0].lookAtTrack!.values, clips[1].lookAtTrack!.values);
   assert.deepEqual(clips[0].lookAtTrack!.values, clips[2].lookAtTrack!.values);
+  assert.deepEqual(clips[0].lookAtTrack!.times, clips[3].lookAtTrack!.times);
+  assert.deepEqual(clips[0].lookAtTrack!.values, clips[3].lookAtTrack!.values);
+  assert.notDeepEqual(
+    clips[2].humanoidTracks.rotation.get('spine')!.times,
+    clips[3].humanoidTracks.rotation.get('spine')!.times,
+  );
   assert.ok(Math.abs(atTime(body, revised, 2300).error) < 0.01);
   assert.ok(Math.abs(atTime(body, locked, 2300).error) > 3);
 });
