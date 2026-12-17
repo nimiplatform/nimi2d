@@ -190,3 +190,107 @@ test('scoped cross-app receipt survives review and rejects a different consumer,
     receiveSuggestion(reviewed, { ...call, inputJson: JSON.stringify({ ...input, lean: 11 }) }),
   );
 });
+
+test(
+  'real VRM admission distinguishes missing required bones from optional neck and external references',
+  { skip: !sample },
+  () => {
+    const model = new Uint8Array(readFileSync(sample!));
+    const doc = parseGLB(model) as {
+      extensions: { VRMC_vrm: { humanoid: { humanBones: Record<string, { node: number }> } } };
+      images: { uri?: string; bufferView: number }[];
+    };
+    function mutate(change: (copy: typeof doc) => void) {
+      const copy = structuredClone(doc);
+      change(copy);
+      const json = Buffer.from(JSON.stringify(copy));
+      const padded = (json.length + 3) & ~3;
+      const binary = Buffer.from(model.subarray(20 + new DataView(model.buffer).getUint32(12, true)));
+      const header = Buffer.from(model.subarray(0, 20));
+      header.writeUInt32LE(20 + padded + binary.length, 8);
+      header.writeUInt32LE(padded, 12);
+      return Buffer.concat([header, json, Buffer.alloc(padded - json.length, 32), binary]);
+    }
+    const bones = (copy: typeof doc) => copy.extensions.VRMC_vrm.humanoid.humanBones;
+    assert.throws(
+      () =>
+        inspectBody(
+          mutate((copy) => {
+            delete bones(copy).leftHand;
+          }),
+        ),
+      /leftHand/,
+    );
+    assert.doesNotThrow(() =>
+      inspectBody(
+        mutate((copy) => {
+          delete bones(copy).neck;
+        }),
+      ),
+    );
+    assert.throws(
+      () =>
+        inspectBody(
+          mutate((copy) => {
+            bones(copy).rightEye.node = bones(copy).leftEye.node;
+          }),
+        ),
+      /重复/,
+    );
+    assert.throws(() =>
+      inspectBody(
+        mutate((copy) => {
+          copy.images[0].uri = 'https://invalid.example/image';
+        }),
+      ),
+    );
+    assert.throws(() => inspectBody(model.subarray(0, model.length - 16)));
+  },
+);
+
+test('partner work completes before review and sends only bounded motion controls', async () => {
+  const { askPartner } = await import('../src/partner');
+  const p = start(),
+    events: string[] = [];
+  let workId = '';
+  const scope = {
+    client: {
+      agentWork: {
+        async start(input: { requestId: string; work: { sources: { content: string }[]; tools: unknown[] } }) {
+          workId = input.requestId;
+          assert.deepEqual(input.work.tools, []);
+          assert.deepEqual(JSON.parse(input.work.sources[0].content), p.current.motion);
+          assert.ok(!JSON.stringify(input.work).includes(p.bodySha256));
+          events.push('start');
+          return { executionId: 'one' };
+        },
+        async subscribe() {
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'snapshot', execution: { state: 'succeeded' } };
+            },
+            async cancel() {
+              events.push('closed');
+            },
+          };
+        },
+        async get() {
+          events.push('terminal');
+          return { workId, state: 'succeeded', outputText: '{"changes":[{"kind":"lean","value":5}]}' };
+        },
+      },
+    },
+  };
+  const candidate = await askPartner(
+    scope as unknown as Parameters<typeof askPartner>[0],
+    { agentHandle: 'handle', displayName: 'Partner' } as Parameters<typeof askPartner>[1],
+    p,
+    'softer',
+    new AbortController().signal,
+    () => {},
+  );
+  const updated = offer(p, candidate);
+  assert.deepEqual(events, ['start', 'closed', 'terminal']);
+  assert.equal(updated.current.motion.lean, 10);
+  assert.equal(updated.candidates[0].id, workId);
+});
