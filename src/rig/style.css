@@ -1,0 +1,218 @@
+.rig-workspace {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(190px, 19%) minmax(250px, 1fr) minmax(264px, 24%);
+  height: calc(100dvh - 60px);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  --hairline: 1px solid var(--border);
+}
+.rig-workspace [hidden],
+.rig-workspace[hidden] {
+  display: none;
+}
+.rig-workspace :is(button, select, textarea, input) {
+  font: inherit;
+  color: inherit;
+  accent-color: var(--accent);
+}
+.rig-workspace :is(button, select, textarea) {
+  background: #292c33;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+.rig-workspace button {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rig-workspace button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.rig-workspace button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.rig-workspace button.primary {
+  background: var(--accent);
+  color: #12271e;
+  font-weight: 600;
+}
+.rig-workspace :is(.bar, .row) {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.rig-workspace .bar {
+  grid-column: 1/-1;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: var(--hairline);
+}
+.rig-workspace .name {
+  flex: 1 1 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rig-workspace .column {
+  background: var(--panel);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.rig-workspace .column:first-of-type {
+  border-right: var(--hairline);
+}
+.rig-workspace .controls {
+  border-left: var(--hairline);
+}
+.rig-workspace .block {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  border-bottom: var(--hairline);
+}
+.rig-workspace :is(h2, p) {
+  margin: 0;
+}
+.rig-workspace h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rig-workspace :is(p, small, .muted) {
+  color: var(--muted);
+  font-size: 12px;
+}
+.rig-workspace input[type='range'] {
+  margin: 0;
+  min-width: 0;
+  width: 100%;
+}
+.rig-workspace .slider {
+  display: grid;
+  grid-template-columns: 67px 1fr 45px;
+  gap: 8px;
+  align-items: center;
+}
+.rig-workspace output {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.rig-workspace .layers label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid #ffffff09;
+}
+.rig-workspace .layers label:has(input:checked) {
+  background: #a8e2c714;
+  color: var(--accent);
+}
+.rig-workspace .layers canvas {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  background: #15171a;
+  border-radius: 4px;
+}
+.rig-workspace .stage-area {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.rig-workspace .stage-area .row {
+  justify-content: center;
+  padding: 10px;
+}
+.rig-workspace .viewport {
+  position: relative;
+  margin: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background:
+    radial-gradient(#ffffff13 0.75px, transparent 0.9px) center/16px 16px,
+    #22252b;
+  border-radius: 10px;
+}
+.rig-workspace .viewport > canvas {
+  height: auto;
+  width: auto;
+  max-width: 100%;
+  max-height: 100%;
+  touch-action: none;
+  user-select: none;
+}
+.rig-workspace .viewport img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.rig-workspace .viewport .frame {
+  position: absolute;
+  border: 1px solid #befddd;
+  background: #befddd25;
+  pointer-events: none;
+}
+.rig-workspace .intro {
+  text-align: center;
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  max-width: 335px;
+}
+.rig-workspace .intro h2 {
+  font-size: 21px;
+}
+.rig-workspace .intro p {
+  line-height: 1.8;
+  font-size: 13px;
+}
+.rig-workspace .status {
+  grid-column: 1/-1;
+  background: #17191d;
+  padding: 7px 14px;
+  border-top: var(--hairline);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rig-workspace .warn {
+  color: #f8c089;
+}
+.rig-workspace .reference {
+  max-height: 135px;
+  max-width: 100%;
+  justify-self: center;
+}
+.rig-workspace .file {
+  max-width: 100%;
+  width: 100%;
+}
+.rig-workspace .time {
+  flex: 1;
+}
+.rig-workspace .timecode {
+  font-variant-numeric: tabular-nums;
+  min-width: 68px;
+}
+.rig-workspace details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  .rig-workspace {
+    grid-template-columns: 162px minmax(175px, 1fr) 238px;
+  }
+  .rig-workspace .block {
+    padding: 10px;
+  }
+}

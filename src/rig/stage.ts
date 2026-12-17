@@ -1,0 +1,332 @@
+import { parseGLB } from '../glb';
+import * as THREE from 'three';
+import { neckGap, type SeamLayer } from './seam';
+import { canvas, pixels, tint } from './artwork';
+import {
+  type Layer,
+  type Page,
+  type Pose,
+  type Mesh,
+  type Joint,
+  type Structure,
+  neutral,
+  duration,
+  poseMesh,
+  sample,
+  skeleton,
+  triangulate,
+} from './rig';
+
+type Part = { mesh: Mesh; joint: Joint; layer: Layer; map: HTMLCanvasElement };
+type Figure = { parts: Part[]; issues: string[]; page: Page; structure: Structure; changed: number };
+
+const topology = new WeakMap<HTMLCanvasElement, { width: number; mesh: Mesh }>();
+export function buildFigure(page: Page, structure: Structure): Figure {
+  const { bind, issues, face, body } = skeleton(page, structure);
+  let changed = 0;
+  const parts = page.layers.map((layer) => {
+    const joint = bind(layer);
+    const { texture } = layer;
+    const width = joint.width ?? 1;
+    let shape = topology.get(texture);
+    if (shape?.width !== width) {
+      const { data } = pixels(texture);
+      shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
+      topology.set(texture, shape);
+    }
+    const stains = structure.stains.filter((s) => s.layers.includes(layer.id));
+    let map = texture;
+    if (stains.length) {
+      map = canvas(texture.width, texture.height);
+      const image = pixels(texture);
+      for (const stain of stains) changed += tint(image.data, map.width, map.height, layer, page, stain);
+      map.getContext('2d')!.putImageData(image, 0, 0);
+    }
+    return { layer, joint, mesh: shape.mesh, map };
+  });
+  if (face && body) {
+    const contact = parts
+      .filter(
+        (p) =>
+          p.layer === face ||
+          ((p.joint.role === 'body' || p.joint.role === 'collar') && !/shadow/i.test(p.layer.name)),
+      )
+      .map((p) => ({ ...p, image: pixels(p.layer.texture) }));
+    for (const [label, pose] of [
+      ['中性', neutral],
+      ['转头', sample(structure.motion, 950)],
+    ] as const) {
+      const gap = neckGap(
+        face,
+        contact.map(
+          ({ mesh, joint, layer, image }): SeamLayer => ({
+            part: joint.role as SeamLayer['part'],
+            mesh,
+            image,
+            xy: poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection),
+          }),
+        ),
+      );
+      if (gap > 1) issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
+    }
+  }
+  // A lens is one surface in the delivery mesh. Clip the pupil and
+  // highlights against the sclera before warping that surface.
+  const merged = new Set<Part>();
+  for (const part of parts) {
+    if (part.joint.role !== 'white') continue;
+    const children = parts.filter(
+      (p) => (p.joint.role === 'iris' || p.joint.role === 'light') && p.joint.white === part.layer,
+    );
+    if (!children.length) continue;
+    const lens = canvas(part.map.width, part.map.height);
+    const ctx = lens.getContext('2d')!;
+    ctx.drawImage(part.map, 0, 0);
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.scale(lens.width / part.layer.w, lens.height / part.layer.h);
+    for (const child of children) {
+      const { x, y, w, h } = child.layer;
+      ctx.drawImage(child.map, x - part.layer.x, y - part.layer.y, w, h);
+      merged.add(child);
+    }
+    part.map = lens;
+  }
+  return { page, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed };
+}
+
+function positions({ mesh, layer, joint }: Part, figure: Figure, pose: Pose, z: number) {
+  const xy = poseMesh(mesh, layer, joint, pose, figure.structure.motion.leftCorrection);
+  const result = new Float32Array((xy.length / 2) * 3);
+  const { w, h } = figure.page;
+  for (let i = 0, j = 0; i < xy.length; i += 2, j += 3) {
+    result[j] = (xy[i] * 2 - w) / h;
+    result[j + 1] = 1 - (xy[i + 1] * 2) / h;
+    result[j + 2] = z;
+  }
+  return result;
+}
+
+function makeMesh(part: Part, figure: Figure, z: number) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(part.mesh.triangles);
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions(part, figure, neutral, z), 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(part.mesh.uv, 2));
+  const map = new THREE.CanvasTexture(part.map);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.flipY = false;
+  const material = new THREE.MeshBasicMaterial({
+    map,
+    transparent: true,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  material.forceSinglePass = true;
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = part.layer.id;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = z;
+  return mesh;
+}
+
+type Surface = ReturnType<typeof makeMesh>;
+function release(mesh: Surface) {
+  mesh.geometry.dispose();
+  mesh.material.map?.dispose();
+  mesh.material.dispose();
+}
+const depth = (index: number, n: number) => ((index + 1) * 0.1) / n;
+
+export class Stage {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 5);
+  private meshes: Surface[] = [];
+  private figure?: Figure;
+  private overlay: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+
+  constructor(private viewport: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas: viewport, alpha: true, antialias: true });
+    this.camera.position.z = 2;
+    this.overlay = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial({
+        color: 0x14dfaf,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.8,
+        depthTest: false,
+      }),
+    );
+    this.overlay.frustumCulled = false;
+    this.overlay.renderOrder = 2;
+  }
+
+  load(figure: Figure) {
+    this.scene.clear();
+    this.meshes.forEach(release);
+    this.figure = figure;
+    const { w, h } = figure.page;
+    const scale = Math.min(2, 4096 / Math.max(w, h));
+    this.renderer.setSize(Math.round(w * scale), Math.round(h * scale), false);
+    this.viewport.style.aspectRatio = w + '/' + h;
+    this.camera.left = -w / h;
+    this.camera.right = w / h;
+    this.camera.updateProjectionMatrix();
+    this.meshes = figure.parts.map((p, i) => makeMesh(p, figure, depth(i, figure.parts.length)));
+    this.scene.add(...this.meshes, this.overlay);
+  }
+
+  // Keep the texture resolution and zoom the camera for small contact
+  // areas. Selection remains in normalized, unposed author coordinates.
+  view = { x: 0, y: 0, span: 1 };
+  focus(target: string) {
+    if (!this.figure) return;
+    const { page, parts } = this.figure;
+    const face = parts.find((p) => p.joint.role === 'face')?.layer;
+    const body = parts.find((p) => p.joint.role === 'body')?.layer;
+    const selection = target === 'face' ? face : target === 'chest' ? body : undefined;
+    const span = selection
+      ? Math.min(1, Math.max((selection.w / page.w) * 1.7, (selection.h / page.h) * 1.25))
+      : 1;
+    const origin = (c: number) => Math.max(0, Math.min(1 - span, c - span / 2));
+    const x = origin(selection ? (selection.x + selection.w / 2) / page.w : 0.5);
+    const y = origin(selection ? (selection.y + selection.h / 2) / page.h : 0.5);
+    this.view = { x, y, span };
+    this.camera.position.set(((2 * x + span - 1) * page.w) / page.h, 1 - 2 * y - span, 2);
+    this.camera.zoom = 1 / span;
+    this.camera.updateProjectionMatrix();
+  }
+
+  draw(pose: Pose, wire?: string, solo?: string) {
+    const f = this.figure;
+    if (!f) return;
+    this.overlay.visible = false;
+    this.meshes.forEach((mesh, i) => {
+      const part = f.parts[i];
+      const attr = mesh.geometry.getAttribute('position');
+      attr.array.set(positions(part, f, pose, mesh.renderOrder));
+      attr.needsUpdate = true;
+      mesh.visible = !solo || mesh.name === solo;
+      if (wire === mesh.name) {
+        this.overlay.visible = true;
+        this.overlay.geometry = mesh.geometry;
+      }
+    });
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose() {
+    this.meshes.forEach(release);
+    this.overlay.material.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+  }
+}
+
+// Bake geometry at motion extrema and at either end of the author's hold.
+// The target can interpolate between poses without the authoring solver.
+export async function exportGLB(f: Figure) {
+  if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
+  const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
+  const clip = f.structure.motion;
+  const end = 860 + clip.blinkMs;
+  const times = [
+    ...new Set([
+      0,
+      60,
+      150,
+      260,
+      370,
+      510,
+      600,
+      700,
+      755,
+      790,
+      817,
+      842,
+      860,
+      end,
+      end + 22,
+      end + 50,
+      end + 85,
+      end + 130,
+      end + 160,
+      1100,
+      1190,
+      1270,
+      1380,
+      1500,
+      1670,
+      1780,
+      1980,
+      2140,
+      2250,
+      2370,
+      2480,
+      2660,
+      2810,
+      3010,
+      duration,
+    ]),
+  ].sort((a, b) => a - b);
+  const poses = times.slice(1, -1).map((t) => sample(clip, t));
+  const weights = times.flatMap((_, i) => poses.map((_, j) => Number(i === j + 1)));
+  const scene = new THREE.Scene();
+  const surfaces: Surface[] = [];
+  try {
+    const tracks = f.parts.map((part, i) => {
+      const z = depth(i, f.parts.length);
+      const mesh = makeMesh(part, f, z);
+      surfaces.push(mesh);
+      const g = mesh.geometry;
+      g.morphTargetsRelative = true;
+      const base = g.getAttribute('position').array;
+      g.morphAttributes.position = poses.map((pose, idx) => {
+        const p = positions(part, f, pose, z);
+        for (let k = 0; k < p.length; k++) p[k] -= base[k];
+        const attr = new THREE.BufferAttribute(p, 3);
+        attr.name = 't' + times[idx + 1];
+        return attr;
+      });
+      mesh.updateMorphTargets();
+      scene.add(mesh);
+      return new THREE.NumberKeyframeTrack(
+        mesh.name + '.morphTargetInfluences',
+        times.map((t) => t / 1000),
+        weights,
+      );
+    });
+    const motion = new THREE.AnimationClip('Listening', duration / 1000, tracks);
+    const result = await new GLTFExporter().parseAsync(scene, { binary: true, animations: [motion] });
+    if (!(result instanceof ArrayBuffer)) throw new Error('无法生成独立 GLB');
+    return finishTextures(result);
+  } finally {
+    surfaces.forEach(release);
+  }
+}
+
+// GLTFExporter counts 4-byte alignment padding in embedded PNG lengths.
+// Preserve buffer offsets but end each image view at its IEND CRC so that
+// standalone PNG decoders consume exactly one valid stream.
+function finishTextures(result: ArrayBuffer) {
+  const bytes = new Uint8Array(result);
+  const doc = parseGLB(bytes) as {
+    images: { bufferView: number }[];
+    bufferViews: { byteOffset: number; byteLength: number }[];
+  };
+  const jsonLength = new DataView(result).getUint32(12, true);
+  for (const img of doc.images) {
+    const view = doc.bufferViews[img.bufferView];
+    const png = new DataView(result, 28 + jsonLength + view.byteOffset, view.byteLength);
+    let length = view.byteLength;
+    while (length > view.byteLength - 3 && !png.getUint8(length - 1)) length--;
+    if (png.getUint32(length - 8) !== 0x49454e44 || png.getUint32(length - 4) !== 0xae426082)
+      throw new Error('纹理编码不完整');
+    view.byteLength = length;
+  }
+  const json = new TextEncoder().encode(JSON.stringify(doc));
+  if (json.length > jsonLength) throw new Error('纹理元数据长度无效');
+  bytes.fill(0x20, 20, 20 + jsonLength);
+  bytes.set(json, 20);
+  return result;
+}

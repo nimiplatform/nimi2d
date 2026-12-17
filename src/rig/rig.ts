@@ -1,0 +1,331 @@
+import Delaunator from 'delaunator';
+import { z } from 'zod';
+
+export const roles = {
+  face: '脸部',
+  hair: '头发',
+  features: '五官',
+  body: '躯干',
+  collar: '衣领',
+  arm: '手臂',
+  sleeve: '衣袖',
+  leg: '腿部',
+  skirt: '裙摆',
+  eye: '睁眼',
+  white: '眼白',
+  iris: '虹膜',
+  light: '高光',
+  lash: '睫毛',
+  blink: '闭眼线',
+  lips: '闭唇',
+  mouth: '张口',
+  fixed: '固定',
+} as const;
+export type Role = keyof typeof roles;
+export type Box = { x: number; y: number; w: number; h: number };
+export type Layer = Box & { id: string; name: string; texture: HTMLCanvasElement };
+export type Page = { w: number; h: number; layers: Layer[]; warnings: string[] };
+export type Point = [number, number];
+export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
+
+const value = z.number().min(0).max(1);
+const identifier = z.string().regex(/^p\d+$/);
+const slot = z.object({
+  role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
+  pivot: z.tuple([value, value]).optional(),
+  width: z.number().min(0.7).max(1.5).optional(),
+  gain: z.number().min(0).max(1.5).optional(),
+});
+const stain = z.object({
+  layers: z.array(identifier).min(1).max(128),
+  shade: z.number().min(0.15).max(1.5),
+  rect: z.tuple([value, value, value, value]).optional(),
+  sample: z.object({ rgb: z.tuple([value, value, value]), tolerance: value }).optional(),
+});
+const motion = z.object({
+  turn: z.number().min(-1).max(1),
+  gaze: z.number().min(-1).max(1),
+  mouth: value,
+  blink: value,
+  arm: value,
+  drag: value,
+  blinkMs: z.number().int().min(40).max(420),
+  leftCorrection: z.number().min(-1).max(1),
+});
+export const editSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('bind'), layer: identifier, settings: slot }),
+  z.object({ kind: z.literal('shade'), stain }),
+  z.object({ kind: z.literal('motion'), motion }),
+]);
+export type Edit = z.infer<typeof editSchema>;
+export type Stain = z.infer<typeof stain>;
+export type Motion = z.infer<typeof motion>;
+export type Binding = z.infer<typeof slot>;
+export const defaultMotion: Motion = {
+  turn: 0.7,
+  gaze: -0.55,
+  arm: 0.5,
+  drag: 0.5,
+  blink: 1,
+  mouth: 0.72,
+  blinkMs: 120,
+  leftCorrection: 0,
+};
+export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection'> & { sway: number };
+export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0 };
+export const duration = 3200;
+
+function clamp(n: number) {
+  return Math.max(0, Math.min(1, n));
+}
+function ease(n: number) {
+  const f = clamp(n);
+  return f * f * (3 - 2 * f);
+}
+function windowed(t: number, start: number, rise: number, hold: number, fall: number) {
+  return ease((t - start) / rise) - ease((t - start - rise - hold) / fall);
+}
+
+// The shoulder and head settle at different times. A damped step response
+// contributes the trailing displacement, with no hidden frame history on seek.
+export function sample(m: Motion, ms: number): Pose {
+  const head = windowed(ms, 150, 760, 870, 880);
+  const trail = (t: number) => {
+    const s = Math.max(0, t) / 1000;
+    return Math.exp(-4.5 * s) * Math.sin(s * 12);
+  };
+  return {
+    turn: m.turn * head,
+    gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
+    blink: m.blink * windowed(ms, 755, 105, m.blinkMs, 160),
+    mouth: m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290)),
+    arm: m.arm * windowed(ms, 380, 650, 540, 900),
+    sway: m.drag * m.turn * (trail(ms - 520) - trail(ms - 2160)) * ease((duration - ms) / 350),
+  };
+}
+
+export function classify(name: string): Role {
+  const n = name.toLowerCase();
+  if (/sleeve|袖/.test(n)) return 'sleeve';
+  if (/arm|hand|手|臂/.test(n)) return 'arm';
+  if (/leg|shoe|foot|腿|鞋/.test(n)) return 'leg';
+  if (/skirt|裙/.test(n)) return 'skirt';
+  if (/hair|tail|ahoge|髪|发|辫/.test(n)) return 'hair';
+  if (/brow|眉/.test(n)) return 'features';
+  if (/sclera|white|眼白/.test(n)) return 'white';
+  if (/iris|pupil|瞳|虹膜/.test(n)) return 'iris';
+  if (/highlight|catchlight|高光/.test(n)) return 'light';
+  if (/lash|睫毛/.test(n)) return 'lash';
+  if (/eye|眼/.test(n)) return /clos|blink|闭/.test(n) ? 'blink' : 'eye';
+  if (/mouth|lip|teeth|tongue|嘴|舌|唇/.test(n)) return /clos|shut|闭/.test(n) ? 'lips' : 'mouth';
+  if (/face|head_base|脸|顔/.test(n)) return 'face';
+  if (/ear|blush|nose|headdress|鼻|耳/.test(n)) return 'features';
+  if (/collar|scarf|领/.test(n)) return 'collar';
+  if (/bod|waist|torso|jacket|neck|shirt|strap|ribbon|coat|身|衣|颈/.test(n)) return 'body';
+  return 'fixed';
+}
+
+export function structure(page: Page, edits: Edit[]) {
+  const bindings = new Map<string, Binding>(page.layers.map((l) => [l.id, { role: classify(l.name) }]));
+  const stains: Stain[] = [];
+  let motion = defaultMotion;
+  for (const edit of edits) {
+    switch (edit.kind) {
+      case 'bind':
+        if (!bindings.has(edit.layer)) throw new Error('找不到绑定目标');
+        bindings.set(edit.layer, edit.settings);
+        break;
+      case 'shade':
+        if (edit.stain.layers.some((id) => !bindings.has(id))) throw new Error('找不到选区图层');
+        stains.push(edit.stain);
+        break;
+      case 'motion':
+        motion = edit.motion;
+    }
+  }
+  return { bindings, motion, stains };
+}
+export type Structure = ReturnType<typeof structure>;
+export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
+export function skeleton(page: Page, structure: Structure) {
+  const { bindings } = structure;
+  const group = (...rs: Role[]) => page.layers.filter((l) => rs.includes(bindings.get(l.id)!.role));
+  const face = group('face').sort((a, b) => b.w * b.h - a.w * a.h)[0];
+  const body = group('body').sort((a, b) => b.h - a.h)[0];
+  const headX = face ? center(face)[0] : page.w / 2;
+  // The subject's anatomical left is on the viewer's right, after mirroring.
+  const side = (l: Box) => (center(l)[0] >= headX ? 1 : -1);
+  const eyes = group('eye', 'white');
+  const whites = group('white');
+  const arms = group('sleeve', 'arm');
+  const issues = [...page.warnings];
+  if (!face) issues.push('请标记脸部，确认转头中心');
+  if (!body) issues.push('请标记躯干，确认肩部与腰部');
+  if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
+  if (group('fixed').length) issues.push(group('fixed').length + ' 个未绑定部件保持静止');
+  for (const dir of [-1, 1]) {
+    const label = dir === 1 ? '左' : '右';
+    if (!eyes.some((l) => side(l) === dir)) issues.push('缺少' + label + '侧睁眼图层');
+    if (!group('blink').some((l) => side(l) === dir)) issues.push('缺少' + label + '眼闭眼线');
+    const pupil = group('iris').find((l) => side(l) === dir);
+    const white = whites.find((l) => side(l) === dir);
+    if (!pupil || !white) {
+      issues.push(label + '眼缺少独立虹膜或眼白，未启用注视');
+    } else if (white.w <= pupil.w || center(pupil)[0] < white.x || center(pupil)[0] >= white.x + white.w) {
+      issues.push(label + '眼虹膜与眼白缺少可见移动余量');
+    }
+  }
+  const head = face || { x: page.w * 0.36, y: 0, w: page.w * 0.28, h: page.h * 0.25 };
+  const shoulderY = body ? body.y + body.h * 0.22 : head.y + head.h;
+  const waistY = body ? body.y + body.h * 0.95 : page.h * 0.53;
+  const bind = (l: Layer) => {
+    const settings = bindings.get(l.id)!;
+    const dir = side(l);
+    const find = (list: Layer[]) => list.find((it) => side(it) === dir);
+    const white = find(whites);
+    const iris = find(group('iris'));
+    const eye = white || find(eyes);
+    const limb = find(arms.filter((a) => bindings.get(a.id)!.role === 'sleeve')) || find(arms);
+    const arm = settings.role === 'arm' || settings.role === 'sleeve';
+    const pivot: Point = settings.pivot
+      ? [l.x + settings.pivot[0] * l.w, l.y + settings.pivot[1] * l.h]
+      : arm && limb
+        ? [center(limb)[0] - dir * limb.w * 0.24, limb.y + limb.h * 0.12]
+        : center(l);
+    return {
+      ...settings,
+      pivot,
+      dir,
+      head,
+      headX,
+      shoulderY,
+      waistY,
+      eye,
+      white,
+      iris,
+      closed: find(group('blink')),
+      mouth: group('lips')[0],
+    };
+  };
+  return { bind, issues, face, body };
+}
+export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']>;
+
+// Cover occupied texels, retaining transparent gutters at the silhouette.
+// Independent UVs allow the author to change the outline without stretching neighbours.
+export function triangulate(
+  l: Box,
+  alpha: Uint8ClampedArray,
+  width: number,
+  height: number,
+  breadth = 1,
+): Mesh {
+  const points: Point[] = [];
+  const seen = new Set<number>();
+  const step = Math.max(2, Math.ceil(Math.max(width, height) / (16 * breadth)));
+  const add = (x: number, y: number) => {
+    const key = y * (width + 1) + x;
+    if (seen.has(key)) return;
+    seen.add(key);
+    points.push([x / width, y / height]);
+  };
+  for (let row = 0; row < height; row += step) {
+    for (let column = 0; column < width; column += step) {
+      const bottom = Math.min(height, row + step),
+        right = Math.min(width, column + step);
+      let opaque = false;
+      for (let y = row; y < bottom && !opaque; ++y) {
+        for (let x = column; x < right; ++x) {
+          if (alpha[(y * width + x) * 4 + 3]) {
+            opaque = true;
+            break;
+          }
+        }
+      }
+      if (opaque) {
+        add(column, row);
+        add(right, row);
+        add(column, bottom);
+        add(right, bottom);
+      }
+    }
+  }
+  if (!points.length) throw new Error('图层中没有可见像素');
+  const triangles = Array.from(Delaunator.from(points).triangles);
+  const rest = points.flatMap(([u, v]) => [
+    l.x + l.w * (u + (u - 0.5) * (breadth - 1) * ease((v - 0.08) / 0.8)),
+    l.y + l.h * v,
+  ]);
+  return { rest, uv: points.flat(), triangles };
+}
+
+export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
+  const result = new Float32Array(mesh.rest.length);
+  const {
+    role,
+    pivot: [px, py],
+    head,
+    headX,
+    dir,
+    eye,
+    white,
+    iris,
+  } = j;
+  const gain = j.gain ?? 1;
+  const blink = clamp(pose.blink + (dir > 0 ? correction * pose.turn * pose.blink * (1 - pose.blink) : 0));
+  const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
+  const isHead = isEye || ['mouth', 'lips', 'hair', 'features', 'face'].includes(role);
+  const limb = role === 'sleeve' || role === 'arm';
+  const openness = j.mouth ? pose.mouth : 1;
+  const angle = -dir * pose.arm * gain * 0.24;
+  const c = Math.cos(angle),
+    s = Math.sin(angle);
+  for (let i = 0; i < mesh.rest.length; i += 2) {
+    let x = mesh.rest[i],
+      y = mesh.rest[i + 1];
+    if (limb) {
+      const influence = ease((y - py + layer.h * 0.08) / (head.h * 0.52));
+      x += ((x - px) * (c - 1) - (y - py) * s) * influence;
+      y += ((mesh.rest[i] - px) * s + (y - py) * (c - 1)) * influence;
+    }
+    if (isEye && eye) {
+      const lid = j.closed ? center(j.closed)[1] : eye.y + 0.66 * eye.h;
+      // Move the pupil inside a shared eye-space warp, fixing the canthi.
+      if (white && iris && role === 'white') {
+        const u = clamp((x - white.x) / white.w);
+        const travel = Math.max(0, white.w - iris.w) * 0.27;
+        x += pose.gaze * gain * Math.min(travel, white.w * 0.2) * 4 * u * (1 - u);
+      }
+      const scale = role === 'blink' ? ease((blink - 0.68) / 0.32) : 1 - (j.closed ? 1 : 0.91) * blink;
+      y = lid + (y - lid) * scale;
+      if (scale === 0) x = center(eye)[0];
+    }
+    if (role === 'mouth') {
+      const top = j.mouth ? center(j.mouth)[1] : layer.y;
+      y = top + (y - top) * openness;
+      if (!openness) x = headX;
+    }
+    if (role === 'lips') {
+      const amount = 1 - ease(pose.mouth / 0.32);
+      y = py + (y - py) * amount;
+      if (!amount) x = px;
+    }
+    if (isHead) {
+      const u = (x - headX) / head.w;
+      const projection = Math.max(0, 1 - 3.1 * u * u);
+      const depth = role === 'hair' ? 0.045 : role === 'face' ? 0.075 : 0.095;
+      x += head.w * pose.turn * gain * (depth * projection - 0.046 * u * pose.turn);
+      y += head.h * pose.turn * gain * u * 0.018;
+      if (role === 'hair') x += pose.sway * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
+    }
+    if (role !== 'fixed') {
+      const upper = isHead || limb ? 1 : ease((j.waistY - y) / Math.max(j.waistY - j.shoulderY, 1));
+      x += upper * pose.turn * head.w * 0.055;
+      y += upper * pose.arm * head.h * -0.018;
+      if (role === 'skirt') x += pose.sway * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
+    }
+    result[i] = x;
+    result[i + 1] = y;
+  }
+  return result;
+}
