@@ -328,8 +328,11 @@ export function createEditor(scope: NimiAppScope) {
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
-    const saved = await archive.save(next, session);
-    if (scope.signal.aborted) return;
+    await present(await archive.save(next, session), sameView);
+  }
+  async function present(saved: OpenProject, sameView: boolean) {
+    if (scope.signal.aborted || !session) return;
+    const next = saved.project;
     session = { ...session, ...saved };
     updateAddress();
     if (!sameView) {
@@ -646,15 +649,22 @@ export function createEditor(scope: NimiAppScope) {
       await enqueue(async () => {
         const visible = session?.project.id === base.id;
         const open = visible ? session! : await archive.open('motion/projects/' + base.id + '.json');
-        const untouched = auto && before === position && visible && !viewed && !controller.signal.aborted;
-        const needsReview = untouched && review(candidate).some(Boolean);
-        const next = offer(open.project, candidate, {
+        const untouched = () => {
+          scope.signal.throwIfAborted();
+          return auto && before === position && visible && !viewed && !controller.signal.aborted;
+        };
+        const needsReview = untouched() && review(candidate).some(Boolean);
+        let next = offer(open.project, candidate, {
           initialRevision: base.revision,
-          untouched,
+          untouched: untouched(),
           validated: !!session && !session.body.limitations.length && !needsReview,
         });
         if (next !== open.project) {
-          if (visible) await commit(next, next.current === open.project.current);
+          if (next.current !== open.project.current) {
+            const saved = await archive.saveInitial(open, next, offer(open.project, candidate), untouched);
+            next = saved.project;
+            await present(saved, next.current === open.project.current);
+          } else if (visible) await commit(next, true);
           else await archive.save(next, open);
         }
         scope.signal.throwIfAborted();
@@ -691,11 +701,8 @@ export function createEditor(scope: NimiAppScope) {
     }
   }
   function bind() {
-    for (const event of ['pointerdown', 'keydown', 'wheel']) {
-      get('workspace').addEventListener(event, () => {
-        position++;
-      });
-      get('properties').addEventListener(event, () => {
+    for (const event of ['pointerdown', 'keydown', 'input', 'change', 'click', 'wheel']) {
+      get('motion').addEventListener(event, () => {
         position++;
       });
     }

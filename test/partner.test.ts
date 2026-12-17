@@ -320,3 +320,81 @@ test('scope loss after acceptance prevents any reading or reuse of that session'
   await assert.rejects(recoverPartner(f.scope, f.project, r), { name: 'AbortError' });
   assert.deepEqual(f.events, ['start']);
 });
+
+test('a lost start acknowledgement can follow only the matching execution, never start another one', async () => {
+  for (const matches of [true, false]) {
+    const f = workFixture();
+    const work = f.scope.client.agentWork;
+    const original = work.start;
+    Object.assign(work, {
+      async start(input: Parameters<typeof original>[0]) {
+        await original(input);
+        if (!matches) f.execution.workId = crypto.randomUUID();
+        throw new Error('start acknowledgement lost');
+      },
+      async status() {
+        f.events.push('status');
+        return { busy: true, ownExecutionId: f.execution.executionId };
+      },
+    });
+    const done = f.ask(() => {
+      f.events.push('tracked');
+    });
+    if (matches) {
+      const candidate = await done;
+      assert.equal(candidate.id, f.execution.workId);
+      assert.deepEqual(f.events, ['start', 'status', 'get', 'tracked', 'get']);
+    } else {
+      await assert.rejects(done, /acknowledgement lost/);
+      assert.deepEqual(f.events, ['start', 'status', 'get']);
+    }
+  }
+});
+
+test('switching author position during hashing or an unacknowledged initial write reopens as a candidate', async () => {
+  for (const when of ['hash', 'write', 'unchanged']) {
+    const f = workFixture(),
+      storage = archiveFixture(),
+      archive = storage.open();
+    const opened = await archive.save(f.project);
+    const suggestion = await f.ask((r) => archive.track(r));
+    const adopted = offer(f.project, suggestion, { initialRevision: 1, untouched: true, validated: true });
+    const pending = offer(f.project, suggestion);
+    let checks = 0;
+    const result = await archive.saveInitial(opened, adopted, pending, () => {
+      checks++;
+      return when === 'unchanged' || (when === 'write' && checks === 1);
+    });
+    const path = 'motion/projects/' + f.project.id + '.json';
+    const actual = await storage.open().open(path);
+    assert.deepEqual(result.project, actual.project);
+    assert.equal(actual.project.revision, when === 'unchanged' ? 3 : when === 'write' ? 4 : 2);
+    assert.equal(actual.project.current.motion.lean, when === 'unchanged' ? 3 : 10);
+    assert.equal(actual.project.candidates.length, when === 'unchanged' ? 0 : 1);
+    assert.equal(actual.project.decisions.length, when === 'unchanged' ? 1 : 0);
+    assert.deepEqual(await storage.open().outstanding(actual.project), []);
+    assert.equal(f.events.filter((e) => e === 'start').length, 1);
+  }
+});
+
+test('reverting an initial offer to review never overwrites a concurrent document revision', async () => {
+  const f = workFixture(),
+    storage = archiveFixture(),
+    archive = storage.open();
+  const opened = await archive.save(f.project);
+  const suggestion = await f.ask(() => {});
+  const adopted = offer(f.project, suggestion, { initialRevision: 1, untouched: true, validated: true });
+  const pending = offer(f.project, suggestion);
+  const concurrent = edit(adopted, { ...adopted.current.motion, lean: 7 }, 'Manual revision');
+  const path = 'motion/projects/' + f.project.id + '.json';
+  let checks = 0;
+  await assert.rejects(
+    archive.saveInitial(opened, adopted, pending, () => {
+      if (++checks === 1) return true;
+      storage.files.set(path, encode(concurrent));
+      return false;
+    }),
+    /revision conflict/,
+  );
+  assert.deepEqual((await storage.open().open(path)).project, concurrent);
+});

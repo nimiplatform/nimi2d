@@ -52,23 +52,38 @@ export async function askPartner(
   const ownerDigest = await digest(agent);
   scope.signal.throwIfAborted();
   signal.throwIfAborted();
-  const { executionId } = await work.start({
-    agentHandle,
-    requestId,
-    prompt,
-    work: {
-      workId: requestId,
-      instructions,
-      tools: [],
-      sources: [
-        {
-          sourceId: 'motion',
-          title: 'Listening clip in milliseconds and degrees',
-          content: JSON.stringify(base.current.motion),
-        },
-      ],
-    },
-  });
+  const started = await work
+    .start({
+      agentHandle,
+      requestId,
+      prompt,
+      work: {
+        workId: requestId,
+        instructions,
+        tools: [],
+        sources: [
+          {
+            sourceId: 'motion',
+            title: 'Listening clip in milliseconds and degrees',
+            content: JSON.stringify(base.current.motion),
+          },
+        ],
+      },
+    })
+    .catch(async (error) => {
+      // A lost start acknowledgement is recoverable only while this same
+      // agent exposes our execution and its exact work ID can be confirmed.
+      scope.signal.throwIfAborted();
+      const status = await work.status({ agentHandle }).catch(() => null);
+      const id = status?.ownExecutionId;
+      if (!id) throw error;
+      scope.signal.throwIfAborted();
+      const active = await work.get({ agentHandle, executionId: id }).catch(() => null);
+      if (active?.executionId !== id || active.workId !== requestId) throw error;
+      scope.signal.throwIfAborted();
+      return { executionId: id, observed: active };
+    });
+  const { executionId } = started;
   const receipt: PartnerReceipt = {
     projectId: base.id,
     bodySha256: base.bodySha256,
@@ -79,6 +94,9 @@ export async function askPartner(
     executionId,
   };
   await onExecution(receipt);
+  if ('observed' in started && started.observed.state !== 'running') {
+    return result(scope, agent, receipt, 'read', started.observed);
+  }
   const ref = { agentHandle, executionId };
   const watching = AbortSignal.any([signal, scope.signal]);
   let subscription: Awaited<ReturnType<Work['subscribe']>> | undefined;

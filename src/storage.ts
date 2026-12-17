@@ -69,6 +69,25 @@ export class Archive {
     const digest = await this.write(path(project), encode(project), from?.digest);
     return { project, digest };
   }
+  // The editor serializes local edits, but a comparison, project switch or
+  // manual change can start while hashing or while storage acknowledges the
+  // write. Keep the pending version in both cases. Never replace a newer file.
+  async saveInitial(
+    from: OpenProject,
+    adopted: Project,
+    pending: Project,
+    untouched: () => boolean,
+  ): Promise<OpenProject> {
+    if (from.project.id !== adopted.id || pending.id !== adopted.id || from.project.revision !== 1)
+      throw new Error('初次制作的工程已改变。');
+    const body = encode(adopted);
+    const digest = 'sha256:' + (await sha256(body));
+    if (!untouched()) return this.save(pending, from);
+    await this.write(path(adopted), body, from.digest, digest);
+    const saved = { project: adopted, digest };
+    if (untouched()) return saved;
+    return this.save({ ...pending, revision: adopted.revision + 1 }, saved);
+  }
   async track(receipt: PartnerReceipt) {
     await this.write(receiptPath(receipt), encode(partnerReceipt.parse(receipt)));
   }
@@ -94,8 +113,13 @@ export class Archive {
   async forget(receipt: PartnerReceipt) {
     await this.assets.remove(receiptPath(receipt));
   }
-  private async write(relativePath: string, body: Uint8Array<ArrayBuffer>, expectedSha256?: string) {
-    const digest = 'sha256:' + (await sha256(body));
+  private async write(
+    relativePath: string,
+    body: Uint8Array<ArrayBuffer>,
+    expectedSha256?: string,
+    preparedDigest?: string,
+  ) {
+    const digest = preparedDigest ?? 'sha256:' + (await sha256(body));
     try {
       const asset = await this.assets.write({
         relativePath,
