@@ -14,6 +14,8 @@ Previews and exports never change your companion’s selected work. Studio uses 
 
 ## Optional assistance
 
+If keeping eye contact changes a requested head angle or an expression hides a blink, even the first automatic run leaves a suggestion for review. Compare the resulting angle and eyelid movement before you accept it.
+
 Sign in to Home. Asking a companion sends your instruction and motion parameters through Nimi. Continuous edits produce reviewable suggestions. Only an explicitly selected initial run can apply an approved result locally. For external lean proposals, enable reception for one project and share its ID and revision only with authorized apps.
 
 If a reply is missing, reopen the original project in the same session and choose **核对原任务**. Recovered suggestions wait for review. **停止跟踪** removes only the local receipt. The task can still run and incur charges.
