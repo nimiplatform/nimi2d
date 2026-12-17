@@ -511,7 +511,7 @@ export function createEditor(scope: NimiAppScope) {
   }
   async function ask() {
     if (!session || task || viewed) return;
-    const agent = partners[select('partner').selectedIndex];
+    const agent = partners[select('partner').selectedIndex - 1];
     if (!agent) throw new Error('请先在 Nimi 中选择可用伙伴。');
     const base = session.project;
     const before = position;
@@ -671,18 +671,31 @@ export function createEditor(scope: NimiAppScope) {
   void list().catch((error) => {
     if (!scope.signal.aborted) report(error);
   });
-  void scope.client.agentWork
-    .listReferences()
-    .then((all) => {
+  async function refreshPartners() {
+    const target = select('partner');
+    const refresh = button('refreshPartners');
+    refresh.disabled = true;
+    target.replaceChildren(new Option('正在读取伙伴…', ''));
+    partners = [];
+    try {
+      const all = await scope.client.agentWork.listReferences();
       if (scope.signal.aborted) return;
       partners = all;
-      select('partner').replaceChildren(
-        ...(all.length ? all.map((p) => new Option(p.displayName)) : [new Option('暂无可用伙伴')]),
+      target.replaceChildren(
+        new Option(all.length ? '选择一位伙伴' : '暂无可用伙伴', ''),
+        ...all.map((p, i) => new Option(p.displayName, String(i))),
       );
-    })
-    .catch((e) => {
-      if (!scope.signal.aborted) get('workState').textContent = String(e);
-    });
+    } catch (e) {
+      if (!scope.signal.aborted) {
+        target.replaceChildren(new Option('伙伴列表不可用', ''));
+        report(e);
+      }
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  button('refreshPartners').onclick = () => void refreshPartners();
+  void refreshPartners();
   return {
     away() {
       pause();

@@ -472,3 +472,11 @@ dialog p {
   background: #ffffff4d;
   pointer-events: none;
 }
+
+#properties #partner {
+  margin: 0;
+  min-width: 0;
+}
+#refreshPartners {
+  flex-shrink: 0;
+}

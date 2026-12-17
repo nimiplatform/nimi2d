@@ -111,7 +111,10 @@
           <small>仅用于本地对照。导出后由接收应用负责讲话、笑容与触发。</small>
           <h2>伙伴建议</h2>
           <form id="ask">
-            <select id="partner" aria-label="选择伙伴"></select>
+            <div class="row">
+              <select id="partner" aria-label="选择伙伴" required></select>
+              <button type="button" id="refreshPartners">刷新伙伴</button>
+            </div>
             <textarea id="prompt" required maxlength="1600" rows="2" placeholder="希望伙伴改动什么？">
 只把前倾放轻一些，继续看着我</textarea
             >
