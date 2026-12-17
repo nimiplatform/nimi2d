@@ -731,7 +731,7 @@ export function mountRigStudio(root: HTMLElement) {
   const resize = new ResizeObserver(showRange);
   resize.observe(viewport);
   const tabObserver = new MutationObserver(() => {
-    if (root.hidden) epoch++;
+    epoch++;
   });
   tabObserver.observe(root, { attributeFilter: ['hidden'] });
   viewport.onpointermove = (e) => {
@@ -872,29 +872,27 @@ export function mountRigStudio(root: HTMLElement) {
     stored.value = next;
     showStored();
   }
+  let historyVersion = 0;
+  const history = select('history');
+  const requestOption = (path: string, created: Date) =>
+    new Option(path.split('/').at(-1)!.slice(0, 8) + ' · ' + created.toLocaleString(), path);
   async function listHistory() {
+    const version = ++historyVersion;
     const requests = await ai.requests(await scope());
     lifetime.signal.throwIfAborted();
-    const history = select('history'),
-      selected = history.value;
-    history.replaceChildren(
-      ...requests.map(
-        (r) =>
-          new Option(
-            new Date(r.createdAt).toLocaleString() + ' · ' + r.relativePath.split('/').at(-1)!.slice(0, 6),
-            r.relativePath,
-          ),
-      ),
-    );
+    if (version !== historyVersion) return;
+    const selected = history.value;
+    history.replaceChildren(...requests.map((r) => requestOption(r.relativePath, new Date(r.createdAt))));
     if (requests.some((r) => r.relativePath === selected)) history.value = selected;
   }
-  async function save(s: NimiAppScope, w: Active) {
+  async function save(s: NimiAppScope, w: Active, canWrite?: () => boolean) {
     const body = pack(w),
       digest = 'sha256:' + (await sha256(body));
     const assets = s.client.storage.assets,
       relativePath = projects + w.doc.id + '.nrig';
     try {
       lifetime.signal.throwIfAborted();
+      if (canWrite && !canWrite()) return w;
       const receipt = await assets.write({
         relativePath,
         body,
@@ -972,14 +970,14 @@ export function mountRigStudio(root: HTMLElement) {
   void list().catch(() => {
     if (listVersion === 1) stored.replaceChildren(new Option('连接 Nimi 后刷新', ''));
   });
-  void listHistory().catch(() => select('history').replaceChildren(new Option('连接 Nimi 后刷新', '')));
+  void listHistory().catch(() => {
+    if (historyVersion === 1) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
+  });
 
   let choice: ai.Choice | undefined,
     candidate: Active | undefined,
     jobAbort: AbortController | undefined,
     raw: Uint8Array<ArrayBuffer> | undefined;
-  let jobId = '',
-    jobOwner: NimiAppScope | undefined;
   let completedFor: string | undefined;
   function job(text: string, documentId?: string) {
     completedFor = documentId;
@@ -1031,6 +1029,11 @@ export function mountRigStudio(root: HTMLElement) {
     });
   async function generate(resume: boolean) {
     if (jobAbort) return;
+    const selectedPath = history.value;
+    if (resume && !selectedPath) {
+      job('没有可找回的请求');
+      return;
+    }
     const op = (jobAbort = new AbortController());
     const signal = AbortSignal.any([op.signal, lifetime.signal]);
     const place = epoch;
@@ -1042,21 +1045,28 @@ export function mountRigStudio(root: HTMLElement) {
     const canShow = () => auto && !current && epoch === place && !signal.aborted && !!studio.offsetWidth;
     const selectedChoice = choice;
     let source: HTMLCanvasElement | undefined;
+    let owner: NimiAppScope | undefined, submitted: ai.ArtworkJob | undefined;
+    let submissionId = '',
+      stopReceipt: Promise<string> | undefined;
+    button('stop').onclick = () => {
+      if (op.signal.aborted) return;
+      op.abort();
+      button('stop').disabled = true;
+      job('已停止等待，正在核对取消状态…');
+      if (owner && submitted) stopReceipt = ai.cancelArtwork(owner, submissionId, submitted);
+    };
     invalidate();
     button('find').disabled = true;
     button('stop').disabled = false;
     try {
-      const s = (jobOwner = await scope());
-      jobId = '';
+      const s = (owner = await scope());
+      signal.throwIfAborted();
       candidate = undefined;
       raw = undefined;
       button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
-      let submissionId: string, svg: Uint8Array<ArrayBuffer> | undefined;
-      let submitted: Awaited<ReturnType<typeof ai.submit>>['job'] | undefined;
+      let svg: Uint8Array<ArrayBuffer> | undefined;
       if (resume) {
-        const path = select('history').value;
-        if (!path) throw new Error('没有可找回的请求');
-        const saved = await ai.recover(s, path);
+        const saved = await ai.recover(s, selectedPath);
         submissionId = saved.r.id;
         svg = saved.svg;
         if (epoch === place) el<HTMLTextAreaElement>('intent').value = saved.r.instruction;
@@ -1065,31 +1075,31 @@ export function mountRigStudio(root: HTMLElement) {
         if (!file || file.type !== 'image/png' || !selectedChoice) throw new Error('请选择 PNG 并核对模型');
         if (file.size > 32 * 1024 * 1024) throw new Error('原图超过 32 MiB');
         source = await decodeCanvas(file);
+        signal.throwIfAborted();
         job('正在保存请求…');
-        const submission = await ai.submit(s, selectedChoice, file, direction, signal, () => {
-          void listHistory().catch(fail);
-          job('已保留请求身份。若结果未知，可用原请求找回。');
+        const submission = await ai.submit(s, selectedChoice, file, direction, signal, (r) => {
+          submissionId = r.id;
+          // Select the durable request before dispatch, even if its response
+          // never arrives. A previous refresh cannot restore an older ID.
+          historyVersion++;
+          const path = ai.requestPath(r.id);
+          history.prepend(requestOption(path, new Date(r.time)));
+          history.value = path;
+          job('已保留请求 ' + r.id.slice(0, 8) + '。若结果未知，可用原请求找回。');
         });
         submitted = submission.job;
-        submissionId = submission.request.id;
       }
-      jobId = submitted?.jobId || '';
-      if (signal.aborted && jobId) {
-        await s.client.ai.scenarioJobs.cancel(jobId, 'Stopped artwork generation');
-        return;
-      }
-      if (!svg && submitted) {
-        svg = await ai.result(s, submitted, signal, job);
-        signal.throwIfAborted();
-        raw = svg;
-        button('raw').hidden = false;
-        await ai.storeResult(s, submissionId, svg);
-      }
+      signal.throwIfAborted();
+      const fileName = 'AI-' + submissionId.slice(0, 8) + '.svg';
+      button('raw').textContent = '下载 ' + fileName + ' 原稿文本';
+      if (submitted) svg = await ai.result(s, submitted, signal, job);
+      signal.throwIfAborted();
+      button('stop').disabled = true;
       if (!svg) throw new Error('找不到已完成的 SVG');
       raw = svg;
       button('raw').hidden = false;
-      const work = await start(svg, 'AI-' + submissionId.slice(0, 8) + '.svg', 'svg', true);
-      button('raw').textContent = '下载 ' + work.doc.name + ' 原稿文本';
+      if (submitted) await ai.storeResult(s, submissionId, svg);
+      const work = await start(svg, fileName, 'svg', true);
       signal.throwIfAborted();
       candidate = await prepare(work);
       signal.throwIfAborted();
@@ -1099,8 +1109,8 @@ export function mountRigStudio(root: HTMLElement) {
       if (referenceReview.length) candidate.doc.referenceReview = referenceReview;
       const review = [...candidate.figure.issues, ...referenceReview, ...reviewFigure(candidate.figure)];
       if (canShow() && !review.length) {
-        candidate = await save(s, candidate);
-        if (canShow()) {
+        candidate = await save(s, candidate, canShow);
+        if (candidate.saved && canShow()) {
           display(candidate);
           candidate = undefined;
           button('redrawAi').hidden = button('adopt').hidden = true;
@@ -1111,6 +1121,11 @@ export function mountRigStudio(root: HTMLElement) {
           return;
         }
       }
+      if (candidate?.saved) {
+        job('已保存「' + work.doc.name + '」本机初稿。你已切换工作位置，未自动打开。');
+        await list().catch(() => status('工程已保存，请刷新存档列表。', true));
+        return;
+      }
       job(
         '已保留候选「' +
           work.doc.name +
@@ -1118,14 +1133,31 @@ export function mountRigStudio(root: HTMLElement) {
           (review.length ? '请人工核对 · ' + review.join('。') : '请确认后打开，不会修改当前作品。'),
       );
     } catch (e) {
-      if (!signal.aborted) job(message(e) + '。已提交的请求请按原记录核对，不会自动重试。');
+      if (!signal.aborted) {
+        const hint =
+          submissionId || resume ? '。请按原请求核对结果和实际费用，不会自动重试。' : '。未提交生成。';
+        job(
+          (submissionId ? '请求 ' + submissionId.slice(0, 8) + ' · ' : '') +
+            message(e).replace(/。$/, '') +
+            hint,
+        );
+      }
     } finally {
+      if (op.signal.aborted) {
+        const text =
+          owner && submissionId && (!resume || submitted)
+            ? await (stopReceipt ?? ai.cancelArtwork(owner, submissionId, submitted))
+            : resume
+              ? '已停止查找，请按原请求核对作业和费用。'
+              : '已停止，未提交生成。';
+        if (!lifetime.signal.aborted)
+          job((submissionId ? '请求 ' + submissionId.slice(0, 8) + ' · ' : '') + text);
+      }
       // A failed local save must leave the reviewed candidate accessible.
       if (!signal.aborted && candidate) button('redrawAi').hidden = button('adopt').hidden = false;
       jobAbort = undefined;
       updateGenerationMode();
-      jobId = '';
-      jobOwner = undefined;
+      button('stop').onclick = null;
       button('find').disabled = false;
       button('stop').disabled = true;
     }
@@ -1135,15 +1167,6 @@ export function mountRigStudio(root: HTMLElement) {
   };
   button('find').onclick = () => void generate(true);
   button('send').onclick = () => void generate(false);
-  button('stop').onclick = () => {
-    jobAbort?.abort();
-    job('已停止等待，请找回原请求核对取消和计费状态。');
-    if (jobId)
-      void jobOwner?.client.ai.scenarioJobs
-        .cancel(jobId, 'Stopped artwork generation')
-        .then((r) => job('取消回执 · ' + (r.job.stopOutcome ?? '未确认') + '。请核对实际费用。'))
-        .catch(() => job('取消未确认，请按原请求核对。'));
-  };
   button('adopt').onclick = () => {
     if (!candidate || !allowReplace()) return;
     display(candidate);

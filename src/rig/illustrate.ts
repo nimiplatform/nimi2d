@@ -12,6 +12,7 @@ export function generationMode(current?: { id: string; name: string }, completed
 }
 
 const prefix = 'rig/requests/';
+export const requestPath = (id: string) => prefix + id + '.json';
 const slotId = 'illustrate';
 const mime = 'image/svg+xml';
 const recipe = `Create one layered, editable SVG of the person in the reference. Keep the proportions, face, pose, and wardrobe.
@@ -97,10 +98,11 @@ export async function submit(
     time: Date.now(),
   };
   await storage.assets.write({
-    relativePath: prefix + r.id + '.json',
+    relativePath: requestPath(r.id),
     body: encode(r),
     mediaType: 'application/json',
   });
+  signal.throwIfAborted();
   onPersist(r);
   signal.throwIfAborted();
   const { job } = await ai.scenarioJobs.submit(
@@ -149,7 +151,7 @@ export async function storeResult(scope: NimiAppScope, id: string, svg: Uint8Arr
 export async function recover(scope: NimiAppScope, path: string) {
   const { bytes } = await new Archive(scope.client.storage.assets).read(path);
   const r = request.parse(JSON.parse(new TextDecoder().decode(bytes)));
-  if (prefix + r.id + '.json' !== path) throw new Error('找回的作业身份不一致');
+  if (requestPath(r.id) !== path) throw new Error('找回的作业身份不一致');
   const storage = scope.client.storage.assets;
   const local = candidatePath(r.id);
   const { assets } = await storage.list({ prefix: local });
@@ -161,30 +163,61 @@ export async function recover(scope: NimiAppScope, path: string) {
   return { r, job, svg: undefined };
 }
 
+export type ArtworkJob = Awaited<ReturnType<typeof submit>>['job'];
+const pending = (job: ArtworkJob) => ['submitted', 'queued', 'running'].includes(job.status);
+
+const unconfirmed = '取消未获确认，作业可能仍在运行或计费，请按原请求核对。';
+function stopMessage(job: ArtworkJob) {
+  if (job.status === 'completed') return '作业已完成，请按原请求找回结果并核对实际费用。';
+  if (job.status === 'failed' || job.status === 'timeout')
+    return '作业失败或超时，请按原请求核对结果和实际费用。';
+  if (job.stopOutcome === 'not-dispatched') return '已取消，任务尚未发往绘图服务。';
+  if (job.stopOutcome === 'confirmed') return '绘图服务已确认取消，请核对已产生的费用。';
+  return unconfirmed;
+}
+
+// Only an explicit stop reaches this path. If the submit receipt was
+// lost, resolve the persisted identity without issuing a second request.
+export async function cancelArtwork(scope: NimiAppScope, submissionId: string, known?: ArtworkJob) {
+  const jobs = scope.client.ai.scenarioJobs;
+  try {
+    scope.signal.throwIfAborted();
+    const job = known ?? (await jobs.lookupSubmission(submissionId)).job;
+    if (!pending(job) || !job.jobId) return stopMessage(job);
+    scope.signal.throwIfAborted();
+    return stopMessage((await jobs.cancel(job.jobId, 'Stopped artwork generation')).job);
+  } catch {
+    return unconfirmed;
+  }
+}
+
 export async function result(
   scope: NimiAppScope,
-  job: Awaited<ReturnType<typeof submit>>['job'],
+  job: ArtworkJob,
   signal: AbortSignal,
   progress: (value: string) => void,
 ) {
   const { scenarioJobs, artifacts } = scope.client.ai;
-  const pending = () => ['submitted', 'queued', 'running'].includes(job.status);
-  if (pending()) {
+  if (pending(job)) {
     if (!job.jobId) throw new Error('提交结果不明，请按原请求找回');
     const events = await scenarioJobs.subscribe(job.jobId);
+    let detached = false;
     const stop = () => {
+      if (detached) return;
+      detached = true;
       void events.cancel().catch(() => {});
     };
     try {
       signal.throwIfAborted();
       signal.addEventListener('abort', stop, { once: true });
       job = (await scenarioJobs.get(job.jobId)).job;
-      if (pending())
+      signal.throwIfAborted();
+      if (pending(job))
         for await (const event of events) {
           signal.throwIfAborted();
           job = event.job;
           progress('正在制作 · ' + job.progressPercent + '%');
-          if (!pending()) break;
+          if (!pending(job)) break;
         }
     } finally {
       signal.removeEventListener('abort', stop);
@@ -192,6 +225,7 @@ export async function result(
     }
   }
   signal.throwIfAborted();
+  if (job.status === 'canceled') throw new Error(stopMessage(job));
   if (job.status !== 'completed')
     throw new Error([job.status, job.reasonCode, job.reasonDetail].filter(Boolean).join(' · '));
   const primary = job.artifacts.find((a) => a.mimeType === mime && a.artifactRole !== 'preview');
