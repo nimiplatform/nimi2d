@@ -28,6 +28,7 @@
             <h2>角色来源</h2>
             <div id="identity"></div>
             <small id="rights"></small>
+            <button id="transfer">换身体另存</button>
             <h2>跨应用建议</h2>
             <small>开启期间，已获授权的应用可按你提供的工程编号和修订提出前倾调整。仅保存候选，不发送原件。</small>
             <button id="connect">接收建议</button>
@@ -59,6 +60,7 @@
           <div id="actions">
             <button id="undo">撤销</button><button id="redo">重做</button>
             <select id="compare" aria-label="切换预览版本"></select>
+            <label><input type="checkbox" id="split" />并排</label>
             <span></span><button id="backup">导出工程</button
             ><button id="deliver" class="primary">导出 VRMA</button>
           </div>
@@ -66,6 +68,7 @@
             <div id="canvas"></div>
             <button id="reset">重置视角</button>
             <span id="badge"></span>
+            <div id="splitLabel" hidden></div>
             <div id="telemetry"></div>
           </div>
           <div class="timeline">

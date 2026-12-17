@@ -163,7 +163,10 @@ export function createEditor(scope: NimiAppScope) {
     if (!session || !stage) return;
     const m = viewed ?? current();
     time = Math.min(time, m.duration);
-    const f = stage.show(m, time, +input('happy').value, +input('aa').value, input('protect').checked);
+    const baseline = input('split').checked ? (viewed ? current() : session.project.original.motion) : undefined;
+    get('splitLabel').hidden = !baseline;
+    get('splitLabel').textContent = viewed ? '左 · 当前    右 · 对照' : '左 · 原版    右 · 当前';
+    const f = stage.show(m, time, +input('happy').value, +input('aa').value, input('protect').checked, baseline);
     get('clock').textContent = seconds(time) + ' / ' + seconds(m.duration) + ' s';
     input('scrub').value = String(time);
     if (f)
@@ -234,7 +237,7 @@ export function createEditor(scope: NimiAppScope) {
     );
     if (!scope.signal.aborted) get('recent').replaceChildren(...items);
   }
-  function pick(importProject: boolean) {
+  function pick(importProject: boolean, transfer?: Project) {
     const files = input('files');
     files.value = '';
     files.accept = importProject ? '.json,.vrm' : '.vrm';
@@ -254,7 +257,8 @@ export function createEditor(scope: NimiAppScope) {
         const bytes = new Uint8Array(await model.arrayBuffer());
         const project = doc
           ? { ...projectSchema.parse(JSON.parse(await doc.text())), id: crypto.randomUUID() }
-          : createProject(model.name.replace(/\.vrm$/i, ''), await sha256(bytes));
+          : createProject(model.name.replace(/\.vrm$/i, ''), await sha256(bytes), transfer?.current.motion);
+        if (transfer && (session?.project !== transfer || viewed)) throw new Error('当前动作已改变，请重新选择。');
         await mount(project, bytes);
       });
     };
@@ -592,13 +596,26 @@ export function createEditor(scope: NimiAppScope) {
       files.click();
     };
     button('connect').onclick = () => void share();
+    button('transfer').onclick = () =>
+      run(async () => {
+        if (!session || viewed) throw new Error('请先返回当前版本。');
+        if (current().locked) throw new Error('局部眼球曲线与原身体绑定。请先解锁并确认注视目标。');
+        if (
+          await confirm(
+            '为另一位角色另存动作',
+            '将以当前动作建立新工程，保留眨眼时序并根据新身体重新计算注视。原工程和候选保留不变。请在新身体上检查动作和表情叠加。',
+          )
+        ) {
+          pick(false, session.project);
+        }
+      });
     button('new').onclick = button('pick').onclick = () => pick(false);
     button('open').onclick = () => pick(true);
     button('reset').onclick = () => stage?.reset();
     button('play').onclick = play;
     button('stop').onclick = () => seek(0);
     input('scrub').oninput = () => seek(+input('scrub').value);
-    for (const key of ['happy', 'aa', 'protect']) input(key).oninput = draw;
+    for (const key of ['happy', 'aa', 'protect', 'split']) input(key).oninput = draw;
     input('lock').onchange = () => update((m) => ({ ...m, locked: m.locked ? null : pose(m) }), '切换眼球锁定');
     select('selectBlink').onchange = () => {
       selected = select('selectBlink').value;

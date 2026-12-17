@@ -80,7 +80,14 @@ export class Stage {
   private observer: ResizeObserver;
   private vrm?: VRM;
   private body?: Body;
-  private state?: { motion: Motion; ms: number; happy: number; aa: number; relaxSmile: boolean };
+  private state?: {
+    baseline?: Motion;
+    motion: Motion;
+    ms: number;
+    happy: number;
+    aa: number;
+    relaxSmile: boolean;
+  };
   private distance = 1.35;
   private yaw = 0;
   private height = 0;
@@ -94,8 +101,6 @@ export class Stage {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.observer = new ResizeObserver(() => {
       if (!mount.clientWidth || !mount.clientHeight) return;
-      this.camera.aspect = mount.clientWidth / mount.clientHeight;
-      this.camera.updateProjectionMatrix();
       this.renderer.setSize(mount.clientWidth, mount.clientHeight);
       this.render();
     });
@@ -130,18 +135,37 @@ export class Stage {
     this.height = 0;
     this.render();
   }
-  show(motion: Motion, ms: number, happy: number, aa: number, relaxSmile: boolean) {
-    this.state = { motion, ms, happy, aa, relaxSmile };
+  show(motion: Motion, ms: number, happy: number, aa: number, relaxSmile: boolean, baseline?: Motion) {
+    this.state = { motion, ms, happy, aa, relaxSmile, baseline };
     return this.render();
   }
   private render() {
     if (!this.vrm || !this.body || !this.state) return;
-    const { motion, ms, happy, aa, relaxSmile } = this.state;
-    const frame = poseModel(this.vrm, this.body, motion, ms, happy, aa, relaxSmile);
+    const { motion, ms, happy, aa, relaxSmile, baseline } = this.state;
+    const width = this.mount.clientWidth,
+      height = this.mount.clientHeight;
+    if (!width || !height) return;
+    const half = baseline ? Math.floor(width / 2) : 0;
+    const aspect = (width - half) / height;
+    if (this.camera.aspect !== aspect) {
+      this.camera.aspect = aspect;
+      this.camera.updateProjectionMatrix();
+    }
     const y = (this.body.eye ?? this.body.head).y + this.height - 0.1;
     this.camera.position.set(Math.sin(this.yaw) * this.distance, y, Math.cos(this.yaw) * this.distance);
     this.camera.lookAt(0, y, 0);
+    this.renderer.setScissorTest(!!baseline);
+    if (baseline) {
+      poseModel(this.vrm, this.body, baseline, Math.min(ms, baseline.duration), happy, aa, relaxSmile);
+      this.renderer.setViewport(0, 0, half, height);
+      this.renderer.setScissor(0, 0, half, height);
+      this.renderer.render(this.scene, this.camera);
+    }
+    const frame = poseModel(this.vrm, this.body, motion, ms, happy, aa, relaxSmile);
+    this.renderer.setViewport(half, 0, width - half, height);
+    this.renderer.setScissor(half, 0, width - half, height);
     this.renderer.render(this.scene, this.camera);
+    this.renderer.setScissorTest(false);
     return frame;
   }
   clear() {

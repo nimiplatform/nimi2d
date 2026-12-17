@@ -441,3 +441,34 @@ dialog p {
 #address {
   user-select: text;
 }
+
+#transfer {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+}
+#actions label {
+  white-space: nowrap;
+  font-size: 13px;
+}
+#splitLabel {
+  position: absolute;
+  bottom: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--text);
+  white-space: pre;
+  font-size: 12px;
+  background: #121416bf;
+  border-radius: 6px;
+  padding: 4px 12px;
+  pointer-events: none;
+}
+#viewport:has(#splitLabel:not([hidden]))::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: #ffffff4d;
+  pointer-events: none;
+}

@@ -1,6 +1,6 @@
 # Nimi 2D Studio
 
-Open a local VRM 1.0 file in **角色动作** and play the listening motion. Choose a blink, adjust its closed interval in milliseconds and compare it with the original. The model needs eye bones, bone-based LookAt and a blink morph. The default gaze follows a target in front of the character. Locking the eye curve can move the gaze when the torso moves.
+Open a local VRM 1.0 file in **角色动作** and play the listening motion. Choose a blink, adjust its closed interval in milliseconds and compare it with the original. The model needs eye bones, bone-based LookAt and a blink morph. The default gaze follows a target in front of the character. Locking the eye curve can move the gaze when the torso moves. Use 并排 for side-by-side playback or 换身体另存 to adapt the motion to another body in a new project.
 
 ## Keep editing or play elsewhere
 
