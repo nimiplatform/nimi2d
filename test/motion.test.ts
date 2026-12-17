@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
+import { inspectBody, parseGLB, sha256 } from '../src/glb';
+import { atTime, exportMotion } from '../src/motion';
+import { proposal } from '../src/partner';
+import {
+  conflict,
+  createProject,
+  decide,
+  edit,
+  makeBlink,
+  makeSuggestion,
+  offer,
+  pose,
+  preview,
+  projectSchema,
+  travel,
+} from '../src/project';
+import { importBlinks } from '../src/import-blinks';
+import { Archive } from '../src/storage';
+
+const start = () => createProject('Listener', 'b'.repeat(64));
+const reopened = (p: unknown) => projectSchema.parse(JSON.parse(JSON.stringify(p)));
+
+test('late AI edits the selected blink by ID after insertion and respects a newer manual change', () => {
+  const p = start(),
+    m = p.current.motion,
+    selected = m.blinks[1].id;
+  const modified = edit(
+    p,
+    { ...m, blinks: m.blinks.map((b) => (b.id === selected ? { ...b, hold: b.hold + 80 } : b)) },
+    'manual +80',
+  );
+  const advice = proposal(
+    modified,
+    'Kai',
+    'lean and blink',
+    JSON.stringify({
+      changes: [
+        { kind: 'lean', value: 5 },
+        { kind: 'hold', id: selected, value: 190 },
+      ],
+    }),
+    crypto.randomUUID(),
+  );
+  const newMotion = modified.current.motion;
+  const updated = edit(
+    modified,
+    { ...newMotion, blinks: [makeBlink(1), newMotion.blinks[0], { ...newMotion.blinks[1], hold: 160 }] },
+    'local',
+  );
+  const saved = reopened(offer(updated, advice));
+  assert.equal(saved.current.id, updated.current.id);
+  assert.equal(conflict(saved.current.motion, advice, advice.changes[0]), null);
+  assert.ok(conflict(saved.current.motion, advice, advice.changes[1]));
+  assert.throws(() => decide(saved, advice.id, [0, 1], false));
+  assert.equal(preview(saved, advice, [1]).blinks[2].hold, 190);
+  const committed = reopened(decide(saved, advice.id, [0], false));
+  assert.equal(committed.current.motion.lean, 5);
+  assert.deepEqual(
+    committed.current.motion.blinks.map((b) => b.hold),
+    [60, 60, 160],
+  );
+  assert.equal(committed.current.motion.blinks[2].id, selected);
+  assert.deepEqual(committed.original, p.original);
+  assert.equal(offer(committed, advice), committed);
+  const undone = reopened(travel(committed, 'past'));
+  assert.ok(undone.revision > committed.revision);
+  assert.equal(undone.current.motion.lean, 10);
+  assert.deepEqual(travel(undone, 'future').current, committed.current);
+});
+
+test('first production requires explicit opt-in, all checks and the original edit position', () => {
+  const p = start(),
+    c = makeSuggestion(p, 'AI', 'soften', [{ kind: 'lean', value: 5 }]);
+  const approved = { initialRevision: 1, untouched: true, validated: true };
+  assert.equal(offer(p, c, approved).current.motion.lean, 5);
+  for (const config of [undefined, { ...approved, untouched: false }, { ...approved, validated: false }])
+    assert.equal(offer(p, c, config).candidates.length, 1);
+  const returned = travel(edit(p, { ...p.current.motion, lean: 8 }, 'manual'), 'past');
+  assert.equal(offer(returned, c, approved).current.motion.lean, 10);
+  assert.throws(() =>
+    proposal(p, 'AI', 'test', '{"changes":[{"kind":"lean","value":8,"voice":true}]}', crypto.randomUUID()),
+  );
+  assert.throws(() =>
+    proposal(p, 'AI', 'test', '{"changes":[{"kind":"insert","start":440}]}', crypto.randomUUID()),
+  );
+  assert.throws(() => makeSuggestion(p, 'AI', 'test', [{ kind: 'hold', id: crypto.randomUUID(), value: 90 }]));
+});
+
+test('saving with lost receipt verifies exact bytes, a stale writer cannot undo newer work', async () => {
+  let file = new Uint8Array();
+  let writes = 0;
+  const archive = new Archive({
+    async write({ body, expectedSha256 }: { body: Uint8Array; expectedSha256?: string }) {
+      if (file.length && expectedSha256 !== 'sha256:' + (await sha256(file))) throw new Error('conflict');
+      writes++;
+      file = body.slice();
+      throw new Error('lost reply');
+    },
+    async read({ relativePath }: { relativePath: string }) {
+      return {
+        asset: { sizeBytes: file.length, sha256: 'sha256:' + (await sha256(file)), relativePath },
+        body: (async function* () {
+          yield file;
+        })(),
+      };
+    },
+  } as unknown as ConstructorParameters<typeof Archive>[0]);
+  const p = start();
+  const a = await archive.save(p);
+  const b = edit(p, { ...p.current.motion, lean: 2 }, 'changed');
+  await archive.save(b, a);
+  await assert.rejects(archive.save(edit(p, { ...p.current.motion, lean: 4 }, 'stale'), a), /conflict/);
+  assert.equal(writes, 2);
+  assert.equal((await archive.open('motion/projects/' + p.id + '.json')).project.current.motion.lean, 2);
+});
+
+test('rejects malformed body input before use', () => {
+  assert.throws(() => inspectBody(new Uint8Array(20)));
+  assert.throws(() => inspectBody(new Uint8Array(40)));
+});
+
+const sample = process.env.NIMI_TEST_VRM;
+test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock', { skip: !sample }, async () => {
+  const raw = new Uint8Array(readFileSync(sample!));
+  const body = inspectBody(raw),
+    hash = await sha256(raw);
+  assert.equal(body.limitations.length, 0);
+  const p = createProject(body.meta.name, hash);
+  const m = p.current.motion;
+  const revised = { ...m, lean: 5, blinks: [m.blinks[0], { ...m.blinks[1], hold: 140 }] };
+  const locked = { ...revised, locked: pose(m) };
+  const clips: VRMAnimation[] = [];
+  for (const motion of [m, revised, locked]) {
+    const binary = exportMotion(body, hash, motion);
+    assert.deepEqual(
+      importBlinks(binary, hash).map(({ id, ...b }) => b),
+      motion.blinks.map(({ id, ...b }) => b),
+    );
+    assert.throws(() => importBlinks(binary, 'c'.repeat(64)), /不匹配/);
+    const nonLinear = binary.slice();
+    const offset = Buffer.from(nonLinear).indexOf('"LINEAR"');
+    nonLinear.set(new TextEncoder().encode('"STEP"  '), offset);
+    assert.throws(() => importBlinks(nonLinear, hash), /LINEAR/);
+    const rawDoc = parseGLB(binary) as { asset: { extras: object } };
+    assert.deepEqual(rawDoc.asset.extras, { bodySha256: hash, trigger: 'listening', end: 'return' });
+    const loader = new GLTFLoader().register((p) => new VRMAnimationLoaderPlugin(p));
+    const gltf = await loader.parseAsync(binary.buffer, '');
+    const clip: VRMAnimation = gltf.userData.vrmAnimations[0];
+    clips.push(clip);
+    const blink = clip.expressionTracks.preset.get('blink')!;
+    const intervals = [...blink.times].flatMap((t, i) =>
+      blink.values[i] === 1 && blink.values[i + 1] === 1 ? [Math.round((blink.times[i + 1] - t) * 1000)] : [],
+    );
+    assert.deepEqual(intervals, [60, motion === m ? 60 : 140]);
+    const rotations = clip.humanoidTracks.rotation.get('spine')!.values;
+    assert.equal(Math.round((2 * Math.asin(rotations[4 * 40]) * 180) / Math.PI), motion.lean);
+    assert.equal(atTime(body, motion, 3600).spine, 0);
+  }
+  assert.notDeepEqual(clips[0].lookAtTrack!.values, clips[1].lookAtTrack!.values);
+  assert.deepEqual(clips[0].lookAtTrack!.values, clips[2].lookAtTrack!.values);
+  assert.ok(Math.abs(atTime(body, revised, 2300).error) < 0.01);
+  assert.ok(Math.abs(atTime(body, locked, 2300).error) > 3);
+});
+
+test('scoped cross-app receipt survives review and rejects a different consumer, project or payload', async () => {
+  const { receiveSuggestion } = await import('../src/integration');
+  const p = start();
+  const key = { projectId: p.id, requestId: crypto.randomUUID() };
+  const input = { ...key, revision: p.revision, lean: 4 };
+  const call = {
+    operation: 'motion.propose',
+    consumerRef: 'one',
+    consumerDisplayName: 'Another Studio',
+    inputJson: JSON.stringify(input),
+  };
+  const saved = await receiveSuggestion(p, call);
+  assert.equal(saved.project.current.id, p.current.id);
+  const reviewed = reopened(decide(saved.project, saved.project.candidates[0].id, [0], false));
+  const receipt = { ...call, operation: 'motion.receipt', inputJson: JSON.stringify(key) };
+  assert.deepEqual((await receiveSuggestion(reviewed, receipt)).result, saved.result);
+  assert.equal((await receiveSuggestion(reviewed, call)).project, reviewed);
+  await assert.rejects(receiveSuggestion(reviewed, { ...receipt, consumerRef: 'two' }));
+  await assert.rejects(receiveSuggestion(start(), call));
+  await assert.rejects(
+    receiveSuggestion(reviewed, { ...call, inputJson: JSON.stringify({ ...input, lean: 11 }) }),
+  );
+});

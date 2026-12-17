@@ -1,0 +1,146 @@
+import {
+  WebGLRenderer,
+  Scene,
+  PerspectiveCamera,
+  DirectionalLight,
+  HemisphereLight,
+  MathUtils,
+  LoadingManager,
+} from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { atTime } from './motion';
+import type { Body } from './glb';
+import type { Motion } from './project';
+
+export function poseModel(
+  vrm: VRM,
+  body: Body,
+  m: Motion,
+  ms: number,
+  happy: number,
+  aa: number,
+  relaxSmile: boolean,
+) {
+  const frame = atTime(body, m, ms);
+  const h = vrm.humanoid;
+  h.getNormalizedBoneNode('spine')!.rotation.x = MathUtils.degToRad(frame.spine);
+  h.getNormalizedBoneNode('head')!.rotation.x = MathUtils.degToRad(frame.head);
+  h.getNormalizedBoneNode('leftUpperArm')!.rotation.z = -1.24;
+  h.getNormalizedBoneNode('rightUpperArm')!.rotation.z = 1.24;
+  if (vrm.lookAt) {
+    vrm.lookAt.autoUpdate = false;
+    vrm.lookAt.pitch = frame.input;
+  }
+  const manager = vrm.expressionManager;
+  manager?.setValue('blink', frame.blink);
+  manager?.setValue('aa', aa);
+  const smile = relaxSmile ? happy * (1 - frame.blink) * (1 - aa) : happy;
+  manager?.setValue('happy', smile);
+  vrm.update(0);
+  vrm.scene.updateMatrixWorld(true);
+  return { ...frame, smile };
+}
+
+export async function loadModel(bytes: Uint8Array<ArrayBuffer>) {
+  const manager = new LoadingManager();
+  manager.setURLModifier((url) => {
+    if (!url.startsWith('blob:')) throw new Error('仅能使用模型内嵌的资源。');
+    return url;
+  });
+  const loader = new GLTFLoader(manager).register((parser) => new VRMLoaderPlugin(parser));
+  const gltf = await loader.parseAsync(bytes.buffer, '');
+  const vrm = gltf.userData.vrm as VRM | undefined;
+  if (!vrm || !vrm.expressionManager?.getExpression('blink')?.binds.length || !vrm.lookAt)
+    throw new Error('无法加载模型的眨眼绑定或注视控制。');
+  return vrm;
+}
+
+export class Stage {
+  readonly renderer = new WebGLRenderer({ alpha: true, antialias: true });
+  private scene = new Scene();
+  private camera = new PerspectiveCamera(30, 1, 0.01, 30);
+  private observer: ResizeObserver;
+  private vrm?: VRM;
+  private body?: Body;
+  private state?: { motion: Motion; ms: number; happy: number; aa: number; relaxSmile: boolean };
+  private distance = 1.35;
+  private yaw = 0;
+  private height = 0;
+  constructor(private mount: HTMLElement) {
+    const canvas = this.renderer.domElement;
+    const light = new DirectionalLight(0xfff7ed, 1.6);
+    light.position.set(1, 2, 3);
+    this.scene.add(new HemisphereLight(0xfff9f4, 0xe5e7ff, 1.2), light);
+    canvas.setAttribute('aria-label', '角色动作预览');
+    mount.append(canvas);
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.observer = new ResizeObserver(() => {
+      if (!mount.clientWidth || !mount.clientHeight) return;
+      this.camera.aspect = mount.clientWidth / mount.clientHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(mount.clientWidth, mount.clientHeight);
+      this.render();
+    });
+    this.observer.observe(mount);
+    canvas.addEventListener('pointerdown', (e) => canvas.setPointerCapture(e.pointerId));
+    canvas.addEventListener('pointermove', (e) => {
+      if (!canvas.hasPointerCapture(e.pointerId)) return;
+      this.yaw -= e.movementX * 0.008;
+      this.height = MathUtils.clamp(this.height + e.movementY * 0.001, -1.5, 0.4);
+      this.render();
+    });
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.distance = MathUtils.clamp(this.distance * Math.exp(e.deltaY * 0.002), 0.45, 5);
+        this.render();
+      },
+      { passive: false },
+    );
+  }
+  set(vrm: VRM, body: Body) {
+    this.clear();
+    this.vrm = vrm;
+    this.body = body;
+    this.scene.add(vrm.scene);
+    this.reset();
+  }
+  reset() {
+    this.distance = 1.35;
+    this.yaw = 0;
+    this.height = 0;
+    this.render();
+  }
+  show(motion: Motion, ms: number, happy: number, aa: number, relaxSmile: boolean) {
+    this.state = { motion, ms, happy, aa, relaxSmile };
+    return this.render();
+  }
+  private render() {
+    if (!this.vrm || !this.body || !this.state) return;
+    const { motion, ms, happy, aa, relaxSmile } = this.state;
+    const frame = poseModel(this.vrm, this.body, motion, ms, happy, aa, relaxSmile);
+    const y = (this.body.eye ?? this.body.head).y + this.height - 0.1;
+    this.camera.position.set(Math.sin(this.yaw) * this.distance, y, Math.cos(this.yaw) * this.distance);
+    this.camera.lookAt(0, y, 0);
+    this.renderer.render(this.scene, this.camera);
+    return frame;
+  }
+  clear() {
+    if (this.vrm) {
+      this.scene.remove(this.vrm.scene);
+      VRMUtils.deepDispose(this.vrm.scene);
+    }
+    this.vrm = undefined;
+    this.body = undefined;
+    this.state = undefined;
+    this.renderer.clear();
+  }
+  close() {
+    this.observer.disconnect();
+    this.clear();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

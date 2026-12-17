@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nimi 2D Studio</title>
+  </head>
+  <body>
+    <nimi-shell></nimi-shell>
+    <header id="top">
+      <strong>2D Studio</strong>
+      <nav aria-label="工作区">
+        <button id="motionTab" aria-pressed="true">角色动作</button>
+        <button id="rigTab" aria-pressed="false">原画制皮</button>
+      </nav>
+      <small id="notice" role="status"></small>
+    </header>
+    <main id="studio">
+      <section id="motion">
+        <aside class="library">
+          <h2>我的工程</h2>
+          <button id="new" class="primary">＋ 用 VRM 新建</button>
+          <button id="open">导入工程和原模型</button>
+          <input id="files" type="file" hidden />
+          <div id="recent"></div>
+          <small>工程自动保存到应用存储。导出工程后，请另存原始 VRM。</small>
+          <div class="source" hidden>
+            <h2>角色来源</h2>
+            <div id="identity"></div>
+            <small id="rights"></small>
+            <h2>跨应用建议</h2>
+            <small>开启期间，已获授权的应用可按你提供的工程编号和修订提出前倾调整。仅保存候选，不发送原件。</small>
+            <button id="connect">接收建议</button>
+            <small id="address"></small>
+          </div>
+        </aside>
+        <section id="empty">
+          <div class="cover">
+            <svg viewBox="0 0 400 166" aria-hidden="true">
+              <g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+                <path
+                  opacity=".3"
+                  d="M50 129H350 M50 37H350 M121 22V145M280 22V145"
+                  stroke-width="1"
+                  stroke-dasharray="3 6"
+                />
+                <path d="M35 129C99 129 62 37 121 37H280C339 37 298 129 365 129" />
+                <path fill="#1c2322" d="m121 29 8 8-8 8-8-8zm159 0 8 8-8 8-8-8z" />
+                <path d="M166 95Q200 118 234 95M178 103l-3 7m25-4v8m22-11 3 7" />
+              </g>
+            </svg>
+            <h1>从一个眼神开始</h1>
+            <p>选一位角色，调整倾听时的前倾和眨眼。<br />也可以从原画开始制作二维角色。</p>
+            <button id="pick" class="primary">选择 VRM 1.0</button>
+            <p class="fine">请使用有权编辑的本地模型，需具备眼骨、眨眼和骨骼注视。</p>
+          </div>
+        </section>
+        <section id="workspace" hidden>
+          <div id="actions">
+            <button id="undo">撤销</button><button id="redo">重做</button>
+            <select id="compare" aria-label="切换预览版本"></select>
+            <span></span><button id="backup">导出工程</button
+            ><button id="deliver" class="primary">导出 VRMA</button>
+          </div>
+          <div id="viewport">
+            <div id="canvas"></div>
+            <button id="reset">重置视角</button>
+            <span id="badge"></span>
+            <div id="telemetry"></div>
+          </div>
+          <div class="timeline">
+            <div class="row">
+              <button id="play">播放</button><button id="stop">回正</button>
+              <output id="clock"></output>
+              <select id="speed" aria-label="速度">
+                <option value="1">正常速度</option>
+                <option value=".5">半速</option>
+                <option value=".1">十分之一速</option>
+              </select>
+              <span></span><button id="insert">＋ 在此眨眼</button>
+            </div>
+            <input type="range" id="scrub" min="0" step="1" aria-label="时间轴 毫秒" />
+            <div id="ticks"></div>
+            <div id="clips"></div>
+            <small>点击片段调整闭合时长。拖动画面旋转，滚轮缩放。</small>
+          </div>
+        </section>
+        <aside id="properties" hidden>
+          <fieldset id="controls">
+            <h2>倾听动作</h2>
+            <div id="angles"></div>
+            <label><input type="checkbox" id="lock" /> 锁定眼球局部曲线</label>
+            <p id="gaze"></p>
+            <div class="row">
+              <h2>眨眼</h2>
+              <span></span
+              ><select id="selectBlink" aria-label="眨眼对象"></select>
+            </div>
+            <div id="blink"></div>
+            <div class="row"><button id="extend">闭合 +80 ms</button><button id="remove">移除</button></div>
+            <button id="fromMotion">从 VRMA 导入眨眼</button>
+          </fieldset>
+          <h2>叠加预览</h2>
+          <label>笑容<input type="range" id="happy" min="0" max="1" step=".01" value="0" /></label>
+          <label>口型<input type="range" id="aa" min="0" max="1" step=".01" value="0" /></label>
+          <label><input type="checkbox" id="protect" /> 眨眼或讲话时减轻笑容</label>
+          <p id="warnings"></p>
+          <small>仅用于本地对照。导出后由接收应用负责讲话、笑容与触发。</small>
+          <h2>伙伴建议</h2>
+          <form id="ask">
+            <select id="partner" aria-label="选择伙伴"></select>
+            <textarea id="prompt" required maxlength="1600" rows="2" placeholder="希望伙伴改动什么？">
+只把前倾放轻一些，继续看着我</textarea
+            >
+            <label><input type="checkbox" id="auto" /> 初次制作通过检查后自动采用到本地</label>
+            <small
+              >提交一次 AI 任务。指令和当前动作参数将经 Nimi
+              发送给伙伴，所用模型可能产生云端费用。不会发送模型文件。</small
+            >
+            <div class="row">
+              <button id="submit" class="primary">请伙伴建议</button
+              ><button id="cancel" type="button" hidden>取消任务</button>
+            </div>
+          </form>
+          <p id="workState" role="status"></p>
+          <div id="candidates"></div>
+        </aside>
+      </section>
+      <section id="rig" hidden></section>
+    </main>
+    <dialog id="dialog">
+      <form method="dialog">
+        <h2 id="dialogTitle"></h2>
+        <p id="dialogBody"></p>
+        <div class="row">
+          <span></span><button value="cancel">返回</button><button class="primary" value="ok">确认</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
