@@ -480,3 +480,6 @@ dialog p {
 #refreshPartners {
   flex-shrink: 0;
 }
+body:has(#motion[hidden]) #notice:not(.error) {
+  visibility: hidden;
+}
