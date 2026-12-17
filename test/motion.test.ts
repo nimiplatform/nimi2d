@@ -254,6 +254,7 @@ test('partner work completes before review and sends only bounded motion control
     events: string[] = [];
   let workId = '';
   const scope = {
+    signal: new AbortController().signal,
     client: {
       agentWork: {
         async start(input: { requestId: string; work: { sources: { content: string }[]; tools: unknown[] } }) {
@@ -276,7 +277,12 @@ test('partner work completes before review and sends only bounded motion control
         },
         async get() {
           events.push('terminal');
-          return { workId, state: 'succeeded', outputText: '{"changes":[{"kind":"lean","value":5}]}' };
+          return {
+            executionId: 'one',
+            workId,
+            state: 'succeeded',
+            outputText: '{"changes":[{"kind":"lean","value":5}]}',
+          };
         },
       },
     },

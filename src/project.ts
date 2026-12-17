@@ -64,6 +64,17 @@ const suggestion = z.strictObject({
   receipt: z.strictObject({ operation: z.hash('sha256'), savedRevision: z.int().positive() }).optional(),
 });
 export type Suggestion = z.infer<typeof suggestion>;
+// This receipt belongs to the local archive, never a portable project copy.
+export const partnerReceipt = z.strictObject({
+  projectId: id,
+  bodySha256: z.hash('sha256'),
+  workId: id,
+  executionId: z.string().min(1).max(256),
+  ownerDigest: z.hash('sha256'),
+  base: version,
+  request: z.string().min(1).max(1600),
+});
+export type PartnerReceipt = z.infer<typeof partnerReceipt>;
 export const projectSchema = z.strictObject({
   format: z.literal('studio-motion-1'),
   id,
@@ -142,7 +153,7 @@ function apply(m: Motion, op: Patch): Motion {
   }
 }
 export function makeSuggestion(
-  base: Project,
+  base: Pick<Project, 'current'>,
   source: string,
   request: string,
   changes: Patch[],
@@ -183,12 +194,15 @@ export function conflict(m: Motion, c: Suggestion, op: Patch): string | null {
 export function preview(p: Project, c: Suggestion, selected: number[]): Motion {
   return motion.parse(c.changes.filter((_, i) => selected.includes(i)).reduce(apply, p.current.motion));
 }
+export function hasSuggestion(p: Project, id: string) {
+  return p.candidates.some((c) => c.id === id) || p.decisions.some((d) => d.candidate.id === id);
+}
 export function offer(
   p: Project,
   c: Suggestion,
   auto?: { initialRevision: number; untouched: boolean; validated: boolean },
 ): Project {
-  if (p.candidates.some((a) => a.id === c.id) || p.decisions.some((d) => d.candidate.id === c.id)) return p;
+  if (hasSuggestion(p, c.id)) return p;
   const next = { ...p, revision: p.revision + 1, candidates: [...p.candidates, c] };
   if (
     auto?.initialRevision === 1 &&

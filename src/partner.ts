@@ -1,6 +1,7 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { z } from 'zod';
-import { advice, makeBlink, makeSuggestion, type Project, type Patch } from './project';
+import { sha256 } from './glb';
+import { advice, makeBlink, makeSuggestion, type PartnerReceipt, type Project, type Patch } from './project';
 
 type Work = NimiAppScope['client']['agentWork'];
 export type Partner = Awaited<ReturnType<Work['listReferences']>>[number];
@@ -17,7 +18,13 @@ const response = z.strictObject({
     .max(12),
 });
 
-export function proposal(base: Project, agent: string, prompt: string, output: string, workId: string) {
+export function proposal(
+  base: Pick<Project, 'current'>,
+  agent: string,
+  prompt: string,
+  output: string,
+  workId: string,
+) {
   const source = output
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -37,11 +44,13 @@ export async function askPartner(
   base: Project,
   prompt: string,
   signal: AbortSignal,
-  onExecution: (id: string) => void,
+  onExecution: (receipt: PartnerReceipt) => Promise<void> | void,
 ) {
   const work = scope.client.agentWork;
   const requestId = crypto.randomUUID();
   const agentHandle = agent.agentHandle;
+  const ownerDigest = await digest(agent);
+  scope.signal.throwIfAborted();
   signal.throwIfAborted();
   const { executionId } = await work.start({
     agentHandle,
@@ -60,40 +69,124 @@ export async function askPartner(
       ],
     },
   });
-  const ref = { agentHandle, executionId };
-  onExecution(executionId);
-  let canceled: Promise<unknown> | undefined;
-  const cancel = () => {
-    canceled = work.cancel(ref);
-    void canceled.catch(() => {});
+  const receipt: PartnerReceipt = {
+    projectId: base.id,
+    bodySha256: base.bodySha256,
+    base: base.current,
+    workId: requestId,
+    request: prompt,
+    ownerDigest,
+    executionId,
   };
-  signal.addEventListener('abort', cancel, { once: true });
-  if (signal.aborted) cancel();
-  try {
-    signal.throwIfAborted();
+  await onExecution(receipt);
+  const ref = { agentHandle, executionId };
+  const watching = AbortSignal.any([signal, scope.signal]);
+  let subscription: Awaited<ReturnType<Work['subscribe']>> | undefined;
+  let observed: Execution | undefined;
+  let stopTool = false;
+  let stop!: () => void;
+  const stopped = new Promise<void>((resolve) => {
+    stop = resolve;
+  });
+  async function observe() {
     const stream = await work.subscribe(ref);
-    try {
-      for await (const event of stream) {
-        signal.throwIfAborted();
-        if (
-          event.type === 'tool-call' ||
-          (event.type === 'snapshot' && event.execution.state === 'waiting_tool')
-        ) {
-          cancel();
-          throw new Error('意外的工具调用，任务已请求停止。');
-        }
-        if (event.type === 'snapshot' && event.execution.state !== 'running') break;
-      }
-    } finally {
+    if (watching.aborted) {
       await stream.cancel();
+      return;
     }
-    const final = await work.get(ref);
-    signal.throwIfAborted();
-    if (final.workId !== requestId || final.state !== 'succeeded')
-      throw new Error(final.message || final.reasonCode || '无法确认任务结束，请先核对执行状态。');
-    return proposal(base, agent.displayName, prompt, final.outputText, requestId);
-  } finally {
-    signal.removeEventListener('abort', cancel);
-    if (canceled) await canceled;
+    subscription = stream;
+    for await (const event of stream) {
+      if (watching.aborted) break;
+      if (event.type === 'tool-call' || (event.type === 'snapshot' && event.execution.state === 'waiting_tool')) {
+        stopTool = true;
+        break;
+      }
+      if (event.type === 'snapshot' && event.execution.state !== 'running') {
+        observed = event.execution;
+        break;
+      }
+    }
+  }
+  if (!watching.aborted) {
+    watching.addEventListener('abort', stop, { once: true });
+    try {
+      // Stream loss and subscription cleanup do not establish a work outcome.
+      await Promise.race([observe().catch(() => {}), stopped]);
+    } finally {
+      watching.removeEventListener('abort', stop);
+      void subscription?.cancel().catch(() => {});
+    }
+  }
+  scope.signal.throwIfAborted();
+  const cancel = signal.aborted || stopTool;
+  if (cancel && !observed) observed = await work.cancel(ref).catch(() => undefined);
+  return result(scope, agent, receipt, cancel ? 'cancel-sent' : 'read', observed);
+}
+
+type Execution = Awaited<ReturnType<Work['get']>>;
+export class WorkEnded extends Error {}
+
+function digest(agent: Partner) {
+  // Match only a freshly listed handle from the original technical session.
+  return sha256(new TextEncoder().encode(agent.agentHandle));
+}
+
+export async function recoverPartner(
+  scope: NimiAppScope,
+  project: Project,
+  receipt: PartnerReceipt,
+  cancel = false,
+) {
+  if (project.id !== receipt.projectId || project.bodySha256 !== receipt.bodySha256)
+    throw new Error('任务不属于这个工程。');
+  scope.signal.throwIfAborted();
+  const agents = await scope.client.agentWork.listReferences();
+  for (const agent of agents) {
+    if ((await digest(agent)) === receipt.ownerDigest)
+      return result(scope, agent, receipt, cancel ? 'cancel' : 'read');
+  }
+  throw new Error('原会话或伙伴已不可用，无法确认结果。');
+}
+
+async function result(
+  scope: NimiAppScope,
+  agent: Partner,
+  receipt: PartnerReceipt,
+  intent: 'read' | 'cancel' | 'cancel-sent',
+  observed?: Execution,
+) {
+  const work = scope.client.agentWork;
+  const ref = { agentHandle: agent.agentHandle, executionId: receipt.executionId };
+  async function read(fallback?: Execution) {
+    scope.signal.throwIfAborted();
+    const current = await work.get(ref).catch(() => fallback);
+    scope.signal.throwIfAborted();
+    if (!current || current.executionId !== receipt.executionId || current.workId !== receipt.workId)
+      throw new Error('无法核对原任务，结果未知。');
+    return current;
+  }
+  let current = await read(observed);
+  if (
+    intent !== 'cancel-sent' &&
+    (current.state === 'waiting_tool' || (intent === 'cancel' && current.state === 'running'))
+  ) {
+    current = await read(await work.cancel(ref).catch(() => undefined));
+    intent = 'cancel-sent';
+  }
+  if (current.state === 'running' || current.state === 'waiting_tool') {
+    throw new Error(intent === 'cancel-sent' ? '尚未确认取消，伙伴仍在处理。' : '伙伴仍在处理，请稍后核对。');
+  }
+  if (current.state === 'cancelled') throw new WorkEnded('伙伴任务已取消。');
+  if (current.state === 'failed') throw new WorkEnded('伙伴任务失败。' + (current.message || current.reasonCode));
+  try {
+    return proposal(
+      { current: receipt.base },
+      agent.displayName,
+      receipt.request,
+      current.outputText,
+      receipt.workId,
+    );
+  } catch (error) {
+    throw new WorkEnded('伙伴任务已结束，未生成有效候选。' + (error instanceof Error ? error.message : ''));
   }
 }

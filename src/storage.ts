@@ -1,6 +1,6 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from './glb';
-import { projectSchema, type Project } from './project';
+import { hasSuggestion, partnerReceipt, projectSchema, type PartnerReceipt, type Project } from './project';
 
 type Assets = NimiAppScope['client']['storage']['assets'];
 export interface OpenProject {
@@ -10,6 +10,8 @@ export interface OpenProject {
 const models = 'motion/models/';
 const projects = 'motion/projects/';
 const path = (p: Project) => projects + p.id + '.json';
+const workPath = (id: string) => 'motion/partner-work/' + id + '/';
+const receiptPath = (r: PartnerReceipt) => workPath(r.projectId) + r.workId + '.json';
 export const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 
@@ -45,11 +47,11 @@ export class Archive {
     if (digest !== 'sha256:' + hash) throw new Error('工程所需的模型已改变。请选择原 VRM 文件。');
     return bytes;
   }
-  async list() {
+  async list(prefix = projects) {
     let cursor: string | undefined;
     const entries = [];
     do {
-      const page = await this.assets.list({ prefix: projects, ...(cursor ? { cursor } : {}) });
+      const page = await this.assets.list({ prefix, ...(cursor ? { cursor } : {}) });
       entries.push(...page.assets);
       cursor = page.nextCursor;
     } while (cursor);
@@ -64,15 +66,42 @@ export class Archive {
   async save(project: Project, from?: OpenProject): Promise<OpenProject> {
     if (from && (from.project.id !== project.id || from.project.revision >= project.revision))
       throw new Error('编辑依据已改变，请重新打开工程。');
-    const relativePath = path(project);
-    const body = encode(project);
+    const digest = await this.write(path(project), encode(project), from?.digest);
+    return { project, digest };
+  }
+  async track(receipt: PartnerReceipt) {
+    await this.write(receiptPath(receipt), encode(partnerReceipt.parse(receipt)));
+  }
+  async outstanding(project: Project) {
+    const results: PartnerReceipt[] = [];
+    for (const { relativePath } of await this.list(workPath(project.id))) {
+      const receipt = partnerReceipt.parse(decode((await this.read(relativePath)).bytes));
+      if (
+        receiptPath(receipt) !== relativePath ||
+        receipt.projectId !== project.id ||
+        receipt.bodySha256 !== project.bodySha256
+      )
+        throw new Error('伙伴任务的核对记录与工程不符。');
+      if (hasSuggestion(project, receipt.workId)) {
+        // The project write succeeded before the receipt could be removed.
+        await this.forget(receipt).catch(() => {});
+      } else {
+        results.push(receipt);
+      }
+    }
+    return results;
+  }
+  async forget(receipt: PartnerReceipt) {
+    await this.assets.remove(receiptPath(receipt));
+  }
+  private async write(relativePath: string, body: Uint8Array<ArrayBuffer>, expectedSha256?: string) {
     const digest = 'sha256:' + (await sha256(body));
     try {
       const asset = await this.assets.write({
         relativePath,
         body,
         mediaType: 'application/json',
-        ...(from ? { expectedSha256: from.digest } : {}),
+        ...(expectedSha256 ? { expectedSha256 } : {}),
       });
       if (asset.sha256 !== digest) throw new Error('写入的工程内容不一致。');
     } catch (error) {
@@ -80,6 +109,6 @@ export class Archive {
       const actual = await this.read(relativePath).catch(() => null);
       if (actual?.digest !== digest) throw error;
     }
-    return { project, digest };
+    return digest;
   }
 }

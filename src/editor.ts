@@ -4,7 +4,7 @@ import { ZodError } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
 import { atTime, exportMotion } from './motion';
 import { importBlinks } from './import-blinks';
-import { askPartner, type Partner } from './partner';
+import { askPartner, recoverPartner, WorkEnded, type Partner } from './partner';
 import {
   createProject,
   edit,
@@ -12,6 +12,7 @@ import {
   pose,
   makeBlink,
   offer,
+  hasSuggestion,
   decide,
   preview,
   conflict,
@@ -20,6 +21,7 @@ import {
   type Project,
   type Blink,
   type Patch,
+  type PartnerReceipt,
 } from './project';
 import { Stage, loadModel } from './stage';
 import { Archive, encode, type OpenProject } from './storage';
@@ -95,6 +97,10 @@ export function createEditor(scope: NimiAppScope) {
     position = 0,
     opened = 0;
   let task: AbortController | undefined;
+  const receipts = new Map<string, PartnerReceipt>();
+  const tracking = document.createElement('div');
+  get('workState').after(tracking);
+  let checkingArchive = false;
   let sharing: AbortController | undefined;
   let partners: readonly Partner[] = [];
   let updating = Promise.resolve();
@@ -289,6 +295,8 @@ export function createEditor(scope: NimiAppScope) {
     time = 0;
     selected = project.current.motion.blinks.at(-1)!.id;
     session = { project, digest, body };
+    checkingArchive = true;
+    input('auto').checked = false;
     viewed = undefined;
     get('empty').hidden = true;
     get('workspace').hidden = false;
@@ -303,6 +311,17 @@ export function createEditor(scope: NimiAppScope) {
     get('warnings').textContent = body.warnings.join(' ');
     refresh();
     notice('已保存 · r' + project.revision);
+    if (!task) get('workState').textContent = '';
+    try {
+      for (const receipt of await archive.outstanding(project)) receipts.set(receipt.workId, receipt);
+      checkingArchive = false;
+    } catch {
+      if (!scope.signal.aborted) get('workState').textContent = '无法读取伙伴任务记录。请重开工程核对后再提交。';
+    }
+    scope.signal.throwIfAborted();
+    workControls();
+    const pending = pendingWork();
+    if (!task && !checkingArchive && pending.length === 1) void ask(pending[0]).catch(report);
     await list();
   }
   async function commit(next: Project, sameView = false) {
@@ -317,7 +336,7 @@ export function createEditor(scope: NimiAppScope) {
       pause();
       refresh();
     } else {
-      candidates();
+      candidates(true);
       if (!viewed) get('badge').textContent = '倾听 · r' + next.revision;
       input('auto').disabled = true;
       input('auto').checked = false;
@@ -355,7 +374,8 @@ export function createEditor(scope: NimiAppScope) {
     pause();
     position++;
     get<HTMLFieldSetElement>('controls').disabled = !!m;
-    for (const key of ['insert', 'submit', 'deliver']) button(key).disabled = !!m || (key === 'submit' && !!task);
+    for (const key of ['insert', 'deliver']) button(key).disabled = !!m;
+    workControls();
     get('badge').textContent = m ? '对照 · ' + title : '倾听 · r' + session!.project.revision;
     const clip = m ?? current();
     input('scrub').max = String(clip.duration);
@@ -454,10 +474,13 @@ export function createEditor(scope: NimiAppScope) {
     show();
     candidates();
   }
-  function candidates() {
+  function candidates(append = false) {
     const p = session!.project;
-    get('candidates').replaceChildren(
-      ...p.candidates.map((c) => {
+    const panel = get('candidates');
+    // A late suggestion must not rebuild the checkboxes under the author's cursor.
+    if (!append) panel.replaceChildren();
+    panel.append(
+      ...p.candidates.slice(panel.childElementCount).map((c) => {
         const article = document.createElement('article'),
           heading = document.createElement('strong');
         heading.textContent = c.source + ' · ' + c.request;
@@ -494,13 +517,13 @@ export function createEditor(scope: NimiAppScope) {
               if (!ids.length) throw new Error('请勾选要采用的修改。');
               const warnings = ids.map((i) => conflict(current(), c, c.changes[i])).filter(Boolean);
               if (warnings.length && !(await confirm('确认冲突项', warnings.join('\n')))) return;
-              if (session?.project !== p) throw new Error('工程已改变，请重新检查。');
-              await commit(decide(p, c.id, ids, true));
+              if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
+              await commit(decide(session.project, c.id, ids, true));
             }),
           ),
           action('放弃', () =>
             run(async () => {
-              if (session?.project === p) await commit(decide(p, c.id, [], false));
+              if (session?.project.current === p.current) await commit(decide(session.project, c.id, [], false));
             }),
           ),
         );
@@ -509,52 +532,128 @@ export function createEditor(scope: NimiAppScope) {
       }),
     );
   }
-  async function ask() {
-    if (!session || task || viewed) return;
-    const agent = partners[select('partner').selectedIndex - 1];
-    if (!agent) throw new Error('请先在 Nimi 中选择可用伙伴。');
+  function pendingWork() {
+    const project = session?.project;
+    if (!project) return [];
+    return [...receipts.values()].filter((r) => r.projectId === project.id && !hasSuggestion(project, r.workId));
+  }
+  async function forget(receipt: PartnerReceipt) {
+    await archive.forget(receipt);
+    receipts.delete(receipt.workId);
+  }
+  async function finish(receipt: PartnerReceipt, message: string) {
+    try {
+      await forget(receipt);
+    } catch {
+      message += ' · 本地核对记录尚未移除。';
+    }
+    if (!scope.signal.aborted) get('workState').textContent = message;
+  }
+  function workControls() {
+    const pending = pendingWork();
+    button('submit').disabled = !!viewed || !!task || checkingArchive || pending.length > 0;
+    tracking.replaceChildren();
+    if (task) return;
+    for (const receipt of pending) {
+      const article = document.createElement('article');
+      const note = document.createElement('p');
+      note.textContent = '待核对 · ' + receipt.request;
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.style.flexWrap = 'wrap';
+      row.append(
+        action('核对原任务', () => void ask(receipt).catch(report)),
+        action('请求取消', () => void ask(receipt, true).catch(report)),
+        action('停止跟踪', () =>
+          run(async () => {
+            if (
+              !(await confirm(
+                '停止跟踪这次建议？',
+                '只移除本地核对记录，不会取消伙伴任务。原任务可能仍在执行并产生费用，之后无法从这里找回结果。',
+              ))
+            )
+              return;
+            scope.signal.throwIfAborted();
+            await forget(receipt);
+            get('workState').textContent = '已停止本地跟踪。原任务结果未确认。';
+            workControls();
+          }),
+        ),
+      );
+      article.append(note, row);
+      tracking.append(article);
+    }
+  }
+  async function ask(previous?: PartnerReceipt, cancel = false) {
+    if (!session || task || (!previous && (viewed || checkingArchive || pendingWork().length))) return;
     const base = session.project;
     const before = position;
-    const auto = input('auto').checked;
-    const prompt = get<HTMLTextAreaElement>('prompt').value.trim();
+    const auto = !previous && input('auto').checked;
+    const prompt = previous?.request ?? get<HTMLTextAreaElement>('prompt').value.trim();
+    const agent = partners[select('partner').selectedIndex - 1];
+    if (!previous && !agent) throw new Error('请先在 Nimi 中选择可用伙伴。');
     if (!prompt) throw new Error('请先输入希望伙伴修改的内容。');
+    let receipt = previous;
     const controller = new AbortController();
     task = controller;
-    button('submit').disabled = true;
-    button('cancel').hidden = false;
-    get('workState').textContent = '正在提交建议请求…';
+    workControls();
+    button('cancel').hidden = !!previous;
+    get('workState').textContent =
+      base.name + (previous ? ' · 正在核对原任务，不会重新提交。' : ' · 正在提交建议请求…');
     try {
-      const candidate = await askPartner(scope, agent, base, prompt, controller.signal, () => {
-        if (!scope.signal.aborted) get('workState').textContent = '伙伴正在处理。你可以继续手动编辑。';
-      });
+      const candidate = previous
+        ? await recoverPartner(scope, base, previous, cancel)
+        : await askPartner(scope, agent, base, prompt, controller.signal, async (r) => {
+            receipt = r;
+            receipts.set(r.workId, r);
+            scope.signal.throwIfAborted();
+            get('workState').textContent = base.name + ' · 伙伴正在处理。你可以继续手动编辑。';
+            try {
+              await archive.track(r);
+            } catch {
+              if (!scope.signal.aborted)
+                get('workState').textContent = '任务已提交，核对记录暂时无法保存。请勿关闭 Studio。';
+            }
+          });
       scope.signal.throwIfAborted();
       await enqueue(async () => {
-        controller.signal.throwIfAborted();
         const visible = session?.project.id === base.id;
         const open = visible ? session! : await archive.open('motion/projects/' + base.id + '.json');
         const next = offer(open.project, candidate, {
           initialRevision: base.revision,
-          untouched: auto && before === position && visible && !viewed,
+          untouched: auto && before === position && visible && !viewed && !controller.signal.aborted,
           validated: !!session && !session.body.limitations.length,
         });
-        if (visible) await commit(next, next.current === open.project.current);
-        else await archive.save(next, open);
-        if (!scope.signal.aborted)
-          get('workState').textContent =
-            '伙伴任务结束 · ' +
-            base.name +
-            (next.current === open.project.current ? ' · 已保存候选' : ' · 已保存本地版本');
+        if (next !== open.project) {
+          if (visible) await commit(next, next.current === open.project.current);
+          else await archive.save(next, open);
+        }
+        scope.signal.throwIfAborted();
+        const result =
+          next === open.project
+            ? '已有记录'
+            : next.current === open.project.current
+              ? '已保存候选'
+              : '已保存本地版本';
+        if (receipt) await finish(receipt, '伙伴任务结束 · ' + base.name + ' · ' + result);
       });
     } catch (e) {
-      if (!scope.signal.aborted) {
-        get('workState').textContent = '请核对伙伴任务与用量。没有自动重试。';
+      if (scope.signal.aborted) return;
+      if (e instanceof WorkEnded && receipt) {
+        await finish(receipt, base.name + ' · ' + e.message);
+      } else {
+        get('workState').textContent =
+          base.name +
+          (receipt
+            ? ' · 结果尚未确认。请在原工程核对，不会重新提交。'
+            : ' · 未取得任务回执。请核对伙伴与用量，没有自动重试。');
         report(e);
       }
     } finally {
       task = undefined;
       if (!scope.signal.aborted) {
-        button('submit').disabled = !!viewed;
         button('cancel').hidden = true;
+        workControls();
       }
     }
   }
@@ -563,7 +662,7 @@ export function createEditor(scope: NimiAppScope) {
       get('workspace').addEventListener(event, () => {
         position++;
       });
-      get('controls').addEventListener(event, () => {
+      get('properties').addEventListener(event, () => {
         position++;
       });
     }
@@ -665,7 +764,11 @@ export function createEditor(scope: NimiAppScope) {
       e.preventDefault();
       void ask().catch(report);
     };
-    button('cancel').onclick = () => task?.abort();
+    button('cancel').onclick = () => {
+      task?.abort();
+      button('cancel').hidden = true;
+      get('workState').textContent = '已请求取消，正在核对结果。';
+    };
   }
   bind();
   void list().catch((error) => {

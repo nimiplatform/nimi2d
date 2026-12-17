@@ -15,6 +15,8 @@ Previews and exports never change your companion’s selected work. Studio uses 
 
 Sign in to Home. Asking a companion sends your instruction and motion parameters through Nimi. Continuous edits produce reviewable suggestions. Only an explicitly selected initial run can apply an approved result locally. For external lean proposals, enable reception for one project and share its ID and revision only with authorized apps.
 
+If a reply is missing, reopen the original project in the same session and choose **核对原任务**. Recovered suggestions wait for review. **停止跟踪** removes only the local receipt. The task can still run and incur charges.
+
 For PNG artwork, use a configured image model that accepts a reference and returns SVG. This sends the reference and prompt for processing. Only submit material you are authorized to share. Cloud tasks can incur charges, even when canceled. Review generated layers manually.
 
 Check Nimi Center for agent and model access. For reproducible errors, contact [Studio support](https://github.com/nimiplatform/nimi2d/issues) without attaching private material.
