@@ -360,7 +360,7 @@ export function mountRigStudio(root: HTMLElement) {
   const coords = (e: PointerEvent) => {
     const [u, v] = screen(e);
     const { x, y, span } = stage!.view;
-    return [x + u * span, y + v * span];
+    return [Math.min(1, Math.max(0, x + u * span)), Math.min(1, Math.max(0, y + v * span))];
   };
   viewport.onpointerdown = (e) => {
     if (!current) return;
@@ -427,7 +427,7 @@ export function mountRigStudio(root: HTMLElement) {
   };
 
   async function prepare(work: Work & { basis?: Basis }, digest?: string): Promise<Active> {
-    const page = await importArtwork(work.bytes, work.doc.kind);
+    const page = await importArtwork(work.bytes, work.doc.kind, work.basis);
     const original = buildFigure(
       page,
       structure(page, [], work.basis ? matchBasis(page, work.basis) : undefined),

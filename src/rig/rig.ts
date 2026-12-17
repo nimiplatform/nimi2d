@@ -208,6 +208,10 @@ export function skeleton(page: Page, structure: Structure) {
     const white = find(whites);
     const iris = find(group('iris'));
     const eye = white || find(eyes);
+    // Keep the contours attached to the same eye through a head turn. The
+    // white carries the pupil, but the lashes and closed lid use separate art.
+    const eyeGain =
+      eye && (settings.role === 'lash' || settings.role === 'blink') ? bindings.get(eye.id)?.gain : undefined;
     const limb = find(arms.filter((a) => bindings.get(a.id)!.role === 'sleeve')) || find(arms);
     const arm = settings.role === 'arm' || settings.role === 'sleeve';
     const pivot: Point = settings.pivot
@@ -217,6 +221,7 @@ export function skeleton(page: Page, structure: Structure) {
         : center(l);
     return {
       ...settings,
+      gain: settings.gain ?? eyeGain,
       pivot,
       dir,
       head,
@@ -282,6 +287,10 @@ export function triangulate(
   return { rest, uv: points.flat(), triangles };
 }
 
+export function upperBodyShift(head: Box, pose: Pose): Point {
+  return [pose.turn * head.w * 0.055, -pose.arm * head.h * 0.018];
+}
+
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
   const result = new Float32Array(mesh.rest.length);
   const {
@@ -294,6 +303,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     white,
     iris,
   } = j;
+  const [shiftX, shiftY] = upperBodyShift(head, pose);
   const gain = j.gain ?? 1;
   const blink = clamp(pose.blink + (dir > 0 ? correction * pose.turn * pose.blink * (1 - pose.blink) : 0));
   const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
@@ -314,10 +324,13 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     if (isEye && eye) {
       const lid = j.closed ? center(j.closed)[1] : eye.y + 0.66 * eye.h;
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
-      if (white && iris && role === 'white') {
+      if (white && iris && (role === 'white' || role === 'lash')) {
         const u = clamp((x - white.x) / white.w);
         const travel = Math.max(0, white.w - iris.w) * 0.27;
-        x += pose.gaze * gain * Math.min(travel, white.w * 0.2) * 4 * u * (1 - u);
+        // Keep projection monotone even at maximum gain. The derivative of
+        // 4u(1-u) reaches ±4 at the canthi, so travel must stay below ¼ width.
+        const shift = Math.min(gain * Math.min(travel, white.w * 0.2), white.w * 0.24);
+        x += pose.gaze * shift * 4 * u * (1 - u);
       }
       const scale = role === 'blink' ? ease((blink - 0.68) / 0.32) : 1 - (j.closed ? 1 : 0.91) * blink;
       y = lid + (y - lid) * scale;
@@ -343,8 +356,8 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     }
     if (role !== 'fixed') {
       const upper = isHead || limb ? 1 : ease((j.waistY - y) / Math.max(j.waistY - j.shoulderY, 1));
-      x += upper * pose.turn * head.w * 0.055;
-      y += upper * pose.arm * head.h * -0.018;
+      x += upper * shiftX;
+      y += upper * shiftY;
       if (role === 'skirt') x += pose.sway * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
     }
     if (role === 'sleeve') {
@@ -355,8 +368,8 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
         const originalX = layer.x + mesh.uv[i] * layer.w;
         const originalY = mesh.rest[i + 1];
         const torso = ease((j.waistY - originalY) / Math.max(j.waistY - j.shoulderY, 1));
-        x += lock * (originalX + torso * pose.turn * head.w * 0.055 - x);
-        y += lock * (originalY - torso * pose.arm * head.h * 0.018 - y);
+        x += lock * (originalX + torso * shiftX - x);
+        y += lock * (originalY + torso * shiftY - y);
       }
     }
     result[i] = x;

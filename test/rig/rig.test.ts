@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tint } from '../../src/rig/artwork';
+import { wholeTakeSpan } from '../../src/rig/stage';
+import { svgLayerBounds, tint } from '../../src/rig/artwork';
 import { edit, start, unpack, pack, matchBasis, type Basis } from '../../src/rig/document';
 import { neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from '../../src/rig/seam';
 import {
@@ -199,4 +200,112 @@ test('empty hull faces and collinear UVs never enter the drawable index buffer',
   imageData.data[3] = 255;
   const mesh = { rest: [], uv: [0, 0, 1, 0, 0, 1, 1, 1, 0.5, 0.5], triangles: [0, 1, 2, 1, 2, 3, 0, 3, 4] };
   assert.deepEqual(paintedTriangles(mesh, imageData), [0, 1, 2]);
+});
+
+test('the saved SVG crop stays in source pixel space across antialiasing changes', () => {
+  const surface = image(14, 12);
+  const saved = {
+    id: 'p0',
+    name: 'eye_L_lashes',
+    binding: { role: 'lash' as const },
+    bounds: [1, 1, 5, 4] as [number, number, number, number],
+    mesh: meshFor({ x: 1, y: 1, w: 5, h: 4 }),
+  };
+  const pixel = (x: number, y: number, alpha: number) => (surface.data[(y * surface.width + x) * 4 + 3] = alpha);
+  surface.data.fill(0);
+  for (let y = 2; y < 10; y++) for (let x = 2; x < 12; x++) pixel(x, y, 255);
+  pixel(0, 6, 84);
+  pixel(11, 1, 30);
+  assert.deepEqual(svgLayerBounds(surface, 2), { x: 0, y: 1, w: 12, h: 9 });
+  assert.deepEqual(svgLayerBounds(surface, 2, saved), { x: 2, y: 2, w: 10, h: 8 });
+  pixel(0, 6, 255);
+  assert.throws(() => svgLayerBounds(surface, 2, saved), /错位/);
+  assert.throws(() => svgLayerBounds(surface, 2, { ...saved, bounds: [-2, 0, 4, 6] }), /边界无效/);
+  surface.data.fill(0);
+  pixel(4, 4, 255);
+  assert.throws(() => svgLayerBounds(surface, 2, { ...saved, bounds: [0, 0, 7, 6] }), /错位/);
+  surface.data.fill(0);
+  assert.equal(svgLayerBounds(surface, 2, saved), null);
+});
+
+test('a narrow neck remains attached at either turn extreme while a real gap is still reported', () => {
+  const head = { x: 0, y: 0, w: 200, h: 160 };
+  const neck = { x: 83, y: 146, w: 34, h: 80 };
+  const torso = { x: 26, y: 172, w: 148, h: 114 };
+  const model: Page = {
+    w: 200,
+    h: 320,
+    warnings: [],
+    layers: [layer(0, 'face_base', head), layer(1, 'neck', neck), layer(2, 'shirt', torso)],
+  };
+  const rig = skeleton(model, structure(model, []));
+  for (const turn of [-1, 1]) {
+    const pose = sample({ ...defaultMotion, arm: 1, turn }, 1200);
+    const patches = model.layers.map((l, i): SeamLayer => {
+      const mesh = meshFor(l);
+      return {
+        part: i === 0 ? 'face' : 'body',
+        mesh,
+        image: image(l.w, l.h),
+        xy: poseMesh(mesh, l, rig.bind(l), pose, 0),
+      };
+    });
+    assert.equal(neckGap(head, patches, pose), 0);
+    patches[1].image.data.fill(0, 0, 4 * neck.w * 26);
+    assert.ok(neckGap(head, patches, pose) > 4);
+  }
+});
+
+test('whole-take camera includes a lifting sleeve without changing authored coordinates', () => {
+  const sleeve = layer(1, 'sleeve_L', { x: 79, y: 30, w: 19, h: 60 });
+  const model: Page = { w: 100, h: 150, warnings: [], layers: [page.layers[3], page.layers[2], sleeve] };
+  const settings = structure(model, [{ kind: 'motion', motion: { ...defaultMotion, arm: 1, turn: 1, drag: 1 } }]);
+  const mesh = meshFor(sleeve);
+  const rest = mesh.rest.slice();
+  const joint = skeleton(model, settings).bind(sleeve);
+  const span = wholeTakeSpan({
+    page: model,
+    parts: [{ mesh, joint, layer: sleeve, map: sleeve.texture }],
+    structure: settings,
+  });
+  assert.ok(span > 1);
+  for (let ms = 0; ms <= duration; ms += 20) {
+    const xy = poseMesh(mesh, sleeve, joint, sample(settings.motion, ms), 0);
+    for (let i = 0; i < xy.length; i += 2) {
+      assert.ok(Math.abs(xy[i] / model.w - 0.5) <= span / 2);
+      assert.ok(Math.abs(xy[i + 1] / model.h - 0.5) <= span / 2);
+    }
+  }
+  assert.deepEqual(mesh.rest, rest);
+});
+
+test('high-gain iris and lash contours stay aligned through partial closure without folding the eye edge', () => {
+  const white = page.layers[4];
+  const lash = layer(7, 'eye_L_lashes', white);
+  const model: Page = {
+    ...page,
+    layers: [
+      ...page.layers,
+      lash,
+      layer(8, 'eye_R_sclera', { x: 41, y: 18, w: 6, h: 3 }),
+      layer(9, 'eye_R_lashes', { x: 41, y: 18, w: 6, h: 3 }),
+    ],
+  };
+  const initial = skeleton(model, structure(model, []));
+  const adjusted = skeleton(
+    model,
+    structure(model, [{ kind: 'bind', layer: white.id, settings: { role: 'white', gain: 1.5 } }]),
+  );
+  const right = model.layers.at(-1)!;
+  assert.deepEqual(initial.bind(right), adjusted.bind(right));
+  const xs = Array.from({ length: 81 }, (_, i) => white.x + (white.w * i) / 80);
+  const contour = { rest: xs.flatMap((x) => [x, white.y]), uv: [], triangles: [] };
+  for (const turn of [-1, 1])
+    for (const gaze of [-1, 1]) {
+      const pose = sample({ ...defaultMotion, turn, gaze, arm: 1 }, 807);
+      const surface = poseMesh(contour, white, adjusted.bind(white), pose, 1);
+      const border = poseMesh(contour, lash, adjusted.bind(lash), pose, 1);
+      assert.deepEqual(border, surface);
+      for (let k = 2; k < surface.length; k += 2) assert.ok(surface[k] > surface[k - 2]);
+    }
 });

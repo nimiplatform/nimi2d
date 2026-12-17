@@ -1,4 +1,5 @@
 import { readPsd, type Layer as PsdLayer } from 'ag-psd';
+import type { Basis } from './document';
 import { classify, type Layer, type Page, type Stain } from './rig';
 
 export function canvas(w: number, h: number) {
@@ -136,34 +137,73 @@ export async function decodeCanvas(blob: Blob) {
   }
 }
 
-async function readSvgLayers(source: string): Promise<Page> {
+// The immutable SVG and stored mesh share a crop. Rasterizers can disagree on
+// subpixel antialiasing at its edges. Preserve the original pixel origin and UVs,
+// but never crop out solid artwork or accept a shifted or invalid rectangle.
+export function svgLayerBounds(
+  image: Pick<ImageData, 'width' | 'height' | 'data'>,
+  scale: number,
+  saved?: Basis['layers'][number],
+) {
+  const { width, height, data } = image;
+  const crop = saved?.bounds.map((value) => value * scale);
+  if (
+    crop &&
+    (!crop.every(Number.isSafeInteger) ||
+      crop[0] < 0 ||
+      crop[1] < 0 ||
+      crop[2] < 1 ||
+      crop[3] < 1 ||
+      crop[0] + crop[2] > width ||
+      crop[1] + crop[3] > height)
+  )
+    throw new Error('存档图层边界无效 · ' + saved!.name);
+  let x = width,
+    y = height,
+    right = -1,
+    bottom = -1;
+  let clipped = false;
+  for (let i = 3; i < data.length; i += 4) {
+    if (!data[i]) continue;
+    const col = (i >> 2) % width,
+      row = Math.floor((i >> 2) / width);
+    x = Math.min(x, col);
+    right = Math.max(col, right);
+    y = Math.min(row, y);
+    bottom = row;
+    if (
+      crop &&
+      data[i] >= 100 &&
+      (col < crop[0] || col >= crop[0] + crop[2] || row < crop[1] || row >= crop[1] + crop[3])
+    )
+      clipped = true;
+  }
+  if (right < 0) return null;
+  if (!crop) return { x, y, w: right - x + 1, h: bottom - y + 1 };
+  const [cx, cy, w, h] = crop;
+  if (
+    clipped ||
+    Math.max(Math.abs(x - cx), Math.abs(y - cy), Math.abs(right + 1 - cx - w), Math.abs(bottom + 1 - cy - h)) >
+      scale
+  )
+    throw new Error('原稿与已保存的绑定错位，请核对 ' + saved!.name);
+  return { x: cx, y: cy, w, h };
+}
+
+async function readSvgLayers(source: string, basis?: Basis): Promise<Page> {
   const { root, w, h, scale } = parseSVG(source);
   const layers: Layer[] = [];
   const warnings: string[] = [];
   let area = 0;
   for (const { name, svg } of fragments(root)) {
     const image = await decodeCanvas(new Blob([svg], { type: 'image/svg+xml' }));
-    const { data, width, height } = pixels(image);
-    let x = width,
-      y = height,
-      right = -1,
-      bottom = -1;
-    for (let i = 3; i < data.length; i += 4)
-      if (data[i]) {
-        const column = (i >> 2) % width,
-          row = Math.floor((i >> 2) / width);
-        x = Math.min(column, x);
-        right = Math.max(column, right);
-        y = Math.min(row, y);
-        bottom = row;
-      }
-    if (right < 0) {
+    const bounds = svgLayerBounds(pixels(image), scale, basis?.layers[layers.length]);
+    if (!bounds) {
       warnings.push(name + ' 为空，未参与绑定');
       image.width = 0;
       continue;
     }
-    const tw = right - x + 1,
-      th = bottom - y + 1;
+    const { x, y, w: tw, h: th } = bounds;
     area += tw * th;
     if (area > 36e6) throw new Error('图层总像素过多，请分组精简');
     const texture = canvas(tw, th);
@@ -234,9 +274,9 @@ function readPsdLayers(bytes: Uint8Array): Page {
   return { w, h, layers, warnings: [] };
 }
 
-export async function importArtwork(bytes: Uint8Array, type: 'svg' | 'psd') {
+export async function importArtwork(bytes: Uint8Array, type: 'svg' | 'psd', basis?: Basis) {
   if (bytes.length > 64 * 1024 * 1024) throw new Error('源文件超过 64 MiB');
-  const page = type === 'svg' ? await readSvgLayers(new TextDecoder().decode(bytes)) : readPsdLayers(bytes);
+  const page = type === 'svg' ? await readSvgLayers(new TextDecoder().decode(bytes), basis) : readPsdLayers(bytes);
   if (page.layers.length < 2) throw new Error('需要分层原稿');
   return page;
 }

@@ -1,4 +1,4 @@
-import { center, type Box, type Mesh } from './rig';
+import { center, neutral, upperBodyShift, type Pose, type Box, type Mesh } from './rig';
 
 export type SeamLayer = {
   part: 'face' | 'body' | 'collar';
@@ -9,11 +9,12 @@ export type SeamLayer = {
 
 // Check the actual deformed contact strip. Keep hair and decorative shadows
 // out of this raster; they can conceal a hole in the neck in a full render.
-export function neckGap(head: Box, layers: SeamLayer[]): number {
+export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral): number {
+  const [dx, dy] = upperBodyShift(head, pose);
   const w = Math.min(96, Math.max(6, Math.ceil(head.w * 0.15)));
   const h = Math.min(256, Math.max(12, Math.ceil(head.h * 0.54)));
-  const left = center(head)[0] - 0.075 * head.w;
-  const top = head.y + 0.68 * head.h;
+  const left = center(head)[0] + dx - 0.075 * head.w;
+  const top = head.y + dy + 0.68 * head.h;
   const sx = w / (head.w * 0.15),
     sy = h / (head.h * 0.54);
   const face = new Uint8Array(w * h),

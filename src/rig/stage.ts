@@ -89,6 +89,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
             xy: poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection),
           }),
         ),
+        pose,
       );
       if (gap > 1) issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
     }
@@ -169,6 +170,26 @@ function release(mesh: Surface) {
 }
 const depth = (index: number, n: number) => ((index + 1) * 0.1) / n;
 
+// Compute a stable whole-take framing from the same pose samples as GLB export.
+// Keep authored coordinates intact and let the camera include motion beyond the artboard.
+export function wholeTakeSpan(figure: Pick<Figure, 'page' | 'parts' | 'structure'>) {
+  const {
+    page,
+    structure: { motion },
+  } = figure;
+  let span = 1;
+  for (const time of poseTimes(motion)) {
+    const pose = sample(motion, time);
+    for (const { mesh, layer, joint } of figure.parts) {
+      const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
+      for (let i = 0; i < xy.length; i += 2) {
+        span = Math.max(span, Math.abs((2 * xy[i]) / page.w - 1), Math.abs((2 * xy[i + 1]) / page.h - 1));
+      }
+    }
+  }
+  return span > 1 ? span * 1.01 : 1;
+}
+
 export class Stage {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -220,8 +241,8 @@ export class Stage {
     const selection = target === 'face' ? face : target === 'chest' ? body : undefined;
     const span = selection
       ? Math.min(1, Math.max((selection.w / page.w) * 1.7, (selection.h / page.h) * 1.25))
-      : 1;
-    const origin = (c: number) => Math.max(0, Math.min(1 - span, c - span / 2));
+      : wholeTakeSpan(this.figure);
+    const origin = (c: number) => (selection ? Math.max(0, Math.min(1 - span, c - span / 2)) : (1 - span) / 2);
     const x = origin(selection ? (selection.x + selection.w / 2) / page.w : 0.5);
     const y = origin(selection ? (selection.y + selection.h / 2) / page.h : 0.5);
     this.view = { x, y, span };
@@ -256,14 +277,9 @@ export class Stage {
   }
 }
 
-// Bake geometry at motion extrema and at either end of the author's hold.
-// The target can interpolate between poses without the authoring solver.
-export async function exportGLB(f: Figure) {
-  if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
-  const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
-  const clip = f.structure.motion;
+function poseTimes(clip: Structure['motion']) {
   const end = 860 + clip.blinkMs;
-  const times = [
+  return [
     ...new Set([
       0,
       60,
@@ -302,6 +318,15 @@ export async function exportGLB(f: Figure) {
       duration,
     ]),
   ].sort((a, b) => a - b);
+}
+
+// Bake geometry at motion extrema and at either end of the author's hold.
+// The target can interpolate between poses without the authoring solver.
+export async function exportGLB(f: Figure) {
+  if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
+  const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
+  const clip = f.structure.motion;
+  const times = poseTimes(clip);
   const poses = times.slice(1, -1).map((t) => sample(clip, t));
   const weights = times.flatMap((_, i) => poses.map((_, j) => Number(i === j + 1)));
   const scene = new THREE.Scene();
