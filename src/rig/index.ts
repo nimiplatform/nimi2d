@@ -246,7 +246,8 @@ export function mountRigStudio(root: HTMLElement) {
       refreshTitle();
     }
     button('previewLayer').textContent = '试放这一层';
-    if (active) {
+    if (active && current) {
+      showChecks(current);
       status('已退出试放，保留当前工程。');
       draw();
     }
@@ -434,7 +435,7 @@ export function mountRigStudio(root: HTMLElement) {
           true;
       const missed =
         (figure.missedMasks.get(pair.target.id) ?? 0) > (w.figure.missedMasks.get(pair.target.id) ?? 0);
-      const alerts = [...figure.issues, ...reviewFigure(figure)];
+      const alerts = showChecks(trial);
       el('previewNote').classList.toggle('warn', missed || !!alerts.length);
       el('previewNote').textContent =
         '正在试放。' +
@@ -467,10 +468,13 @@ export function mountRigStudio(root: HTMLElement) {
     refresh();
     status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
-  function describeSelection() {
+  function describeShadeRange() {
     const label = selected.size + ' 层 · ' + (rect ? '框内' : '全层') + (rgb ? ' · 已取色' : '');
     el('selection').textContent = label + '。同层含皮肤时请框选布料或取色。';
     button('apply').disabled = !selected.size;
+  }
+  function describeSelection() {
+    describeShadeRange();
     const l = currentLayer(),
       host = el('joint'),
       role = select('role');
@@ -529,22 +533,27 @@ export function mountRigStudio(root: HTMLElement) {
     }
   }
 
-  function refresh() {
-    if (!current) return;
-    refreshTitle();
-    const { figure } = current;
-    const { motion } = figure.structure;
-    input('original').checked = false;
-    const review = [...(current.doc.referenceReview ?? []), ...reviewFigure(figure)];
+  function showChecks(work: Active) {
+    const { figure, doc } = work;
+    const review = [...(doc.referenceReview ?? []), ...reviewFigure(figure)];
     el('review').hidden = !review.length;
     el('review').textContent = '请人工核对 · ' + review.join('。');
     el('issues').classList.toggle('warn', !!figure.issues.length);
-    el('issues').textContent = figure.issues.length
+    const result = figure.issues.length
       ? figure.issues.join(' · ')
       : figure.parts.length +
         ' 张网格 · ' +
         figure.parts.reduce((n, p) => n + p.mesh.triangles.length / 3, 0) +
         ' 个三角面。请复核眼口、发梢、颈肩和袖口。';
+    el('issues').textContent = (work === trial ? '试放 · ' : '') + result;
+    return [...figure.issues, ...review];
+  }
+  function refresh() {
+    if (!current) return;
+    refreshTitle();
+    const { motion } = current.figure.structure;
+    input('original').checked = false;
+    showChecks(current);
     const panel = el('motion');
     panel.replaceChildren();
     const controls = [
@@ -620,7 +629,8 @@ export function mountRigStudio(root: HTMLElement) {
     rgb = undefined;
     input('crop').checked = false;
     el('frame').hidden = true;
-    describeSelection();
+    // Playing clears a static color range, but it does not change the target layer.
+    describeShadeRange();
   }
   button('clear').onclick = clearRange;
   button('apply').onclick = () => {
