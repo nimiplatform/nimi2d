@@ -294,6 +294,8 @@ function poseTimes(clip: Structure['motion']) {
       817,
       842,
       860,
+      910,
+      1030,
       end,
       end + 22,
       end + 50,
@@ -320,19 +322,53 @@ function poseTimes(clip: Structure['motion']) {
   ].sort((a, b) => a - b);
 }
 
-// Bake geometry at motion extrema and at either end of the author's hold.
-// The target can interpolate between poses without the authoring solver.
+// Different parts have different motion extrema. Refine only intervals
+// whose LINEAR reconstruction drifts more than a fraction of an artboard
+// pixel. Probe between the keys too, including both sides of an inflection.
+export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: Structure['motion']) {
+  // Bound the sampled distance in document space to one fifth of a pixel.
+  const axisTolerance = 0.2 / Math.SQRT2;
+  const at = (ms: number) =>
+    poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
+  const times = poseTimes(motion);
+  const result = [times[0]];
+  function visit(start: number, end: number, a: Float32Array, b: Float32Array) {
+    if (end - start > 1) {
+      const middle = Math.floor((start + end) / 2);
+      for (const t of [middle, Math.floor((start + middle) / 2), Math.ceil((middle + end) / 2)]) {
+        if (t === start || t === end) continue;
+        const p = at(t),
+          fraction = (t - start) / (end - start);
+        if (p.some((value, i) => Math.abs(value - a[i] - (b[i] - a[i]) * fraction) > axisTolerance)) {
+          const mid = t === middle ? p : at(middle);
+          visit(start, middle, a, mid);
+          visit(middle, end, mid, b);
+          return;
+        }
+      }
+    }
+    result.push(end);
+  }
+  let last = at(0);
+  for (let i = 1; i < times.length; i++) {
+    const next = at(times[i]);
+    visit(times[i - 1], times[i], last, next);
+    last = next;
+  }
+  return result;
+}
+
 export async function exportGLB(f: Figure) {
   if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
   const clip = f.structure.motion;
-  const times = poseTimes(clip);
-  const poses = times.slice(1, -1).map((t) => sample(clip, t));
-  const weights = times.flatMap((_, i) => poses.map((_, j) => Number(i === j + 1)));
   const scene = new THREE.Scene();
   const surfaces: Surface[] = [];
   try {
     const tracks = f.parts.map((part, i) => {
+      const times = bakePart(part, clip);
+      const poses = times.slice(1, -1).map((t) => sample(clip, t));
+      const weights = times.flatMap((_, index) => poses.map((_, j) => Number(index === j + 1)));
       const z = depth(i, f.parts.length);
       const mesh = makeMesh(part, f, z);
       surfaces.push(mesh);

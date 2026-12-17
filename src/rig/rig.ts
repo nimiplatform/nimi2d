@@ -321,6 +321,11 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       x += ((x - px) * (c - 1) - (y - py) * s) * influence;
       y += ((mesh.rest[i] - px) * s + (y - py) * (c - 1)) * influence;
     }
+    // When a variant vanishes, flatten it to a line. Keeping its horizontal
+    // extent prevents a GLB player from shrinking the whole eye or mouth
+    // sideways between the last open key and the closed pose.
+    let aperture = 1;
+    let axis = headX;
     if (isEye && eye) {
       const lid = j.closed ? center(j.closed)[1] : eye.y + 0.66 * eye.h;
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
@@ -334,24 +339,27 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       }
       const scale = role === 'blink' ? ease((blink - 0.68) / 0.32) : 1 - (j.closed ? 1 : 0.91) * blink;
       y = lid + (y - lid) * scale;
-      if (scale === 0) x = center(eye)[0];
+      aperture = scale;
+      axis = center(eye)[0];
     }
     if (role === 'mouth') {
       const top = j.mouth ? center(j.mouth)[1] : layer.y;
       y = top + (y - top) * openness;
-      if (!openness) x = headX;
+      aperture = openness;
     }
     if (role === 'lips') {
       const amount = 1 - ease(pose.mouth / 0.32);
       y = py + (y - py) * amount;
-      if (!amount) x = px;
+      aperture = amount;
+      axis = px;
     }
     if (isHead) {
       const u = (x - headX) / head.w;
       const projection = Math.max(0, 1 - 3.1 * u * u);
       const depth = role === 'hair' ? 0.045 : role === 'face' ? 0.075 : 0.095;
       x += head.w * pose.turn * gain * (depth * projection - 0.046 * u * pose.turn);
-      y += head.h * pose.turn * gain * u * 0.018;
+      const tilt = u * aperture + ((axis - headX) / head.w) * (1 - aperture);
+      y += head.h * pose.turn * gain * tilt * 0.018;
       if (role === 'hair') x += pose.sway * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
     }
     if (role !== 'fixed') {
