@@ -122,6 +122,23 @@ export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, sid
   return weight;
 }
 
+// Center of the author's closed stroke, measured in layer coordinates
+// relative to its midpoint. The two sides of the face need not match.
+export function eyelidOffsets({ width, height, data }: SeamLayer['image']) {
+  const samples = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    let sum = 0,
+      weight = 0;
+    for (let y = 0; y < height; y++) {
+      const alpha = data[(y * width + x) * 4 + 3];
+      sum += alpha * (y + 0.5);
+      weight += alpha;
+    }
+    if (weight) samples[x] = sum / (weight * height) - 0.5;
+  }
+  return samples;
+}
+
 // Delaunay completes the convex hull. Long faces across concave, transparent
 // areas can invert at a moving joint even when the fabric itself stays pinned.
 // Derive the drawable index buffer from the artwork without changing saved UVs.

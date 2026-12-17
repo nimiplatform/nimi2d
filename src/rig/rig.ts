@@ -290,7 +290,10 @@ export function skeleton(page: Page, structure: Structure) {
   };
   return { bind, issues, face, body };
 }
-export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & { seam?: Float32Array };
+export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
+  seam?: Float32Array;
+  eyelid?: Float32Array;
+};
 
 // Cover occupied texels, retaining transparent gutters at the silhouette.
 // Independent UVs allow the author to change the outline without stretching neighbours.
@@ -360,6 +363,12 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
   const gain = j.gain ?? 1;
   const blink = clamp(pose.blink + (dir > 0 ? correction * pose.turn * pose.blink * (1 - pose.blink) : 0));
   const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
+  const stroke = isEye ? ease((blink - 0.68) / 0.32) : 0;
+  const opening = j.closed ? (1 - blink) * (1 - ease((blink - 0.8) / 0.2)) : 1 - 0.91 * blink;
+  // Once covered by the closed stroke, return the hidden surface to
+  // zero height. A curved surface alone would leave nonzero triangles.
+  // Correcting a single eye must not extend the authored closed interval.
+  const follow = stroke * (1 - ease((Math.min(blink, pose.blink) - 0.95) / 0.05));
   const isHead = isEye || ['mouth', 'lips', 'hair', 'features', 'face'].includes(role);
   const limb = role === 'sleeve' || role === 'arm';
   const openness = j.mouth ? pose.mouth : 1;
@@ -390,9 +399,31 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
         const shift = Math.min(gain * Math.min(travel, white.w * 0.2), white.w * 0.24);
         x += pose.gaze * shift * 4 * u * (1 - u);
       }
-      const scale = role === 'blink' ? ease((blink - 0.68) / 0.32) : 1 - (j.closed ? 1 : 0.91) * blink;
+      const scale = role === 'blink' ? stroke : opening;
       y = lid + (y - lid) * scale;
       aperture = scale;
+      if (role === 'blink' && stroke && opening) {
+        // Bring in the line at the upper lash instead of drawing a
+        // second stroke through the centers of the narrowing irises.
+        const u = clamp((x - eye.x) / eye.w);
+        y -= 0.45 * eye.h * opening * Math.sin(Math.PI * u) * ease((blink - 0.68) / 0.06);
+      } else if (j.closed && j.eyelid && stroke) {
+        // A lash can extend beyond the ends of the closed ink. Tuck the
+        // tips under that line while keeping the iris width unchanged.
+        const inset = Math.min(j.closed.w * 0.07, j.closed.h * 0.2);
+        const tip = Math.min(j.closed.x + j.closed.w - inset, Math.max(j.closed.x + inset, x));
+        x += (tip - x) * stroke;
+        const curve = j.eyelid;
+        const pos = Math.min(
+          curve.length - 1,
+          Math.max(0, ((x - j.closed.x) / j.closed.w) * curve.length - 0.5),
+        );
+        const left = Math.floor(pos),
+          right = Math.min(curve.length - 1, left + 1);
+        const offset = curve[left] + (curve[right] - curve[left]) * (pos - left);
+        y += offset * j.closed.h * follow;
+        aperture += follow;
+      }
       axis = center(eye)[0];
     }
     if (role === 'mouth') {

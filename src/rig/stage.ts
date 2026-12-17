@@ -1,7 +1,7 @@
 import type { Basis } from './document';
 import { parseGLB } from '../glb';
 import * as THREE from 'three';
-import { neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from './seam';
+import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
 import {
   type Layer,
@@ -72,6 +72,13 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     }
     return { layer, joint, mesh, map };
   });
+  const lids = new Map<Layer, Float32Array>();
+  for (const { joint } of parts) {
+    const closed = joint.closed;
+    if (!closed || !['eye', 'white', 'lash'].includes(joint.role)) continue;
+    if (!lids.has(closed)) lids.set(closed, eyelidOffsets(pixels(closed.texture)));
+    joint.eyelid = lids.get(closed);
+  }
   if (face && body) {
     const contact = parts
       .filter(
