@@ -170,8 +170,8 @@ export function createEditor(scope: NimiAppScope) {
       get('telemetry').textContent =
         '前倾 ' +
         f.spine.toFixed(1) +
-        '°   ·   闭眼 ' +
-        Math.round(f.blink * 100) +
+        '°   ·   眨眼形变 ' +
+        Math.round(f.blinkMorph * 100) +
         '%   ·   注视偏差 ' +
         Math.abs(f.error).toFixed(2) +
         '°';
@@ -418,6 +418,10 @@ export function createEditor(scope: NimiAppScope) {
       ['leave', '回正', 'ms'],
     ] as const)
       field('angles', label, m[key], unit, (v) => update((m) => ({ ...m, [key]: v }), label + '调整'));
+    if (!m.locked)
+      field('angles', '片段长度', m.duration, 'ms', (duration) =>
+        update((m) => ({ ...m, duration }), '调整片段长度'),
+      );
     input('lock').checked = !!m.locked;
     const target = atTime(session.body, m, m.enter);
     get('gaze').textContent =
@@ -517,10 +521,11 @@ export function createEditor(scope: NimiAppScope) {
     get('workState').textContent = '正在提交建议请求…';
     try {
       const candidate = await askPartner(scope, agent, base, prompt, controller.signal, () => {
-        get('workState').textContent = '伙伴正在处理。你可以继续手动编辑。';
+        if (!scope.signal.aborted) get('workState').textContent = '伙伴正在处理。你可以继续手动编辑。';
       });
       scope.signal.throwIfAborted();
       await enqueue(async () => {
+        controller.signal.throwIfAborted();
         const visible = session?.project.id === base.id;
         const open = visible ? session! : await archive.open('motion/projects/' + base.id + '.json');
         const next = offer(open.project, candidate, {
@@ -530,10 +535,11 @@ export function createEditor(scope: NimiAppScope) {
         });
         if (visible) await commit(next, next.current === open.project.current);
         else await archive.save(next, open);
-        get('workState').textContent =
-          '伙伴任务结束 · ' +
-          base.name +
-          (next.current === open.project.current ? ' · 已保存候选' : ' · 已保存本地版本');
+        if (!scope.signal.aborted)
+          get('workState').textContent =
+            '伙伴任务结束 · ' +
+            base.name +
+            (next.current === open.project.current ? ' · 已保存候选' : ' · 已保存本地版本');
       });
     } catch (e) {
       if (!scope.signal.aborted) {
@@ -542,8 +548,10 @@ export function createEditor(scope: NimiAppScope) {
       }
     } finally {
       task = undefined;
-      button('submit').disabled = !!viewed;
-      button('cancel').hidden = true;
+      if (!scope.signal.aborted) {
+        button('submit').disabled = !!viewed;
+        button('cancel').hidden = true;
+      }
     }
   }
   function bind() {
@@ -643,7 +651,9 @@ export function createEditor(scope: NimiAppScope) {
     button('cancel').onclick = () => task?.abort();
   }
   bind();
-  void list().catch(report);
+  void list().catch((error) => {
+    if (!scope.signal.aborted) report(error);
+  });
   void scope.client.agentWork
     .listReferences()
     .then((all) => {

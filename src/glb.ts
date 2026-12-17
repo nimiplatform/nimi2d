@@ -151,6 +151,23 @@ export function inspectBody(bytes: Uint8Array) {
     };
   });
   if (bones.some((b) => (b.name === 'hips' ? b.parent : !b.parent))) throw new Error('人形骨架必须从 hips 开始。');
+  function requireAncestor(child: string, ancestor: string) {
+    let cursor = bones.find((b) => b.name === child);
+    if (!cursor) return;
+    while (cursor?.parent && cursor.parent !== ancestor) {
+      const parent: string = cursor.parent;
+      cursor = bones.find((b) => b.name === parent);
+    }
+    if (cursor?.parent !== ancestor) throw new Error(child + ' 的层级应位于 ' + ancestor + ' 下方。');
+  }
+  requireAncestor('head', 'spine');
+  for (const side of ['left', 'right']) {
+    requireAncestor(side + 'Eye', 'head');
+    requireAncestor(side + 'Hand', side + 'LowerArm');
+    requireAncestor(side + 'LowerArm', side + 'UpperArm');
+    requireAncestor(side + 'Foot', side + 'LowerLeg');
+    requireAncestor(side + 'LowerLeg', side + 'UpperLeg');
+  }
   const at = (k: string) => bones.find((b) => b.name === k)!.position;
   const preset = ext.expressions?.preset;
   const bound = (k: string) => !!preset?.[k]?.morphTargetBinds?.some((b) => b.weight > 0);

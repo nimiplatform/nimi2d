@@ -8,7 +8,7 @@ import {
   LoadingManager,
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRM, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { atTime } from './motion';
 import type { Body } from './glb';
 import type { Motion } from './project';
@@ -39,7 +39,10 @@ export function poseModel(
   manager?.setValue('happy', smile);
   vrm.update(0);
   vrm.scene.updateMatrixWorld(true);
-  return { ...frame, smile };
+  const eyelids =
+    manager?.getExpression('blink')?.binds.filter((b) => b instanceof VRMExpressionMorphTargetBind) ?? [];
+  const weights = eyelids.flatMap((b) => b.primitives.map((mesh) => mesh.morphTargetInfluences?.[b.index] ?? 0));
+  return { ...frame, smile, blinkMorph: Math.max(0, ...weights) };
 }
 
 export async function loadModel(bytes: Uint8Array<ArrayBuffer>) {
@@ -51,8 +54,22 @@ export async function loadModel(bytes: Uint8Array<ArrayBuffer>) {
   const loader = new GLTFLoader(manager).register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.parseAsync(bytes.buffer, '');
   const vrm = gltf.userData.vrm as VRM | undefined;
-  if (!vrm || !vrm.expressionManager?.getExpression('blink')?.binds.length || !vrm.lookAt)
-    throw new Error('无法加载模型的眨眼绑定或注视控制。');
+  const movesEyelids = vrm?.expressionManager?.getExpression('blink')?.binds.some((bind) => {
+    if (!(bind instanceof VRMExpressionMorphTargetBind) || bind.weight <= 0) return false;
+    return bind.primitives.some((mesh) => {
+      const offsets = mesh.geometry.morphAttributes.position?.[bind.index];
+      if (!offsets || offsets.count !== mesh.geometry.getAttribute('position').count) return false;
+      for (let i = 0; i < offsets.count; i++) {
+        const delta = Math.hypot(offsets.getX(i), offsets.getY(i), offsets.getZ(i));
+        if (Number.isFinite(delta) && delta > 0) return true;
+      }
+      return false;
+    });
+  });
+  if (!vrm || !movesEyelids || !vrm.lookAt) {
+    VRMUtils.deepDispose(gltf.scene);
+    throw new Error('无法加载有实际位移的眨眼绑定或注视控制。');
+  }
   return vrm;
 }
 
