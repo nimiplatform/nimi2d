@@ -59,7 +59,7 @@ export const layout = `
   <div id="editing" hidden>
     <div class="block">
       <h2>局部重绘</h2>
-      <p>选择分层 SVG 或 PSD，画布比例需一致。只替换选中的一层，保留原稿、画序和动作。</p>
+      <p>选择同画布比例的分层 SVG 或 PSD。可替换一层，或在所选层前后补入缺件，保留原稿和动作。</p>
       <div class="row">
         <button id="redrawFile">选择重绘稿</button>
         <input id="redrawInput" type="file" accept=".svg,.psd,.svg.txt" hidden/>
@@ -67,8 +67,18 @@ export const layout = `
       </div>
       <div id="redraw" hidden>
         <p id="donorName"></p>
+        <label>处理方式
+          <select id="placement" aria-label="处理方式">
+            <option value="replace">替换所选层</option>
+            <option value="front">在所选层前面补入</option>
+            <option value="back">在所选层后面补入</option>
+          </select>
+        </label>
         <label>重绘稿中的图层
           <select id="donorLayer" aria-label="重绘稿中的图层"></select>
+        </label>
+        <label id="insertBinding" hidden>新图层的绑定部位
+          <select id="insertRole" aria-label="新图层的绑定部位"></select>
         </label>
         <div class="redraw-pair">
           <div>当前图层<canvas id="beforeLayer" width="108" height="78"></canvas></div>

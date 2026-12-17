@@ -97,3 +97,77 @@ test('reject missing redraw targets, lost assets and corrupt history before appl
   await assert.rejects(readRedraws(project, [{ ...patch, bounds: [150, 31, 5, 5] }]), /画布不匹配/);
   await assert.rejects(readRedraws(project, [patch]), /内容已损坏/);
 });
+
+test('a missing layer can be bound, redrawn independently and removed by undo without shifting any source ID', async () => {
+  const { doc } = await start(new Uint8Array([1]), 'Studio', 'svg');
+  const motion = { ...defaultMotion, blinkMs: 305, arm: 0.8 };
+  const timed = edit(doc, { kind: 'motion', motion });
+  const insert: Redraw = {
+    ...patch,
+    sourceName: 'arm_R',
+    settings: { role: 'arm' },
+    layer: 'p130',
+    insert: { anchor: other.id, position: 'back' },
+    bounds: [6, 40, 10, 35],
+  };
+  const added = edit(timed, insert);
+  const controls = structure(project, added.past);
+  const ink = swatch(33, 255),
+    materials = new Map([[insert.digest, ink]]);
+  const page = redrawPage(project, controls, materials);
+  assert.deepEqual(controls.order, ['p0', 'p1', 'p130', 'p2']);
+  assert.deepEqual(page.layers.slice(0, 3), project.layers);
+  assert.equal(page.layers[3].name, 'arm_R');
+  assert.equal(page.layers[3].texture, ink);
+  const joint = skeleton(page, controls).bind(page.layers[3]);
+  assert.equal(joint.dir, -1);
+  assert.equal(joint.role, 'arm');
+  assert.deepEqual(controls.motion, motion);
+  const rebound = edit(added, {
+    kind: 'bind',
+    layer: 'p130',
+    settings: { role: 'arm', pivot: [0.25, 0.1], gain: 1.25 },
+  });
+  const update: Redraw = {
+    ...insert,
+    sourceName: 'redrawn-arm',
+    insert: undefined,
+    settings: { role: 'arm', pivot: [0.25, 0.1], gain: 1.25 },
+    digest: 'c'.repeat(64),
+  };
+  materials.set(update.digest, swatch(42, 211));
+  const edited = edit(rebound, update);
+  const latest = structure(project, edited.past);
+  const revised = redrawPage(project, latest, materials);
+  assert.equal(revised.layers[3].name, 'arm_R');
+  assert.equal(revised.layers[3].texture, materials.get(update.digest));
+  assert.deepEqual(latest.order, controls.order);
+  assert.deepEqual(skeleton(revised, latest).bind(revised.layers[3]).pivot, [8.5, 43.5]);
+  const undone = edit(added, 'undo');
+  assert.equal(redrawPage(project, structure(project, undone.past), materials), project);
+  assert.deepEqual(structure(project, edit(undone, 'redo').past), controls);
+  assert.throws(() => structure(project, [insert, insert]), /重复/);
+  assert.throws(
+    () => structure(project, [{ ...insert, insert: { position: 'front', anchor: 'p44' } }]),
+    /缺失/,
+  );
+  assert.throws(() => structure(project, [update, insert]), /不存在/);
+  const front = structure(project, [{ ...insert, insert: { anchor: arm.id, position: 'front' } }]);
+  assert.deepEqual(front.order, controls.order);
+});
+
+test('inserting a missing sleeve does not recalculate the existing skin pivot', () => {
+  const original = { ...project, layers: [arm, other] };
+  const prior = skeleton(original, structure(original, [])).bind(arm);
+  const insert: Redraw = {
+    ...patch,
+    layer: 'p129',
+    settings: { role: 'sleeve' },
+    insert: { anchor: arm.id, position: 'front' },
+  };
+  const next = structure(original, [insert]);
+  const restored = redrawPage(original, next, new Map([[patch.digest, swatch(52, 255)]]));
+  const after = skeleton(restored, next);
+  assert.deepEqual(after.bind(arm).pivot, prior.pivot);
+  assert.notDeepEqual(after.bind(restored.layers[2]).pivot, prior.pivot);
+});

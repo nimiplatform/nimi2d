@@ -40,7 +40,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     const { texture } = layer;
     const width = joint.width ?? 1;
     let shape =
-      source && width === 1 && !layer.sourceBounds
+      source && !structure.additions.has(layer.id) && width === 1 && !layer.sourceBounds
         ? { width, mesh: source.layers[i].mesh }
         : topology.get(layer);
     if (shape?.width !== width) {
@@ -422,28 +422,48 @@ export async function exportGLB(f: Figure) {
   }
 }
 
-// GLTFExporter counts 4-byte alignment padding in embedded PNG lengths.
-// Preserve buffer offsets but end each image view at its IEND CRC so that
-// standalone PNG decoders consume exactly one valid stream.
-function finishTextures(result: ArrayBuffer) {
+// GLTFExporter appends its PNG buffers in callback completion order, so
+// identical takes can otherwise acquire different content hashes. Keep the
+// mesh data intact and write textures in image order, excluding padding
+// after IEND from each view length.
+export function finishTextures(result: ArrayBuffer) {
   const bytes = new Uint8Array(result);
   const doc = parseGLB(bytes) as {
     images: { bufferView: number }[];
     bufferViews: { byteOffset: number; byteLength: number }[];
   };
   const jsonLength = new DataView(result).getUint32(12, true);
-  for (const img of doc.images) {
+  const dataStart = 28 + jsonLength;
+  const first = doc.bufferViews.length - doc.images.length;
+  const images = doc.images.map((img) => {
+    if (img.bufferView < first) throw new Error('纹理布局与网格重叠');
     const view = doc.bufferViews[img.bufferView];
-    const png = new DataView(result, 28 + jsonLength + view.byteOffset, view.byteLength);
+    const png = new DataView(result, dataStart + view.byteOffset, view.byteLength);
     let length = view.byteLength;
     while (length > view.byteLength - 3 && !png.getUint8(length - 1)) length--;
     if (png.getUint32(length - 8) !== 0x49454e44 || png.getUint32(length - 4) !== 0xae426082)
       throw new Error('纹理编码不完整');
-    view.byteLength = length;
+    return { view, content: bytes.subarray(png.byteOffset, png.byteOffset + length) };
+  });
+  const meshLength = doc.bufferViews[first].byteOffset;
+  let offset = meshLength;
+  for (const [i, { view, content }] of images.entries()) {
+    doc.images[i].bufferView = first + i;
+    doc.bufferViews[first + i] = { ...view, byteOffset: offset, byteLength: content.length };
+    offset += Math.ceil(content.length / 4) * 4;
   }
+  if (dataStart + offset !== bytes.length) throw new Error('纹理数据与文件长度不符');
   const json = new TextEncoder().encode(JSON.stringify(doc));
-  if (json.length > jsonLength) throw new Error('纹理元数据长度无效');
-  bytes.fill(0x20, 20, 20 + jsonLength);
-  bytes.set(json, 20);
-  return result;
+  const padded = Math.ceil(json.length / 4) * 4;
+  const aligned = new Uint8Array(28 + padded + offset);
+  aligned.set(bytes.subarray(0, 20));
+  const header = new DataView(aligned.buffer);
+  header.setUint32(8, aligned.length, true);
+  header.setUint32(12, padded, true);
+  aligned.fill(0x20, 20, 20 + padded);
+  aligned.set(json, 20);
+  aligned.set(bytes.subarray(dataStart - 8, dataStart + meshLength), 20 + padded);
+  for (const [i, { content }] of images.entries())
+    aligned.set(content, 28 + padded + doc.bufferViews[first + i].byteOffset);
+  return aligned.buffer;
 }

@@ -6,6 +6,7 @@ import { edit, pack, start, unpack, matchBasis, type Work, type Basis } from './
 import { buildFigure, exportGLB, Stage } from './stage';
 import { compareLayers, makeRedraw, readRedraws, redrawPage, suggestedLayer, type Textures } from './redraw';
 import {
+  classify,
   duration,
   roles,
   sample,
@@ -14,6 +15,7 @@ import {
   type Layer,
   type Page,
   type Role,
+  type Redraw,
   type Stain,
 } from './rig';
 import * as ai from './illustrate';
@@ -103,7 +105,7 @@ export function mountRigStudio(root: HTMLElement) {
   let current: Active | undefined, stage: Stage | undefined, loaded: Figure | undefined;
   let donor: { page: Page; generated: boolean; name: string } | undefined;
   let trial: Active | undefined;
-  let reviewed: { target: Layer; source: Layer; replace: Layer } | undefined;
+  let reviewed: { target: Layer; source: Layer; replace: Layer; insert?: Redraw['insert'] } | undefined;
   let frame = 0,
     playing = false,
     epoch = 0,
@@ -154,13 +156,15 @@ export function mountRigStudio(root: HTMLElement) {
       loaded = figure;
       showRange();
     }
-    const active = currentLayer();
+    const active = trial && reviewed?.insert ? reviewed.replace : currentLayer();
+    const activeBinding = active && figure.structure.bindings.get(active.id);
     const part =
       active &&
+      activeBinding &&
       figure.parts.find(
         (p) =>
           p.layer.id === active.id ||
-          (['iris', 'light'].includes(figure.structure.bindings.get(active.id)!.role) &&
+          (['iris', 'light'].includes(activeBinding.role) &&
             p.joint.role === 'white' &&
             p.joint.dir === (active.x + active.w / 2 >= p.joint.headX ? 1 : -1)),
       );
@@ -252,40 +256,70 @@ export function mountRigStudio(root: HTMLElement) {
     reviewed = undefined;
     el('redraw').hidden = !donor;
     if (!current || !donor) {
-      select('donorLayer').onchange = null;
+      select('placement').onchange = select('insertRole').onchange = select('donorLayer').onchange = null;
       return;
     }
     const { page, name, generated } = donor;
     el('donorName').textContent = (generated ? 'AI 候选 · ' : '重绘稿 · ') + name;
     swatch('beforeLayer', target);
     swatch('afterLayer');
-    const options = select('donorLayer');
+    const options = select('donorLayer'),
+      placement = select('placement'),
+      insertRole = select('insertRole');
+    const prior = options.value;
+    const existing = new Set(current.page.layers.map((l) => l.name));
     const suggested = target ? suggestedLayer(current.page, page, target) : undefined;
     options.replaceChildren(
       new Option('请选择对应层', ''),
-      ...page.layers.map((l, i) => new Option(l.name + ' · ' + (i + 1), l.id)),
+      ...page.layers.map(
+        (l, i) =>
+          new Option(l.name + ' · ' + (i + 1) + (existing.has(l.name) ? '' : ' · 本稿无同名层'), l.id),
+      ),
     );
-    options.value = suggested?.layer?.id ?? '';
+    options.value = placement.value === 'replace' ? (suggested?.layer?.id ?? '') : prior;
     options.disabled = !target;
     button('previewLayer').disabled = true;
     input('keepBind').checked = true;
     input('keepShade').checked = true;
     const binding = target ? current.figure.structure.bindings.get(target.id) : undefined;
-    el('bindingChoice').hidden = !binding || Object.keys(binding).length <= 1;
-    el('shadeChoice').hidden =
-      !target || !current.figure.structure.stains.some((s) => s.layers.includes(target.id));
+    const tinted = target && current.figure.structure.stains.some((s) => s.layers.includes(target.id));
     const inspect = () => {
       clearTrial();
       reviewed = undefined;
       const source = page.layers.find((l) => l.id === options.value);
+      const add = placement.value !== 'replace';
+      el('bindingChoice').hidden = add || !binding || Object.keys(binding).length <= 1;
+      el('shadeChoice').hidden = add || !tinted;
+      el('insertBinding').hidden = !add || !source;
       swatch('afterLayer', source);
       button('previewLayer').disabled = !target || !source;
       if (!current || !target || !source) {
-        el('mapping').textContent = suggested?.message ?? '请在左侧只选一个需要替换的图层。';
+        el('mapping').textContent = !target
+          ? '请先在左侧只选一层。'
+          : add
+            ? '请选择要补入的图层，原有图层不会被替换。'
+            : (suggested?.message ?? '');
         return;
       }
       const result = compareLayers(current.page, page, target, source);
       const dimensions = (l: Layer) => Math.round(l.w) + ' × ' + Math.round(l.h);
+      if (add) {
+        const position = placement.value === 'front' ? 'front' : 'back';
+        const replace = { ...result.replace, name: source.name, id: 'p' + (128 + current.doc.revision) };
+        reviewed = { target, source, replace, insert: { anchor: target.id, position } };
+        el('mapping').textContent =
+          '将 ' +
+          source.name +
+          ' 作为新图层放在 ' +
+          target.name +
+          (position === 'front' ? ' 前面。' : ' 后面。') +
+          '新尺寸 ' +
+          dimensions(replace) +
+          '。' +
+          (existing.has(source.name) ? '工程内已有同名层，请确认是否需要重复补入。' : '') +
+          '请试放检查部位和遮挡。';
+        return;
+      }
       el('mapping').textContent = [
         target.name +
           ' ← ' +
@@ -306,7 +340,16 @@ export function mountRigStudio(root: HTMLElement) {
       ].join('');
       reviewed = { target, source, replace: result.replace };
     };
-    options.onchange = inspect;
+    placement.onchange = () => {
+      options.value = placement.value === 'replace' ? (suggested?.layer?.id ?? '') : '';
+      inspect();
+    };
+    options.onchange = () => {
+      const source = page.layers.find((l) => l.id === options.value);
+      if (source) insertRole.value = classify(source.name);
+      inspect();
+    };
+    insertRole.onchange = inspect;
     inspect();
   }
   function offerRedraw(page: Page, name: string, generated: boolean) {
@@ -314,6 +357,7 @@ export function mountRigStudio(root: HTMLElement) {
     if (page.w * current.page.h !== page.h * current.page.w)
       throw new Error('两份画布比例不同，请先对齐原画边界');
     donor = { page, name, generated };
+    select('placement').value = 'replace';
     describeRedraw(currentLayer());
     status('已读取候选。请核对目标层并试放，原稿未修改。');
   }
@@ -355,9 +399,14 @@ export function mountRigStudio(root: HTMLElement) {
       const action = await makeRedraw(
         pair.replace,
         pair.source,
-        retain ? binding : { role: binding.role },
+        pair.insert
+          ? { role: select('insertRole').value as Role }
+          : retain
+            ? binding
+            : { role: binding.role },
         donor.generated,
         keepShade,
+        pair.insert,
       );
       const doc = edit(w.doc, action);
       pack({ ...w, doc });
@@ -385,12 +434,17 @@ export function mountRigStudio(root: HTMLElement) {
           true;
       const missed =
         (figure.missedMasks.get(pair.target.id) ?? 0) > (w.figure.missedMasks.get(pair.target.id) ?? 0);
-      el('previewNote').classList.toggle('warn', missed || !!figure.issues.length);
+      const alerts = [...figure.issues, ...reviewFigure(figure)];
+      el('previewNote').classList.toggle('warn', missed || !!alerts.length);
       el('previewNote').textContent =
         '正在试放。' +
         (missed ? '原选区调色未命中，请检查新轮廓或取色范围。' : '') +
-        (figure.issues.join(' · ') || '确认后才会修改这一层，可撤销。');
-      status('预览重绘 · ' + pair.target.name + '。未写入工程，编辑其他内容会退出试放。');
+        (alerts.join(' · ') || '确认后才会写入工程，可撤销。');
+      status(
+        (pair.insert ? '预览补层 · ' : '预览重绘 · ') +
+          pair.replace.name +
+          '。未写入工程，编辑其他内容会退出试放。',
+      );
       draw();
     });
   button('dismissLayer').onclick = () => {
@@ -402,11 +456,16 @@ export function mountRigStudio(root: HTMLElement) {
     if (!trial || !current || !reviewed) return;
     current = trial;
     trial = undefined;
-    const name = reviewed.target.name;
+    const name = reviewed.replace.name;
+    const verb = reviewed.insert ? '已补入 ' : '已替换 ';
+    if (reviewed.insert) {
+      selected.clear();
+      selected.add(reviewed.replace.id);
+    }
     donor = undefined;
     renderLayers(current);
     refresh();
-    status('已替换 ' + name + ' 并保留当前动作。可撤销，请保存工程。');
+    status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
   function describeSelection() {
     const label = selected.size + ' 层 · ' + (rect ? '框内' : '全层') + (rgb ? ' · 已取色' : '');
@@ -550,7 +609,10 @@ export function mountRigStudio(root: HTMLElement) {
   button('left').onclick = () => choose((p) => p.joint.role === 'sleeve' && p.joint.dir === 1);
   button('top').onclick = () => choose((p) => ['body', 'collar', 'sleeve'].includes(p.joint.role));
   button('none').onclick = () => choose(() => false);
-  for (const [role, label] of Object.entries(roles)) select('role').add(new Option(label, role));
+  for (const [role, label] of Object.entries(roles)) {
+    select('role').add(new Option(label, role));
+    select('insertRole').add(new Option(label, role));
+  }
 
   function clearRange() {
     picking = false;
@@ -716,6 +778,7 @@ export function mountRigStudio(root: HTMLElement) {
     layers.replaceChildren();
     el('layerTitle').textContent = '图层 · ' + page.layers.length;
     const byId = new Map(page.layers.map((l) => [l.id, l]));
+    for (const id of selected) if (!byId.has(id)) selected.delete(id);
     for (const id of [...figure.structure.order].reverse()) {
       const l = byId.get(id)!;
       const label = document.createElement('label'),

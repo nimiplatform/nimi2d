@@ -1,6 +1,14 @@
 import { decodeCanvas, pixels } from './artwork';
 import { sha256 } from '../glb';
-import type { Binding, Edit, Layer, Page, Redraw, Structure } from './rig';
+import {
+  structure,
+  type Binding,
+  type Edit,
+  type Layer,
+  type Page,
+  type Redraw,
+  type Structure,
+} from './rig';
 
 export function sameOutline(a: Layer, b: Layer) {
   if (
@@ -60,6 +68,7 @@ export async function makeRedraw(
   settings: Binding,
   generated: boolean,
   keepShade: boolean,
+  insert?: Redraw['insert'],
 ): Promise<Redraw> {
   const url = target.texture.toDataURL('image/png');
   const png = url.slice(url.indexOf(',') + 1);
@@ -75,6 +84,7 @@ export async function makeRedraw(
     digest,
     settings,
     keepShade,
+    insert,
   };
 }
 
@@ -84,19 +94,14 @@ export type Textures = Map<string, HTMLCanvasElement>;
 // history too, so undo and redo never depend on a donor file or live job.
 export async function readRedraws(page: Page, edits: Edit[]): Promise<Textures> {
   const textures: Textures = new Map();
+  // Validate references in replay order, including pending redo operations.
+  // An earlier accepted addition is a legitimate target for later edits.
+  structure(page, edits);
   let total = 0;
   for (const patch of edits) {
     if (patch.kind !== 'redraw') continue;
     const [x, y, w, h] = patch.bounds;
-    if (
-      !page.layers.some((layer) => layer.id === patch.layer) ||
-      x >= page.w ||
-      y >= page.h ||
-      x + w <= 0 ||
-      y + h <= 0 ||
-      w > 8192 ||
-      h > 8192
-    )
+    if (x >= page.w || y >= page.h || x + w <= 0 || y + h <= 0 || w > 8192 || h > 8192)
       throw new Error('重绘图层与画布不匹配');
     const bytes = Uint8Array.from(atob(patch.png), (c) => c.charCodeAt(0));
     if (bytes.length < 33 || (await sha256(bytes)) !== patch.digest) throw new Error('重绘图层内容已损坏');
@@ -122,17 +127,27 @@ export async function readRedraws(page: Page, edits: Edit[]): Promise<Textures> 
   return textures;
 }
 
+function material(patch: Redraw, textures: Textures) {
+  const texture = textures.get(patch.digest);
+  if (!texture) throw new Error('缺少已确认的重绘材料');
+  const [x, y, w, h] = patch.bounds;
+  return { x, y, w, h, texture };
+}
+
 export function redrawPage(original: Page, controls: Structure, textures: Textures) {
   if (!controls.redraws.size) return original;
+  // Keep authored order separate from source index order: existing meshes
+  // still refer to the immutable original. Added layers carry their own ink.
+  const layers = original.layers.slice();
+  for (const [id, entry] of controls.additions) {
+    layers.push({ id, name: entry.sourceName, ...material(entry, textures) });
+  }
   return {
     ...original,
-    layers: original.layers.map((layer) => {
+    layers: layers.map((layer) => {
       const patch = controls.redraws.get(layer.id);
-      if (!patch) return layer;
-      const texture = textures.get(patch.digest);
-      if (!texture) throw new Error('缺少已确认的重绘材料');
-      const [x, y, w, h] = patch.bounds;
-      const redrawn = { ...layer, x, y, w, h, texture };
+      if (!patch || patch.insert) return layer;
+      const redrawn = { ...layer, ...material(patch, textures) };
       return sameOutline(layer, redrawn) ? redrawn : { ...redrawn, sourceBounds: layer };
     }),
   };

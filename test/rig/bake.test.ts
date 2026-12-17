@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bakePart } from '../../src/rig/stage';
+import { bakePart, finishTextures } from '../../src/rig/stage';
+import { parseGLB } from '../../src/glb';
 import { poseMesh, sample, skeleton, structure, triangulate, type Layer, type Page } from '../../src/rig/rig';
 
 function layer(name: string, x: number, y: number, w: number, h: number): Layer {
@@ -74,5 +75,66 @@ test('LINEAR playback follows each part through long and short holds and limb ex
         assert.ok(error < 0.25, part.layer.name + ' at ' + ms + ' ms differs by ' + error + ' px');
       }
     }
+  }
+});
+
+test('async texture completion order cannot change the work digest or attach a PNG to the wrong mesh', () => {
+  const inks = [
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4AWNoAgIABRkCCRR+4mwAAAAASUVORK5CYII=',
+      'base64',
+    ),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAFUlEQVR4AWP8BQQMUMDEgASYGJAAAI8wA+5QWsdlAAAAAElFTkSuQmCC',
+      'base64',
+    ),
+  ];
+  const data = Buffer.from([1, 3, 5, 7]);
+  const pack = (order: number[]) => {
+    const binary = [
+      data,
+      ...order.map((i) => Buffer.concat([inks[i], Buffer.alloc((4 - (inks[i].length % 4)) % 4)])),
+    ];
+    const bin = Buffer.concat(binary);
+    let offset = 0;
+    const doc = {
+      asset: { version: '2.0' },
+      extensionsUsed: [],
+      nodes: [{}],
+      buffers: [{ byteLength: bin.length }],
+      images: inks.map((_, i) => ({ bufferView: 1 + order.indexOf(i), mimeType: 'image/png' })),
+      bufferViews: binary.map((block) => {
+        const v = { buffer: 0, byteOffset: offset, byteLength: block.length };
+        offset += block.length;
+        return v;
+      }),
+    };
+    const json = Buffer.from(JSON.stringify(doc));
+    const n = Math.ceil(json.length / 4) * 4;
+    const bytes = Buffer.alloc(28 + n + bin.length, 0x20);
+    bytes.write('glTF');
+    bytes.writeUInt32LE(2, 4);
+    bytes.writeUInt32LE(bytes.length, 8);
+    bytes.writeUInt32LE(n, 12);
+    bytes.write('JSON', 16);
+    json.copy(bytes, 20);
+    bytes.writeUInt32LE(bin.length, 20 + n);
+    bytes.writeUInt32LE(0x004e4942, 24 + n);
+    bin.copy(bytes, 28 + n);
+    return Uint8Array.from(bytes).buffer;
+  };
+  const a = Buffer.from(finishTextures(pack([0, 1]))),
+    b = Buffer.from(finishTextures(pack([1, 0])));
+  assert.deepEqual(a, b);
+  const offset = 28 + b.readUInt32LE(12);
+  assert.deepEqual(b.subarray(offset, offset + 4), data);
+  const doc = parseGLB(b) as {
+    images: { bufferView: number }[];
+    bufferViews: { byteOffset: number; byteLength: number }[];
+  };
+  for (const [index, image] of doc.images.entries()) {
+    const view = doc.bufferViews[image.bufferView];
+    const start = offset + view.byteOffset;
+    assert.deepEqual(b.subarray(start, start + view.byteLength), inks[index]);
   }
 });

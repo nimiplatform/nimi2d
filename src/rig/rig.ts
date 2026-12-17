@@ -63,6 +63,7 @@ const redraw = z.strictObject({
   digest: z.hash('sha256'),
   settings: slot,
   keepShade: z.boolean(),
+  insert: z.strictObject({ anchor: identifier, position: z.enum(['front', 'back']) }).optional(),
 });
 export type Redraw = z.infer<typeof redraw>;
 export const editSchema = z.discriminatedUnion('kind', [
@@ -167,6 +168,7 @@ export function structure(
   const order = page.layers.map((l) => l.id);
   const stains: Stain[] = [];
   const redraws = new Map<string, Redraw>();
+  const additions = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
   for (const edit of edits) {
     switch (edit.kind) {
@@ -179,7 +181,13 @@ export function structure(
         break;
       }
       case 'redraw':
-        if (!bindings.has(edit.layer)) throw new Error('重绘目标已不存在');
+        if (edit.insert) {
+          const anchor = order.indexOf(edit.insert.anchor);
+          if (anchor < 0 || bindings.has(edit.layer)) throw new Error('补层的画序参照缺失或图层编号重复');
+          if (order.length >= 128) throw new Error('已达到 128 层上限，请精简图层后再补入');
+          order.splice(anchor + (edit.insert.position === 'front' ? 1 : 0), 0, edit.layer);
+          additions.set(edit.layer, edit);
+        } else if (!bindings.has(edit.layer)) throw new Error('重绘目标已不存在');
         redraws.set(edit.layer, edit);
         if (!edit.keepShade) {
           for (const [index, stain] of stains.entries()) {
@@ -200,7 +208,7 @@ export function structure(
         motion = edit.motion;
     }
   }
-  return { bindings, motion, stains, redraws, order };
+  return { bindings, motion, stains, redraws, order, additions };
 }
 export type Structure = ReturnType<typeof structure>;
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
@@ -246,12 +254,16 @@ export function skeleton(page: Page, structure: Structure) {
     // white carries the pupil, but the lashes and closed lid use separate art.
     const eyeGain =
       eye && (settings.role === 'lash' || settings.role === 'blink') ? bindings.get(eye.id)?.gain : undefined;
-    // A redrawn sleeve can move its own pivot, but not the existing arm's
-    // implicit anchor. Use the original shoulder reference for that arm.
+    // Added surfaces are appended in creation order independent of draw
+    // order. Keep an arm's original shoulder anchor, even after a sleeve
+    // is redrawn or a missing sleeve is inserted over a finished motion.
     const sleeves = arms.filter((a) => bindings.get(a.id)!.role === 'sleeve');
     const anchor =
       settings.role === 'arm'
-        ? sleeves.map((s) => s.sourceBounds ?? s).find((s) => side(s) === dir)
+        ? sleeves
+            .filter((s) => !structure.additions.has(s.id) || page.layers.indexOf(s) < page.layers.indexOf(l))
+            .map((s) => s.sourceBounds ?? s)
+            .find((s) => side(s) === dir)
         : find(sleeves);
     const limb = anchor || find(arms);
     const arm = settings.role === 'arm' || settings.role === 'sleeve';
