@@ -186,6 +186,26 @@ test('a wrist crossing a soft sleeve seam keeps its contact and the sewn shoulde
   assert.deepEqual(conflict.structure.motion, raised);
 });
 
+test('hand contacts use drawing order after an occluder moves, keeping the authoring basis in source order', () => {
+  const cover = layer('p8', 'backdrop', 10, 95, 160, 70);
+  const art = { ...page, layers: [...page.layers, cover] };
+  const behind: Edit = { kind: 'stack', layer: 'p8', inFrontOf: 'p0' };
+  const moves = [...active, bind('p8', { role: 'stationary' }), behind];
+  const posed = build(moves, art);
+  assert.equal(gripReview(posed, 'p4')?.issue, undefined);
+  assert.ok(gripReview(posed, 'p4'));
+  assert.deepEqual(
+    posed.basis.layers.map((p) => p.id),
+    art.layers.map((p) => p.id),
+  );
+  const expected = build(active);
+  for (const ms of [0, 890, 1460, 2200, 3200]) {
+    for (const id of ['p4', 'p5', 'p6']) assert.deepEqual(pose(posed, id, ms), pose(expected, id, ms));
+  }
+  const hidden = build([...moves, { kind: 'stack', layer: 'p8', inFrontOf: 'p7' }], art);
+  assert.match(gripReview(hidden, 'p4')!.issue!, /搭接/);
+});
+
 test('shared masks do not authorize unrelated, hidden, repeated or cyclic drivers', () => {
   assert.throws(() => gripBinding(original, 'p4', [pairs[0]]));
   assert.throws(() => gripBinding(original, 'p4', [pairs[0], pairs[0]]));

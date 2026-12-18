@@ -72,6 +72,22 @@ test('only a connected, visibly cropped torso can suggest a shared lower cut', (
   );
 });
 
+test('a backdrop stored last only blocks the bottom constraint when it is actually in front', () => {
+  const page = portrait();
+  page.layers.push({ ...page.layers[1], id: 'p5', name: 'backdrop' });
+  const scene: Edit = { kind: 'bind', layer: 'p5', settings: { role: 'stationary' } };
+  const cover = buildFigure(page, structure(page, [scene, pin]));
+  assert.match(cover.issues.join(), /离开画面下缘/);
+  const behind: Edit = { kind: 'stack', layer: 'p5', inFrontOf: 'p0' };
+  const visible = buildFigure(page, structure(page, [scene, pin, behind]));
+  assert.doesNotMatch(visible.issues.join(), /离开画面下缘/);
+  assert.deepEqual(bottomCrop(visible), ['p2', 'p3']);
+  assert.deepEqual(
+    visible.parts.filter((p) => p.joint.hem).map((p) => p.layer.id),
+    ['p2', 'p3'],
+  );
+});
+
 test('constrain only the cut, retaining actual swing and contact through a full take', () => {
   const page = portrait();
   const motion: Edit = { kind: 'motion', motion: { ...defaultMotion, arm: 1, turn: 1 } };

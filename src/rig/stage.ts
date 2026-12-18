@@ -215,6 +215,11 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   // Attach against final geometry, including shoulder contacts. Bind once
   // here so playback, picking, review and GLB all use the same movement.
   if (parts.some((part) => part.joint.follow)) mountAttachments(parts, structure.bindings);
+  // Visibility, contacts and rendering use the author's current stack.
+  // Basis indices still refer to the unmodified order in the source file.
+  const sourceOrder = parts.slice();
+  const ranks = new Map(structure.order.map((id, i) => [id, i]));
+  parts.sort((a, b) => ranks.get(a.layer.id)! - ranks.get(b.layer.id)!);
   const constrained = parts.filter((p) => p.joint.cut === 'bottom');
   if (constrained.length) {
     const contact = bottomContact({ page, parts });
@@ -273,7 +278,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   }
   const basis: Basis = source ?? {
     motion: structure.motion,
-    layers: parts.map(({ layer, mesh, joint }) => {
+    layers: sourceOrder.map(({ layer, mesh, joint }) => {
       const { id, name, x, y, w, h } = layer;
       const eyelid = lids.get(layer);
       return {
@@ -287,10 +292,6 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       };
     }),
   };
-  // Keep the saved basis in source order. Reordering a surface affects the
-  // drawing stack, including its clipped contents, never the source IDs.
-  const ranks = new Map(structure.order.map((id, i) => [id, i]));
-  parts.sort((a, b) => ranks.get(a.layer.id)! - ranks.get(b.layer.id)!);
   // A lens is one surface in the delivery mesh. Clip the pupil and
   // highlights against the sclera before warping that surface.
   const merged = new Set<Part>();
