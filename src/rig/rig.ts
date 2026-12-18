@@ -1,5 +1,6 @@
 import Delaunator from 'delaunator';
 import { z } from 'zod';
+import type { GripReview } from './grip';
 
 export const roles = {
   face: '脸部',
@@ -30,9 +31,18 @@ export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
 
 const value = z.number().min(0).max(1);
 const identifier = z.string().regex(/^p\d+$/);
+const coordinate = z.number().min(0).max(8192);
+const gripAnchor = z.strictObject({
+  hand: identifier,
+  cuff: identifier,
+  contact: z.tuple([coordinate, coordinate]),
+  wrist: z.tuple([coordinate, coordinate]),
+});
+export type GripAnchor = z.infer<typeof gripAnchor>;
 export const slot = z.strictObject({
   role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
   follow: identifier.optional(),
+  grip: z.tuple([gripAnchor, gripAnchor]).optional(),
   cut: z.literal('bottom').optional(),
   pivot: z.tuple([value, value]).optional(),
   width: z.number().min(0.7).max(1.5).optional(),
@@ -229,7 +239,7 @@ function validFollow(bindings: Map<string, Binding>, id: string, target: string)
   for (;;) {
     const binding = bindings.get(target);
     if (!binding || seen.has(target) || !canFollow(binding.role)) return false;
-    if (!binding.follow) return binding.role !== 'fixed';
+    if (!binding.follow) return binding.role !== 'fixed' || !!binding.grip;
     seen.add(target);
     target = binding.follow;
   }
@@ -237,8 +247,33 @@ function validFollow(bindings: Map<string, Binding>, id: string, target: string)
 
 export function followTargets({ bindings, order }: Structure, id: string): string[] {
   const binding = bindings.get(id);
-  if (!binding || !canFollow(binding.role)) return [];
+  if (!binding || binding.grip || !canFollow(binding.role)) return [];
   return order.filter((target) => validFollow(bindings, id, target));
+}
+
+export function checkGrips(bindings: Map<string, Binding>) {
+  const assigned = new Set<string>();
+  for (const [item, binding] of bindings) {
+    if (!binding.grip) continue;
+    if (binding.role !== 'fixed' || binding.follow)
+      throw new Error('双手持物需使用独立的道具层，不能同时跟随其他图层。');
+    for (const id of [item, ...binding.grip.flatMap(({ hand, cuff }) => [hand, cuff])]) {
+      if (!bindings.has(id)) throw new Error('持物所需的图层已不存在，请重新选择。');
+      if (assigned.has(id)) throw new Error('两只手、两侧袖口与道具须各用一层，不能重复参与持物。');
+      assigned.add(id);
+    }
+    for (const { hand, cuff } of binding.grip) {
+      const palm = bindings.get(hand)!,
+        arm = bindings.get(cuff)!;
+      if (arm.follow || !['arm', 'sleeve'].includes(arm.role))
+        throw new Error('请用独立运动的手臂或衣袖带动手腕。');
+      if (
+        palm.cut ||
+        (palm.follow ? palm.follow !== cuff || !['arm', 'fixed'].includes(palm.role) : palm.role !== 'arm')
+      )
+        throw new Error('手部须独立绑定为手臂，或只跟随本侧袖口，且不能固定在画面下缘。');
+    }
+  }
 }
 
 export function structure(
@@ -294,6 +329,7 @@ export function structure(
         motion = edit.motion;
     }
   }
+  checkGrips(bindings);
   for (const [id, binding] of bindings) {
     if (binding.cut && (binding.follow || !['arm', 'sleeve'].includes(binding.role)))
       throw new Error('只有独立绑定的手臂和衣袖能保持画面下缘平齐。');
@@ -325,7 +361,7 @@ export function skeleton(page: Page, structure: Structure) {
   if (!face) issues.push('请标记脸部，确认转头中心');
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
   if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
-  const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow);
+  const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow && !bindings.get(l.id)?.grip);
   if (unbound.length) issues.push(unbound.length + ' 个未绑定部件保持静止');
   for (const dir of [-1, 1]) {
     const label = dir === 1 ? '左' : '右';
@@ -400,6 +436,8 @@ export function skeleton(page: Page, structure: Structure) {
   return { bind, issues, face, body };
 }
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
+  held?: (pose: Pose) => Float32Array;
+  gripReview?: GripReview;
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;
@@ -411,7 +449,7 @@ type Surface = { layer: Layer; mesh: Mesh; joint: Joint };
 
 // Find the attachment point on a drawable triangle. The artist's pivot
 // takes precedence over the centre of the overlap between the two parts.
-function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
+export function surfaceAnchor({ layer, mesh, joint }: Surface, point: Point) {
   const flat = poseMesh(mesh, layer, joint, neutral, 0);
   let best = Infinity;
   let chosen: number[] = [],
@@ -432,6 +470,7 @@ function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
     if (u >= 0 && v >= 0 && u + v <= 1) {
       chosen = tri;
       weights = [1 - u - v, u, v];
+      best = 0;
       break;
     }
     for (let edge = 0; edge < 3; edge++) {
@@ -453,6 +492,12 @@ function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
     }
   }
   if (!chosen.length) throw new Error('跟随参照没有可用的表面 · ' + layer.name);
+  return { chosen, weights, flat, distanceSquared: best };
+}
+
+function surfaceFrame(part: Surface, point: Point) {
+  const { layer, mesh, joint } = part;
+  const { chosen, weights, flat } = surfaceAnchor(part, point);
   // Only sample those three vertices, with the target's own UVs and
   // shoulder weights. This includes authored bends, width and cloth lag.
   const select = (values: ArrayLike<number>) => chosen.flatMap((v) => [values[v * 2], values[v * 2 + 1]]);
@@ -466,9 +511,10 @@ function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
   return (pose: Pose, correction: number) => {
     // A shared cut uses the reach of the entire edge, including vertices
     // outside the triangle carrying this attachment.
-    const xy = joint.hem
-      ? select(poseMesh(mesh, layer, joint, pose, correction))
-      : poseMesh(triangle, layer, driver, pose, correction);
+    const xy =
+      joint.hem || joint.held
+        ? select(poseMesh(mesh, layer, joint, pose, correction))
+        : poseMesh(triangle, layer, driver, pose, correction);
     const px = anchor(xy, 0),
       py = anchor(xy, 1);
     // Best rigid rotation around the moving point. A fan should turn
@@ -511,7 +557,9 @@ export function mountAttachments(parts: Surface[], bindings: Map<string, Binding
     // Once attached, a rigid part and all its accessories share one frame.
     joint.mount = {
       rest: poseMesh(mesh, layer, { ...joint, follow: undefined }, neutral, 0),
-      frame: parent.joint.mount?.frame ?? surfaceFrame(parent, point),
+      frame: parent.joint.held
+        ? surfaceFrame(parent, point)
+        : (parent.joint.mount?.frame ?? surfaceFrame(parent, point)),
     };
   }
   for (const part of parts) mount(part);
@@ -621,6 +669,9 @@ function armBend(
 }
 
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
+  // Consumers transform their result into render or inspection coordinates.
+  // They must never mutate the shared two-hand solve for the same pose.
+  if (j.held) return j.held(pose).slice();
   const result = new Float32Array(mesh.rest.length);
   if (j.follow) {
     if (!j.mount) throw new Error('请先载入跟随参照的网格');

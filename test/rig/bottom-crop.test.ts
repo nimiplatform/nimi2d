@@ -162,3 +162,19 @@ test('fitting the lower cut preserves authored width and moves an attached pin w
   assert.ok(Math.abs(pose(fitted, 'p5', 1460)[i + 1] - 180) < 0.001);
   assert.notEqual(pose(fitted, 'p5', 1460)[i], 130);
 });
+
+test('one connected costume can branch at the cut without joining or constraining its separate ends', () => {
+  const page = portrait();
+  page.layers = page.layers.filter((l) => l.id === 'p0' || l.id === 'p1');
+  const body = page.layers[1];
+  const ink = body.texture.getContext('2d')!.getImageData(0, 0, body.w, body.h).data;
+  ink.fill(255);
+  for (let y = body.h - 16; y < body.h; y++) ink.fill(0, 4 * (y * body.w + 39), 4 * (y * body.w + 47));
+  const build = () => buildFigure(page, structure(page, []));
+  const figure = build();
+  assert.deepEqual(bottomCrop(figure), []);
+  assert.doesNotMatch(reviewFigure(figure).join(), /腿|下缘/);
+  // The same strips floating under a blank row do not indicate a crop.
+  ink.fill(0, 4 * body.w * (body.h - 17), 4 * body.w * (body.h - 16));
+  assert.match(reviewFigure(build()).join(), /左腿.*右腿/);
+});

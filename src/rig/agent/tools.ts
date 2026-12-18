@@ -7,7 +7,7 @@ import {
 import { arr, bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { canvas, pixels, svgLayerBounds } from '../artwork';
 import { cutPart, CutIssue } from '../cut';
-import { pack, unpack } from '../document';
+import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
 import { type Operation, type Layer, type Point, roles, type Role } from '../rig';
@@ -19,9 +19,19 @@ import { planSchema, maskRoles, partition } from './partition';
 import { regionView, mapBytes } from './artwork';
 import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
-import { filmstrip, inspectLayers, armResponse, playback, reviewMotion, type Preview } from './frames';
+import {
+  filmstrip,
+  inspectLayers,
+  armResponse,
+  playback,
+  motionDetails,
+  reviewMotion,
+  type Preview,
+} from './frames';
 import { inspectSeams } from './seams';
 import { bottomCrop } from '../crop';
+import { canHold } from '../grip-options';
+import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe } from './fringe';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
@@ -48,6 +58,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (r.partition) return name === 'assign_regions';
   if (name === 'assign_regions') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
+  if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && r.maxCalls - r.calls >= 3;
   if (r.restoreOnly && name !== 'restore_hidden')
     return (
       name === 'view_motion' ||
@@ -80,6 +91,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'inspect_portrait') return !!r.candidate?.fitted && !r.guide && !job.faceInView;
   if (name === 'fit_source') return !!r.guide && !r.candidate?.fitted;
   if (!r.candidate) return false;
+  if (name === 'hold_object') return job.canGrip && r.candidate.fitted && r.maxCalls - r.calls >= 3;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
   if (job.unbound.length)
     return (
@@ -116,10 +128,20 @@ export function edgeOptions(job: Production, work: Active, source: HTMLCanvasEle
 export function plots(figure: Active['figure']) {
   const parts = inspectLayers(figure);
   const unbound = parts
-    .filter((p) => p.role === 'fixed' && !figure.structure.bindings.get(p.id)?.follow)
+    .filter((p) => {
+      const slot = figure.structure.bindings.get(p.id);
+      return p.role === 'fixed' && !slot?.follow && !slot?.grip;
+    })
     .map((p) => [p.id, p.name]);
   return {
     canvas: [figure.page.w, figure.page.h],
+    possibleGrips: parts.filter((p) => p.role === 'fixed' && canHold(figure, p.id)).map((p) => p.id),
+    grips: parts.flatMap(({ id }) => {
+      const grip = figure.structure.bindings.get(id)?.grip;
+      return grip
+        ? [{ object: id, pairs: grip.map(({ hand, cuff }) => [hand, cuff]), ...gripReview(figure, id) }]
+        : [];
+    }),
     unbound,
     bottomCrop: bottomCrop(figure),
     heldAtBottom: parts.filter((p) => figure.structure.bindings.get(p.id)?.cut).map((p) => p.id),
@@ -211,21 +233,19 @@ export function productionTools(
     view: 'all' | 'face' | 'chest' | 'first' | 'final',
     times = playback,
     layers?: string[],
-    seam?: number,
+    detail?: number,
   ) => {
     const work = await current();
     const { candidate } = job.current;
-    const focus = seam || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
+    const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
-      view === 'first' || view === 'final'
-        ? await reviewMotion(work.figure, source, show, focus, times)
-        : undefined;
-    const seams = review?.seams ?? inspectSeams(work.figure);
-    const detail = seam ? seams[seam - 1] : undefined;
-    if (seam && !detail) throw new ToolProblem('Choose a seam number from the latest take.');
-    const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, detail?.bounds));
+      view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times) : undefined;
+    const report = review ?? (detail ? motionDetails(work, source) : undefined);
+    const spot = detail ? report?.contacts[detail - 1] : undefined;
+    if (detail && !spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
+    const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, spot?.bounds));
     job.faceInView = false;
-    if (!review) show?.(sample, detail ? '接缝特写' : '试放画面');
+    if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     const exposed: ExposedArea[] = [];
     const checks = issues(work, source, !!candidate?.fitted, exposed);
@@ -239,11 +259,12 @@ export function productionTools(
         checks,
         exposed,
         repairableGaps: gaps,
-        seams,
-        matte: review?.matte,
-        overlaps: review?.overlaps,
+        seams: report?.seams ?? inspectSeams(work.figure),
+        matte: report?.matte,
+        revealed: report?.revealed,
+        overlaps: report?.overlaps,
         fringe: edgeOptions(job, work, source),
-        seam,
+        detail,
         suggestedPlacement: placement,
         focus,
         times,
@@ -252,8 +273,8 @@ export function productionTools(
       sample,
     };
   };
-  const save = async (work: Active, fitted = job.current.candidate!.fitted) => {
-    await job.checkpoint(work, fitted);
+  const save = async (work: Active) => {
+    await job.checkpoint(work, job.current.candidate!.fitted, { undoable: true });
     take = work;
     return summary('all');
   };
@@ -319,6 +340,7 @@ export function productionTools(
     const status = {
       ...stepsRemaining(job),
       faceReviewed,
+      undoableTake: r.undoable ? r.candidate?.number : undefined,
       next:
         r.maxCalls - r.calls === 1
           ? 'finish_take now.'
@@ -357,7 +379,7 @@ export function productionTools(
             minLength: 1,
             maxLength: 90,
             description:
-              'Concise physical description and exact location; use viewer left/right when needed.',
+              'Up to 90 characters. Name the part and its location using viewer left or right when needed.',
           }),
           role: oneOf(maskRoles),
           overlap: int({
@@ -458,8 +480,15 @@ export function productionTools(
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Use the most recent original FACE CROP to cut the two eyes and mouth. Supply a box for each [top_y,left_x,bottom_y,right_x] within that crop in 0–1000. Include the complete eye with lid lines, no brows; include the full lip edge. Viewer left is the eye on the left of the image. Returns animated frames.',
-    parameters: obj({ viewerLeft: mark, viewerRight: mark, mouth: mark, reason }),
+      'Locate both eyes (including lids, no brows) and lips in the last original FACE CROP. Viewer left means image left. If needed, supply a tighter box around the visible iris within an eye. On a take with eyes and lips already cut, iris boxes correct ONLY those irises. For a full recut omit iris boxes. Use [top,left,bottom,right] in 0–1000 for every box.',
+    parameters: obj({
+      viewerLeft: mark,
+      viewerRight: mark,
+      mouth: mark,
+      viewerLeftIris: opt(mark),
+      viewerRightIris: opt(mark),
+      reason,
+    }),
     execute: ({ reason, ...boxes }, api) =>
       act(api.taskId, reason, async () => {
         const w = await current();
@@ -486,7 +515,10 @@ export function productionTools(
             error: true,
           };
         }
-        await job.checkpoint(next, job.current.candidate!.fitted, { needsFace: false });
+        await job.checkpoint(next, job.current.candidate!.fitted, {
+          needsFace: false,
+          undoable: job.current.needsFace ? undefined : true,
+        });
         take = next;
         return summary('first');
       }),
@@ -541,26 +573,25 @@ export function productionTools(
         const { result, fitted } = await refit(job, source, placement);
         const motion = before?.figure.structure.motion;
         const restored = motion ? await revise(result, [{ kind: 'motion', motion }]) : result;
-        return save(restored, fitted);
+        await job.checkpoint(restored, fitted);
+        take = restored;
+        return summary('all');
       }),
   });
   const inspect = defineTool({
     name: 'view_motion',
     replay: 'safe',
     description:
-      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a specific seam pass its one-based number and include its ms, zero and return in times. Omit layers for the composite or isolate IDs.',
+      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a numbered detail in the latest review pass its one-based index and include its ms, zero and return in times. The order is seams, matte, revealed. Omit layers for the composite or isolate IDs.',
     parameters: obj({
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
       layers: opt(arr(id, { minItems: 1, maxItems: 64 })),
-      seam: opt(int({ minimum: 1, maximum: 5 })),
+      detail: opt(int({ minimum: 1, maximum: 14 })),
       reason,
     }),
-    execute: ({ focus, times, layers, reason, seam }, api) =>
-      act(api.taskId, reason, async () => {
-        const result = await summary(focus, times, layers, seam);
-        return result;
-      }),
+    execute: ({ focus, times, layers, reason, detail }, api) =>
+      act(api.taskId, reason, () => summary(focus, times, layers, detail)),
   });
   const checkFace = defineTool({
     name: 'check_face',
@@ -649,6 +680,10 @@ export function productionTools(
           if (ids.has(c.id)) throw new ToolProblem('请合并同一部件的改动。');
           ids.add(c.id);
           const settings = { ...w.figure.structure.bindings.get(c.id)! };
+          if (settings.grip && (c.follow || c.role || c.x || c.y || c.scaleX || c.scaleY))
+            throw new ToolProblem(
+              'Release the existing two-hand grip before changing the object binding or position.',
+            );
           if (c.role) settings.role = c.role;
           if (c.follow === 'none') delete settings.follow;
           else if (c.follow) settings.follow = c.follow;
@@ -751,6 +786,29 @@ export function productionTools(
         save(await patch(await current(), part(await current(), id), path, color, mode)),
       ),
   });
+  const hold = defineTool({
+    name: 'hold_object',
+    description:
+      'A rigid object visibly held in BOTH hands can replace single-layer follow. Supply its fixed ID from possibleGrips plus two different hands and the two separate cuffs/forearms driving them. The tool checks actual opaque contact and reports changes to hand trajectories. Use an empty pairs array only to release a grip. Never attach an object to both hands when it should slide, bend, rest on a support or move freely.',
+    parameters: obj({ item: id, pairs: arr(obj({ hand: id, cuff: id }), { maxItems: 2 }), reason }),
+    execute: ({ item, pairs, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const work = await current();
+        if (pairs.length && !canHold(work.figure, item))
+          throw new ToolProblem('Choose a free prop with two independent overlapping hands and cuffs.');
+        let settings;
+        try {
+          settings = pairs.length ? gripBinding(work.figure, item, pairs) : releaseGrip(work, item);
+        } catch (e) {
+          throw new ToolProblem(e instanceof Error ? e.message : '请核对双手与道具的搭接。');
+        }
+        const next = await revise(work, [{ kind: 'bind', layer: item, settings }]);
+        const review = gripReview(next.figure, item);
+        if (pairs.length && (!review || review.issue))
+          throw new ToolProblem(review?.issue ?? '无法保持两只手与道具的接触。');
+        return save(next);
+      }),
+  });
   const refineEdges = defineTool({
     name: 'refine_edges',
     description:
@@ -806,7 +864,7 @@ export function productionTools(
         minLength: 10,
         maxLength: 640,
         description:
-          'Describe the underlying part, texture and colour to continue, and which foreground objects to remove from this underpainting.',
+          'Use 10 to 640 characters. Name the underlying material to continue and the foreground shapes to remove. Keep the directions brief.',
       }),
       reason,
     }),
@@ -835,7 +893,7 @@ export function productionTools(
             'The masked edit was unusable. The prior candidate remains unchanged. Check the other parts.',
           );
         take = result;
-        return summary('all');
+        return summary('first');
       }),
   });
   const fill = defineTool({
@@ -848,6 +906,24 @@ export function productionTools(
         const work = await current();
         const change = await completeUnderlap(work.figure, base, covers);
         return save(await revise(work, [change]));
+      }),
+  });
+  const undoEdit = defineTool({
+    name: 'undo_edit',
+    description:
+      'Undo just your latest edit if the rendered result is worse. Use the exact undoableTake number supplied by Studio. Does not undo the artist’s edits, refund a drawing, or start another drawing. Check the restored take again.',
+    parameters: obj({ take: int({ minimum: 1 }), reason }),
+    execute: ({ take: expected, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const { candidate, undoable, painting } = job.current;
+        if (!undoable || !candidate || candidate.number !== expected || painting)
+          throw new ToolProblem('This take is not available for undo. Inspect the latest saved result.');
+        const work = await current();
+        if (!work.doc.past.length) throw new ToolProblem('No reversible edit on this take.');
+        const next = await prepare({ ...work, doc: edit(work.doc, 'undo') });
+        await job.checkpoint(next, candidate.fitted);
+        take = next;
+        return summary('first');
       }),
   });
   const finish = defineTool({
@@ -878,13 +954,7 @@ export function productionTools(
         if (job.current.needsFace) findings.push('原画还未分出可动的眼睛和嘴唇。');
         if (checked !== candidate!.number) findings.push('本版尚未完整检查睁眼、闭眼和回正。');
         if (!reopened.figure.issues.length) await exportGLB(reopened.figure);
-        const status = verdict === 'ready' && !findings.length ? 'ready' : 'review';
-        const result = findings.length
-          ? '需要检查 · ' + [...new Set(findings.map((x) => x.replace(/。$/, '')))].join('。')
-          : status === 'review'
-            ? '需要检查 · ' + report
-            : report;
-        await job.update({ status, result: result.slice(0, 1200) });
+        const status = await job.finish(verdict, report, findings);
         return { text: { status }, done: true };
       }),
   });
@@ -905,7 +975,9 @@ export function productionTools(
         adjust,
         split,
         paint,
+        hold,
         refineEdges,
+        undoEdit,
         restore,
         fill,
         finish,

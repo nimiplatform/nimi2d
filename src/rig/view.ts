@@ -41,7 +41,7 @@ export const layout = `
     <canvas id="canvas" hidden tabindex="-1" aria-label="原画画布"></canvas>
     <img id="comparison" alt="参考图" hidden/>
     <img id="film" alt="当前候选的动作画面" hidden/>
-    <div id="detailsView" role="img" aria-label="同一位置的原画、静止与动作对照" hidden></div>
+    <div id="detailsView" role="region" aria-label="同一位置的原画、静止与动作对照" tabindex="0" hidden></div>
     <div id="filmViews" class="segments" hidden>
       <button id="still" aria-pressed="false">原画</button>
       <button id="frames" aria-pressed="true">试放画面</button>
@@ -90,6 +90,9 @@ export const layout = `
       <div class="tool" id="bind">
         <small>绑定部位</small>
       <select id="role" aria-label="绑定部位"></select>
+      <button id="hold" hidden>双手握持</button>
+      <button id="alignIris" hidden>校准虹膜</button>
+      <small id="holdHint" hidden></small>
       <label id="cutRow" hidden><input type="checkbox" id="keepBottom"/> 保持画面下缘平齐</label>
       <label id="followRow" hidden>跟随图层<select id="follow" aria-label="跟随图层"></select></label>
       <small id="linkedHint" hidden>将随所选图层移动。选「独立运动」可恢复本层控制。</small>
@@ -175,6 +178,7 @@ export const layout = `
     <button id="verify">核对模型与费用</button>
     <button id="send" class="primary" hidden>同意并开始制作</button>
     <p id="job" role="status"></p>
+    <ul id="jobFindings" aria-label="需要核对的细节"></ul>
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
@@ -208,6 +212,51 @@ export const layout = `
     <p id="issues"></p>
   </div>
 </aside>
+<dialog id="irisDialog" aria-labelledby="rig-irisTitle">
+  <form method="dialog">
+    <div class="iris-pick">
+      <h2 id="irisTitle"></h2>
+      <canvas id="irisSource" tabindex="0" aria-label="框选原稿中的虹膜" aria-describedby="rig-irisKeys"></canvas>
+      <small id="irisKeys">拖动框选，或用方向键移动。按住 Shift 和方向键调整大小。</small>
+      <p id="irisMessage" role="status"></p>
+      <div class="row">
+        <button value="cancel">取消</button>
+        <button id="irisApply" value="apply" class="primary" disabled>采用校准</button>
+      </div>
+    </div>
+    <div class="grip-preview">
+      <canvas id="irisView" aria-label="注视效果"></canvas>
+      <div class="row">
+        <button type="button" id="irisCompare" aria-pressed="false" disabled>对照原眼神</button>
+        <label>视线 <input id="irisGaze" type="range" min="-1" max="1" step="0.01"/></label>
+      </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="holdDialog" aria-labelledby="rig-holdTitle">
+  <form method="dialog">
+    <div class="grip-preview">
+      <canvas id="holdCanvas" aria-label="在原画上点选手和袖口"></canvas>
+      <div id="holdTransport" hidden>
+        <button id="holdChange" type="button" aria-pressed="false">查看原动作</button>
+        <input id="holdTime" aria-label="握持预览时间" type="range" min="0" step="1">
+        <span id="holdClock"></span>
+      </div>
+    </div>
+    <div class="grip-selection">
+      <h2 id="holdTitle">双手握持</h2>
+      <small id="holdName"></small>
+      <h3 id="holdStep" aria-live="polite"></h3>
+      <p id="holdResult" role="status"></p>
+      <div id="holdOptions"></div>
+      <div class="row">
+        <button type="button" id="holdBack">上一步</button>
+        <button value="cancel">取消</button>
+        <button value="apply" class="primary" id="holdApply" disabled>采用握持</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 <dialog id="fringe" aria-labelledby="rig-fringeTitle">
   <form method="dialog">
     <h2 id="fringeTitle">亮边对照</h2>

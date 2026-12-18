@@ -810,6 +810,29 @@ test('aborts and lost receipts never issue a second request or return a proposal
   }
 });
 
+test('a size rejection is a safe new observation, not the argument contents or a retry', async () => {
+  for (const uncertain of [false, true]) {
+    const f = fixture(() => {
+      throw Object.assign(Error('private tool value'), {
+        reasonCode: 'AI_OUTPUT_INVALID',
+        diagnostic: {
+          layer: 'wire_decode',
+          field: 'tool_calls.parameters.maxLength',
+          upstreamMessage: 'private upstream text',
+        },
+        ...(uncertain ? { interruption: { resubmitDisposition: 'outcome-uncertain' } } : {}),
+      });
+    });
+    const { models } = await f.adapter();
+    const result = await models.completeSimple(models.getModels()[0], context);
+    assert.equal(result.stopReason, 'error');
+    assert.match(result.errorMessage!, /文字过长/);
+    assert.doesNotMatch(result.errorMessage!, /private|tool_calls/);
+    assert.equal(result.errorMessage!.includes('未确认'), uncertain);
+    assert.deepEqual(f.actions, ['before', 'submit', ...(uncertain ? [] : ['receipt without usage'])]);
+  }
+});
+
 test('an invalid tool call reports its stage without echoing prompts or submitting it again', async () => {
   const f = fixture(() => {
     throw Object.assign(new Error('private transport data'), {

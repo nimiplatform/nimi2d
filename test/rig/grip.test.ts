@@ -1,0 +1,209 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
+import { gripBinding, gripReview, releaseGrip } from '../../src/rig/grip';
+import { candidates, canHold } from '../../src/rig/grip-options';
+import type { Active } from '../../src/rig/project';
+import {
+  type Binding,
+  type Edit,
+  type Layer,
+  type Page,
+  defaultMotion,
+  poseMesh,
+  sample,
+  structure,
+  surfaceAnchor,
+} from '../../src/rig/rig';
+import { buildFigure, exportGLB, type Figure } from '../../src/rig/stage';
+
+function layer(id: string, name: string, x: number, y: number, w: number, h: number): Layer {
+  const image = { data: new Uint8ClampedArray(w * h * 4).fill(255), width: w, height: h };
+  const texture = {
+    width: w,
+    height: h,
+    getContext: () => ({ getImageData: () => image }),
+  } as unknown as HTMLCanvasElement;
+  return { id, name, x, y, w, h, texture };
+}
+const page: Page = {
+  w: 180,
+  h: 190,
+  warnings: [],
+  layers: [
+    layer('p0', 'face', 68, 12, 44, 46),
+    layer('p1', 'body', 41, 49, 98, 129),
+    layer('p2', 'arm_R', 13, 66, 44, 88),
+    layer('p3', 'arm_L', 124, 60, 43, 94),
+    layer('p4', 'box', 56, 105, 76, 53),
+    layer('p5', 'hand_R', 42, 116, 34, 28),
+    layer('p6', 'hand_L', 107, 113, 34, 29),
+    layer('p7', 'bracelet', 43, 125, 6, 6),
+  ],
+};
+const bind = (layer: string, settings: Binding): Edit => ({ kind: 'bind', layer, settings });
+const base = [
+  bind('p4', { role: 'fixed', follow: 'p1', pivot: [0.25, 0.75] }),
+  bind('p5', { role: 'fixed', follow: 'p2' }),
+  bind('p6', { role: 'fixed', follow: 'p3' }),
+  bind('p7', { role: 'fixed', follow: 'p5' }),
+];
+const pairs = [
+  { hand: 'p5', cuff: 'p2' },
+  { hand: 'p6', cuff: 'p3' },
+];
+function build(history: Edit[], art = page) {
+  return buildFigure(art, structure(art, history));
+}
+const original = build(base);
+const settings = gripBinding(original, 'p4', pairs);
+const active = [...base, bind('p4', settings)];
+const part = (figure: Figure, id: string) => figure.parts.find((p) => p.layer.id === id)!;
+function pose(f: Figure, id: string, ms: number) {
+  const p = part(f, id),
+    m = f.structure.motion;
+  return poseMesh(p.mesh, p.layer, p.joint, sample(m, ms), m.leftCorrection);
+}
+function samplePoint(f: Figure, id: string, point: [number, number]) {
+  const { chosen, weights } = surfaceAnchor(part(f, id), point);
+  return (t: number) => {
+    const value = pose(f, id, t);
+    return [0, 1].map((k) => chosen.reduce((s, n, i) => s + weights[i] * value[n * 2 + k], 0));
+  };
+}
+const gap = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+test('the picker offers two different pairs in either order and reserves them for just one object', () => {
+  const choices = (...ids: string[]) => candidates(original, 'p4', ids).map((l) => l.id);
+  assert.equal(canHold(original, 'p4'), true);
+  assert.deepEqual(choices(), ['p5', 'p6']);
+  assert.deepEqual(choices('p6'), ['p3']);
+  assert.deepEqual(choices('p6', 'p3'), ['p5']);
+  assert.deepEqual(choices('p5', 'p2', 'p6'), ['p3']);
+  assert.deepEqual(choices('p5', 'p2', 'p5'), []);
+  assert.deepEqual(choices('p6', 'p2'), []);
+  assert.equal(canHold(build(active), 'p4'), false);
+  for (const id of ['p0', 'p1', 'p2', 'p7']) assert.equal(canHold(original, id), false);
+  const oneHand = { ...page, layers: page.layers.map((l) => (l.id === 'p6' ? { ...l, y: 40 } : l)) };
+  assert.equal(canHold(build(base, oneHand), 'p4'), false);
+});
+
+test('both hands and the attached bracelet stay on the rigid object while each arm still drives it', () => {
+  const held = build(active);
+  assert.equal(settings.follow, undefined);
+  assert.ok(!held.issues.some((s) => s.includes('未绑定')));
+  const review = gripReview(held, 'p4')!;
+  assert.equal(review.issue, undefined);
+  assert.ok(review.correctionPx > 0);
+  assert.ok(review.travel.every((u) => u.after > 0));
+  const pins = settings.grip!.flatMap(({ hand, cuff, wrist, contact }) => [
+    [samplePoint(held, hand, wrist), samplePoint(held, cuff, wrist)],
+    [samplePoint(held, hand, contact), samplePoint(held, 'p4', contact)],
+  ]);
+  const rest = pose(held, 'p4', 0);
+  const brace = gap(rest, pose(held, 'p7', 0));
+  for (let t = 0; t <= 3200; t += 40) {
+    const now = pose(held, 'p4', t);
+    for (let i = 2; i < now.length; i += 2)
+      assert.ok(Math.abs(gap(now, now.subarray(i)) - gap(rest, rest.subarray(i))) < 0.001);
+    for (const [x, y] of pins) assert.ok(gap(x(t), y(t)) < 0.001);
+    assert.ok(Math.abs(gap(now, pose(held, 'p7', t)) - brace) < 0.001);
+    assert.deepEqual(pose(held, 'p1', t), pose(original, 'p1', t));
+  }
+  assert.deepEqual(pose(held, 'p4', 3200), rest);
+  for (const id of ['p2', 'p3']) {
+    const changed = build([...active, bind(id, { role: 'arm', gain: 1.3 })]);
+    assert.ok(gap(pose(changed, 'p4', 1460), pose(held, 'p4', 1460)) > 0.1);
+  }
+});
+
+test('rescaling a posed layer for a review cannot change the retained pose', () => {
+  const w = build(active);
+  const samePose = sample(defaultMotion, 1460);
+  for (const p of w.parts.filter((q) => q.joint.held)) {
+    const xy = () => poseMesh(p.mesh, p.layer, p.joint, samePose, 0);
+    const rendered = xy(),
+      original = rendered.slice();
+    rendered.fill(0);
+    assert.deepEqual(xy(), original);
+  }
+});
+
+test('a wrist crossing a soft sleeve seam keeps its contact and the sewn shoulder follows the body', () => {
+  const sewn: Edit[] = [
+    ...base,
+    bind('p2', { role: 'sleeve' }),
+    { kind: 'motion', motion: { ...defaultMotion, arm: 0.25 } },
+  ];
+  const free = build(sewn);
+  const grip = gripBinding(free, 'p4', pairs);
+  const cuff = part(free, 'p2');
+  const site = surfaceAnchor(cuff, grip.grip![0].wrist);
+  const seam = cuff.joint.seam!;
+  assert.ok(site.chosen.some((i) => seam[i] > 0 && seam[i] < 1));
+  const held = build([...sewn, bind('p4', grip)]);
+  const check = gripReview(held, 'p4')!;
+  assert.equal(check.issue, undefined);
+  assert.ok(check.separationPx < 0.001);
+  const pinned = Array.from(seam.keys()).filter((i) => seam[i] === 1);
+  assert.ok(pinned.length);
+  for (const t of [0, 650, 1460, 2200, 3200]) {
+    const a = pose(held, 'p2', t),
+      b = pose(free, 'p2', t);
+    for (const i of pinned) assert.deepEqual(a.subarray(i * 2, i * 2 + 2), b.subarray(i * 2, i * 2 + 2));
+  }
+  // At full lift the wrist crosses the sewn edge. Refuse the fold rather
+  // than moving the locked seam or reducing the artist's curve.
+  const raised = { ...defaultMotion, arm: 1 };
+  const conflict = build([...sewn, bind('p4', grip), { kind: 'motion', motion: raised }]);
+  assert.match(gripReview(conflict, 'p4')!.issue!, /翻折/);
+  assert.ok(conflict.issues.some((message) => message.includes('翻折')));
+  assert.deepEqual(conflict.structure.motion, raised);
+});
+
+test('shared masks do not authorize unrelated, hidden, repeated or cyclic drivers', () => {
+  assert.throws(() => gripBinding(original, 'p4', [pairs[0]]));
+  assert.throws(() => gripBinding(original, 'p4', [pairs[0], pairs[0]]));
+  assert.throws(() => gripBinding(original, 'p4', [pairs[0], { hand: 'p6', cuff: 'p2' }]));
+  assert.throws(() => build([...active, bind('p4', { ...settings, follow: 'p5' })]), /同时跟随/);
+  assert.throws(() => build([...active, bind('p3', { role: 'arm', follow: 'p6' })]));
+  assert.throws(() => build([...active, bind('p5', { role: 'fixed', follow: 'p3' })]));
+  const covered = { ...page, layers: [...page.layers, layer('p8', 'hair', 10, 95, 160, 70)] };
+  assert.throws(() => gripBinding(build(base, covered), 'p4', pairs), /搭接/);
+  const changed = { ...page, layers: page.layers.map((p) => (p.id === 'p6' ? { ...p, y: 70 } : p)) };
+  assert.match(gripReview(build(active, changed), 'p4')!.issue!, /搭接/);
+});
+
+test('reopening and undoing a hold restores the recorded follow and does not alter the source', async () => {
+  const work = await start(new Uint8Array([1, 2, 3]), 'two hands', 'psd');
+  const initial = build([]);
+  const doc = active.reduce((d, act) => edit(d, act), work.doc);
+  const saved = await unpack(pack({ ...work, basis: initial.basis, doc }));
+  function buildDoc(d: typeof doc) {
+    return buildFigure(page, structure(page, d.past, matchBasis(page, saved.basis)), saved.basis);
+  }
+  const loaded = buildDoc(saved.doc);
+  const released = releaseGrip({ doc: saved.doc, figure: loaded, original: initial } as Active, 'p4');
+  assert.deepEqual(released, original.structure.bindings.get('p4'));
+  const dropped = buildDoc(edit(saved.doc, bind('p4', released)));
+  const undone = buildDoc(edit(saved.doc, 'undo'));
+  const redone = buildDoc(edit(edit(saved.doc, 'undo'), 'redo'));
+  for (const t of [0, 650, 1460, 2440, 3200]) {
+    for (const id of ['p2', 'p3', 'p4', 'p5', 'p6', 'p7']) {
+      assert.deepEqual(pose(dropped, id, t), pose(original, id, t));
+      assert.deepEqual(pose(undone, id, t), pose(original, id, t));
+      assert.deepEqual(pose(redone, id, t), pose(loaded, id, t));
+    }
+  }
+  assert.deepEqual(saved.bytes, work.bytes);
+  assert.deepEqual(loaded.structure.motion, defaultMotion);
+});
+
+test('a redraw invalidating an exact wrist point cannot silently choose another point or deliver', async () => {
+  const revised = structuredClone(settings);
+  revised.grip![0].wrist = [71.5, 121.5];
+  const bad = build([...base, bind('p4', revised)]);
+  assert.match(gripReview(bad, 'p4')!.issue!, /搭接/);
+  assert.ok(bad.issues.some((v) => v.includes('搭接')));
+  await assert.rejects(exportGLB(bad), /搭接/);
+});

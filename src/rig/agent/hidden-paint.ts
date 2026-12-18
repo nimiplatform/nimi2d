@@ -110,10 +110,22 @@ function selection(work: Active, base: string, covers: string[]) {
       // first valid sample; a later overlapping triangle must not undo it.
       if (paint(pixel, texel)) blocked[texel] = 1;
     });
-    if (!any) throw new Error('所选图层之间没有可安全补画的实色遮挡区域。');
+    return any;
   };
   return { layer, binding, raw, front, visit };
 }
+
+// Local inspection also needs a negative answer when the apparent opening
+// has no safely writable material behind it.
+export function hiddenPixels(work: Active, base: string, covers: string[]): Uint8Array {
+  const mask = new Uint8Array(work.page.w * work.page.h);
+  selection(work, base, covers).visit((i) => {
+    mask[i] = 1;
+  });
+  return mask;
+}
+
+const noUnderpainting = '所选图层之间没有可安全补画的实色遮挡区域。';
 
 export function hiddenMask(work: Active, base: string, covers: string[]): HTMLCanvasElement {
   const { w, h } = work.page;
@@ -122,9 +134,10 @@ export function hiddenMask(work: Active, base: string, covers: string[]): HTMLCa
   const context = mask.getContext('2d')!;
   const image = context.createImageData(w, h);
   for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
-  visit((pixel) => {
+  const available = visit((pixel) => {
     image.data.fill(255, 4 * pixel, 4 * pixel + 3);
   });
+  if (!available) throw new Error(noUnderpainting);
   context.putImageData(image, 0, 0);
   return mask;
 }
@@ -145,7 +158,7 @@ export async function applyHiddenPaint(
   }
   const { layer, binding, raw, front, visit } = selection(work, base, covers);
   let changed = false;
-  visit((pixel, texel) => {
+  const available = visit((pixel, texel) => {
     const p = 4 * pixel;
     const t = 4 * texel;
     if (paint[p + 3] !== 255) return;
@@ -156,6 +169,7 @@ export async function applyHiddenPaint(
     changed = true;
     return true;
   });
+  if (!available) throw new Error(noUnderpainting);
   if (!changed) throw new Error('补画在所选遮挡区域内没有有效变化。');
   const texture = canvas(raw.width, raw.height);
   texture.getContext('2d')!.putImageData(raw, 0, 0);

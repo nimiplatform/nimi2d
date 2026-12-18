@@ -4,8 +4,10 @@ import * as THREE from 'three';
 import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
+import { mountGrips } from './grip';
 import {
   type Layer,
+  type Box,
   type Page,
   type Pose,
   type Mesh,
@@ -174,6 +176,8 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       }
     }
   }
+  if (parts.some((p) => p.joint.grip))
+    mountGrips({ parts, page, structure, issues }, poseTimes(structure.motion));
   if (face && body) {
     for (const [label, pose] of [
       ['中性', neutral],
@@ -374,12 +378,13 @@ export class Stage {
   // Keep the texture resolution and zoom the camera for small contact
   // areas. Selection remains in normalized, unposed author coordinates.
   view = { x: 0, y: 0, span: 1 };
-  focus(target: string) {
+  focus(target: string | Box) {
     if (!this.figure) return;
     const { page, parts } = this.figure;
     const face = parts.find((p) => p.joint.role === 'face')?.layer;
     const body = parts.find((p) => p.joint.role === 'body')?.layer;
-    const selection = target === 'face' ? face : target === 'chest' ? body : undefined;
+    const selection =
+      typeof target === 'object' ? target : target === 'face' ? face : target === 'chest' ? body : undefined;
     const span = selection
       ? Math.min(1, Math.max((selection.w / page.w) * 1.7, (selection.h / page.h) * 1.25))
       : wholeTakeSpan(this.figure);

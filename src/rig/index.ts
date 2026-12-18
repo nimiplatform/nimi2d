@@ -45,6 +45,10 @@ import { reviewFigure } from './visibility';
 import { prepare, matchArtwork, buildRevision, revise, type Active } from './project';
 import { cutPart } from './cut';
 import { bottomCrop } from './crop';
+import { gripReview, releaseGrip } from './grip';
+import { chooseGrip } from './grip-editor';
+import { chooseIris, extractedEye } from './iris-editor';
+import { canHold } from './grip-options';
 import './style.css';
 
 function download(data: Uint8Array<ArrayBuffer>, name: string) {
@@ -174,6 +178,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   // Keep the actual source with the immutable artwork used to build it.
   const artwork = new WeakMap<Figure, () => Promise<Blob>>();
   const fringe = el<HTMLDialogElement>('fringe');
+  const holdDialog = el<HTMLDialogElement>('holdDialog');
+  const irisDialog = el<HTMLDialogElement>('irisDialog');
   const checkFringe = button('checkFringe');
   let sheet: string | undefined;
   function clearFilm() {
@@ -804,6 +810,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('armOrder').hidden = true;
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
+    button('alignIris').hidden = button('hold').hidden = el('holdHint').hidden = true;
     describeRedraw(l);
     editTool(selected.size > 1 ? 'shadeTool' : tool);
     button('none').disabled = !selected.size;
@@ -815,6 +822,25 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current || !l) return;
     const binding = current.figure.structure.bindings.get(l.id)!;
     const visible = current.figure.parts;
+    const eye = extractedEye(current, l.id);
+    if (eye) {
+      const align = button('alignIris');
+      align.hidden = false;
+      align.onclick = () =>
+        void run(async () => {
+          const work = current;
+          if (!work || trial || currentLayer() !== l) return;
+          if (playing) seek(timeline.valueAsNumber);
+          const next = await chooseIris(irisDialog, work, eye);
+          if (!next || current !== work || currentLayer() !== l || root.hidden || lifetime.signal.aborted)
+            return;
+          pack(next);
+          current = next;
+          renderLayers(next);
+          refresh();
+          status('已校准这只眼睛。可以撤销，对照另一侧的眼神。');
+        });
+    }
     if (visible.some((p) => p.layer === l)) {
       el('stack').hidden = false;
       const behind = select('behind');
@@ -830,9 +856,44 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('raise').onclick = () => commit({ kind: 'stack', layer: l.id, inFrontOf: behind.value });
     }
     el('sleeveNote').hidden = binding.role !== 'sleeve';
-    role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent =
-      binding.follow && binding.role === 'fixed' ? '配件' : roles.fixed;
+    role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent = binding.grip
+      ? '双手握持'
+      : binding.follow && binding.role === 'fixed'
+        ? '配件'
+        : roles.fixed;
     role.value = binding.role;
+    role.disabled = !!binding.grip;
+    const holding = button('hold');
+    holding.hidden = !binding.grip && !canHold(current.figure, l.id);
+    holding.textContent = binding.grip ? '解除握持' : '双手握持';
+    if (binding.grip) {
+      const review = gripReview(current.figure, l.id);
+      const hint = el('holdHint');
+      hint.hidden = false;
+      hint.textContent = review
+        ? (review.issue ??
+          '双手跟随物件，原动作曲线不变。握点与手腕最多偏移 ' + review.correctionPx.toFixed(1) + ' 像素。')
+        : '无法核对握点，请检查手和袖口的绑定。';
+    }
+    holding.onclick = () =>
+      void run(async () => {
+        const work = current;
+        if (!work || trial || currentLayer() !== l) return;
+        if (binding.grip) {
+          const settings = releaseGrip(work, l.id);
+          commit({ kind: 'bind', layer: l.id, settings });
+          return;
+        }
+        if (playing) seek(timeline.valueAsNumber);
+        const result = await chooseGrip(holdDialog, work, l);
+        if (!result || root.hidden || lifetime.signal.aborted || current !== work || currentLayer() !== l)
+          return;
+        pack(result);
+        current = result;
+        renderLayers(result);
+        refresh();
+        status('双手将一起带动物件。可以撤销这次调整。');
+      });
     role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
     const keepBottom = input('keepBottom');
     el('cutRow').hidden =
@@ -850,7 +911,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     };
     const targets = followTargets(current.figure.structure, l.id);
     const follow = select('follow');
-    el('followRow').hidden = !targets.length;
+    el('followRow').hidden = !!binding.grip || !targets.length;
     el('linkedHint').hidden = !binding.follow;
     follow.replaceChildren(
       new Option('独立运动', ''),
@@ -869,7 +930,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       } else delete settings.follow;
       commit({ kind: 'bind', layer: l.id, settings });
     };
-    if (binding.follow) {
+    if (binding.follow || binding.grip) {
       el('sleeveNote').hidden = true;
       return;
     }
@@ -1286,6 +1347,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (root.hidden) {
       cancelSample();
       fringe.close('keep');
+      holdDialog.close('cancel');
+      irisDialog.close('cancel');
     }
     epoch++;
   });
@@ -1387,7 +1450,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       label.title = l.name;
       const part = document.createElement('small');
       const binding = figure.structure.bindings.get(l.id)!;
-      part.textContent = binding.follow ? '跟随' : roles[binding.role];
+      part.textContent = binding.grip ? '握持' : binding.follow ? '跟随' : roles[binding.role];
       label.append(check, preview, text, part);
       layers.append(label);
     }
@@ -1557,18 +1620,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let completedFor: string | undefined;
   function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
-    const warnings = text.startsWith('需要检查 · ')
-      ? text.slice('需要检查 · '.length).split('。').filter(Boolean)
-      : [];
-    const compact = warnings.length > 2;
-    el('job').textContent = compact ? '请先核对这份候选的动作和细节。' : text;
+    el('job').textContent = text;
+    el('jobFindings').replaceChildren();
     const details = el<HTMLDetailsElement>('jobDetails');
-    details.hidden = !diagnostic && !compact;
-    details.querySelector('summary')!.textContent = compact
-      ? '全部 ' + warnings.length + ' 条检查意见'
-      : '查看诊断';
-    details.open = compact;
-    el('jobReason').textContent = compact ? warnings.map((w) => '· ' + w).join('\n') : (diagnostic ?? '');
+    details.hidden = !diagnostic;
+    details.querySelector('summary')!.textContent = '查看诊断';
+    details.open = false;
+    el('jobReason').textContent = diagnostic ?? '';
   }
   function outcome(r: Receipt) {
     if (r.waiting) {
@@ -1576,6 +1634,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     } else if (r.status === 'ready') {
       job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
       el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
+    } else if (r.status === 'review') {
+      job('请先核对候选，再决定是否保存。', undefined, r.result);
+      const details = el<HTMLDetailsElement>('jobDetails');
+      details.querySelector('summary')!.textContent = '制作助手的观察';
+      details.open = !r.findings?.length;
+      for (const finding of r.findings ?? []) {
+        const row = document.createElement('li');
+        row.textContent = finding;
+        el('jobFindings').append(row);
+      }
     } else job(r.result || '已保留当前进度。');
   }
   function updateGenerationMode() {
@@ -1901,7 +1969,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
       // Opening a saved result is local. Never require another model call
       // to see a sleeve or prop moving against the source illustration.
-      await reviewMotion(work.figure, await decodeCanvas(source), (frame, name, details) => {
+      await reviewMotion(work, await decodeCanvas(source), (frame, name, details) => {
         if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details);
       });
     }
@@ -2196,6 +2264,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       lifetime.abort();
       window.clearInterval(timer);
       fringe.close('keep');
+      holdDialog.close('cancel');
+      irisDialog.close('cancel');
       el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();
       tabObserver.disconnect();

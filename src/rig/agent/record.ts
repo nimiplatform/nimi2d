@@ -4,6 +4,7 @@ import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
 import { prepare, type Active } from '../project';
+import { canHold } from '../grip-options';
 
 const index = 'rig/production/index/';
 const receiptPath = (id: string) => index + id + '.json';
@@ -66,9 +67,11 @@ const receipt = z.strictObject({
   // a new fit, without asking the drawing model to paint it again.
   guide: z.uuid().optional(),
   candidate: z.strictObject({ number: count, digest, fitted: z.boolean() }).optional(),
+  undoable: z.literal(true).optional(),
   checked: count.optional(),
   steps: z.array(z.strictObject({ task: count, label: z.string().max(180), time: count })),
   result: z.string().max(1200),
+  findings: z.array(z.string()).optional(),
 });
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
@@ -117,12 +120,16 @@ export class Production {
   repairable = false;
   edgeReview?: 'available' | 'previewed';
   unbound: string[] = [];
+  canGrip = false;
   inspect(work: Active) {
     this.edgeReview = undefined;
+    this.canGrip = work.figure.parts.some(
+      ({ layer }) => work.figure.structure.bindings.get(layer.id)?.grip || canHold(work.figure, layer.id),
+    );
     this.unbound = work.page.layers
       .filter((l) => {
         const b = work.figure.structure.bindings.get(l.id);
-        return b?.role === 'fixed' && !b.follow;
+        return b?.role === 'fixed' && !b.follow && !b.grip;
       })
       .map((l) => l.id);
     return work;
@@ -235,6 +242,15 @@ export class Production {
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');
     return new Blob([entry.bytes], { type: 'image/png' });
   }
+  async finish(verdict: 'ready' | 'review', report: string, findings: string[]) {
+    const status = verdict === 'ready' && !findings.length ? 'ready' : 'review';
+    await this.update({
+      status,
+      result: report.trim(),
+      findings: findings.length ? [...new Set(findings.map((x) => x.replace(/。$/, '')))] : undefined,
+    });
+    return status;
+  }
   async reserveDecision(signal: AbortSignal) {
     signal.throwIfAborted();
     const { calls, waiting, painting, maxCalls } = this.current;
@@ -283,7 +299,14 @@ export class Production {
       this.halted = '候选写入未确认，请重新打开制作记录核对。';
       throw new Error(this.halted);
     }
-    await this.update({ ...patch, candidate: { number, digest, fitted }, checked: undefined });
+    // A seed, replacement map or imported draft can contain the author's
+    // own history. Only an edit just made in this production is reversible.
+    await this.update({
+      undoable: undefined,
+      ...patch,
+      candidate: { number, digest, fitted },
+      checked: undefined,
+    });
     this.inspect(work);
   }
   async draft() {

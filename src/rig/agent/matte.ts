@@ -16,7 +16,7 @@ export type MatteRisk = {
 
 // Sample the same painted points on a moving triangle and its neutral
 // mesh. The actual binding can move them away from the texture rectangle.
-function restIndex(xy: Float32Array, rest: Float32Array, indices: number[], w: number, h: number) {
+export function restIndex(xy: Float32Array, rest: Float32Array, indices: number[], w: number, h: number) {
   const [a, b, c] = indices.map((i) => 2 * i);
   const ux = xy[b] - xy[a],
     uy = xy[b + 1] - xy[a + 1];

@@ -1,11 +1,11 @@
-import { canvas } from '../artwork';
+import { canvas, pixels } from '../artwork';
 import type { Box, Layer } from '../rig';
 
 type Piece = Omit<Layer, 'id'>;
 const missingEye = '无法分清睫缘、虹膜和眼白，请框住一只完整的睁眼，避开眉毛。';
 const missingMouth = '无法找到完整唇线，请框住左右嘴角，避开鼻子和下巴。';
 
-function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
+function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const x = Math.floor(box.x),
     y = Math.floor(box.y),
     w = Math.ceil(box.x + box.w) - x,
@@ -49,6 +49,13 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const range = high - low;
   if (!n || range < 24) throw new Error(message);
   const at = (u: number, v: number) => luma[v * w + u];
+  return { x, y, w, h, data, luma, at, low, range };
+}
+
+function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
+  const c = pigment(source, box, eye);
+  const { w, h, data, at, low, range } = c;
+  const message = eye ? missingEye : missingMouth;
   // Trace one continuous line of dark ink across the crop. A pupil, wrinkle
   // or earring alone cannot supply a coherent lid or lip seam.
   const cost = new Float32Array(w * h),
@@ -106,13 +113,13 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const reach = Math.max(1, Math.round(h / 4));
   for (let a = start - 1; a >= 0 && start - a <= reach; a--) if (at(a, path[a]) <= ink) start = a;
   for (let a = end + 1; a < w && a - end <= reach; a++) if (at(a, path[a]) <= ink) end = a;
-  return { x, y, w, h, data, luma, path, start, end, at, low, range };
+  return { ...c, path, start, end };
 }
 type Region = ReturnType<typeof read>;
 
 // Keep each use site in original artwork pixels, including tiny glints.
 // A full-size transparent iris layer would have no room for the gaze warp.
-function surface(c: Region, name: string, pad = 0) {
+function surface(c: ReturnType<typeof pigment>, name: string, pad = 0) {
   const w = c.w,
     h = c.h + 2 * pad;
   const data = new Uint8ClampedArray(w * h * 4);
@@ -144,7 +151,156 @@ function surface(c: Region, name: string, pad = 0) {
   return { put, finish };
 }
 
-export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'): Piece[] {
+function markGlint(
+  c: ReturnType<typeof pigment>,
+  irisMask: Uint8Array,
+  left: number,
+  right: number,
+  path?: number[],
+  inner?: number[],
+) {
+  const { w, h, low, range } = c;
+  // A real glint is a local peak surrounded by darker pigment on both
+  // axes. Preserve its exact colour and position, or omit the layer.
+  let glint = -1,
+    contrast = 0,
+    best = 0;
+  const radius = Math.max(1, Math.round((right - left + 1) * 0.25));
+  for (let x = left + 1; x < right; x++)
+    for (let y = (path?.[x] ?? -1) + 1; y < (inner?.[x] ?? h); y++) {
+      const i = y * w + x;
+      if (!irisMask[i] || c.luma[i] < low + range * 0.28) continue;
+      let local = 0;
+      for (const step of [-1, 1, -w, w]) {
+        let min = 255;
+        for (let d = 1; d <= radius; d++) {
+          const j = i + d * step;
+          if (j < 0 || j >= w * h || j % w < left || j % w > right) break;
+          min = Math.min(min, c.luma[j]);
+        }
+        local = Math.max(local, min);
+      }
+      const delta = c.luma[i] - local;
+      const prominence = delta / (c.luma[i] - low);
+      const score = delta * prominence;
+      if (
+        delta > range * 0.18 &&
+        prominence > 0.4 &&
+        (delta > range * 0.5 || local < low + range * 0.4) &&
+        score > best
+      ) {
+        best = score;
+        glint = i;
+        contrast = delta;
+      }
+    }
+  // Grow just the connected highlight, never an unrelated bright island
+  // from an outer corner of the eye.
+  if (glint >= 0) {
+    const queue = [glint];
+    irisMask[glint] = 2;
+    for (const i of queue) {
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        if (
+          irisMask[j] !== 1 ||
+          Math.abs((j % w) - (glint % w)) > radius ||
+          Math.abs(Math.floor(j / w) - Math.floor(glint / w)) > radius ||
+          c.luma[j] < c.luma[glint] - contrast * 0.42
+        )
+          continue;
+        irisMask[j] = 2;
+        queue.push(j);
+      }
+    }
+  }
+  return glint;
+}
+
+// An iris hint partitions pigment already visible inside the eye. A lid can
+// hide the top of an iris, so clip to the aperture before evaluating ink.
+export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box, side: 'L' | 'R'): Piece[] {
+  const { x, y, w, h, texture } = aperture;
+  if (
+    ![x, y, w, h, hint.x, hint.y, hint.w, hint.h].every(Number.isInteger) ||
+    texture.width !== w ||
+    texture.height !== h ||
+    hint.w < 2 ||
+    hint.h < 2 ||
+    hint.w > w * 0.65
+  )
+    throw new Error(missingEye);
+  const { data: original } = pixels(texture);
+  const c = pigment(source, aperture, true);
+  const active = (i: number) => original[4 * i + 3] >= 128 && c.data[4 * i + 3] >= 128;
+  const x0 = hint.x - x,
+    y0 = hint.y - y;
+  const cx = x0 + Math.floor(hint.w / 2),
+    cy = y0 + Math.floor(hint.h / 2);
+  if (cx < 0 || cx >= w || cy < 0 || cy >= h || !active(cy * w + cx)) throw new Error(missingEye);
+  const left = Math.max(0, x0),
+    right = Math.min(w, x0 + hint.w) - 1;
+  const shade = c.low + 0.57 * c.range;
+  const mask = new Uint8Array(w * h);
+  let dark = -1,
+    bright = -1,
+    span = 0,
+    rows = 0;
+  for (let v = Math.max(0, y0); v < Math.min(h, y0 + hint.h); v++) {
+    let first = right + 1,
+      last = left - 1;
+    for (let u = left; u <= right; u++) {
+      const i = v * w + u;
+      if (!active(i) || c.luma[i] >= shade) continue;
+      first = Math.min(first, u);
+      last = u;
+      if (dark < 0 || c.luma[i] < c.luma[dark]) dark = i;
+    }
+    // A bright island between dark edges is still part of this iris.
+    // A box on the sclera or a single stroke cannot supply a pupil.
+    if (last <= first) continue;
+    span = Math.max(span, last - first + 1);
+    rows++;
+    for (let u = first; u <= last; u++) if (active(v * w + u)) mask[v * w + u] = 1;
+  }
+  if (dark < 0 || span < hint.w * 0.5 || rows < Math.max(2, hint.h * 0.5) || !mask[cy * w + cx])
+    throw new Error(missingEye);
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i] && active(i) && c.luma[i] > shade && (bright < 0 || c.luma[i] > c.luma[bright])) bright = i;
+  }
+  if (bright < 0 || c.luma[bright] - c.luma[dark] < c.range * 0.65) throw new Error(missingEye);
+  // A reflection can reach the upper lid and open to the white at its
+  // side. Require pigment below it in the same column, and the same local
+  // prominence as an unassisted extraction. Do not absorb the whole flank.
+  const supported = mask.slice();
+  for (let u = left; u <= right; u++) {
+    let pigmentBelow = false;
+    for (let v = Math.min(h, y0 + hint.h) - 1; v >= Math.max(0, y0); v--) {
+      const i = v * w + u;
+      if (mask[i]) pigmentBelow = true;
+      else if (!active(i)) pigmentBelow = false;
+      else if (pigmentBelow) supported[i] = 1;
+    }
+  }
+  const glint = markGlint(c, supported, left, right);
+  if (glint >= 0) for (let i = 0; i < mask.length; i++) if (supported[i] === 2) mask[i] = 2;
+  const prefix = 'eye_' + side + '_';
+  const white = surface(c, prefix + 'sclera'),
+    iris = surface(c, prefix + 'iris'),
+    light = surface(c, prefix + 'highlight');
+  for (let i = 0; i < mask.length; i++) {
+    if (!original[i * 4 + 3]) continue;
+    const u = i % w,
+      v = Math.floor(i / w);
+    white.put(u, v, mask[i] ? bright : i);
+    if (mask[i]) iris.put(u, v, mask[i] === 2 ? dark : i);
+    if (mask[i] === 2) light.put(u, v, i);
+  }
+  const result = [white.finish(), iris.finish()];
+  if (glint >= 0) result.push(light.finish());
+  return result;
+}
+
+export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', hint?: Box): Piece[] {
   const c = read(source, box, true);
   const { w, h, path, start, end, low, range, at } = c;
   const prefix = 'eye_' + side + '_';
@@ -200,59 +356,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'):
   }
   if (bright < 0 || dark < 0 || c.luma[bright] - c.luma[dark] < range * 0.65) throw new Error(missingEye);
 
-  // A real glint is a local peak surrounded by darker pigment on both
-  // axes. Preserve its exact colour and position, or omit the layer.
-  let glint = -1,
-    contrast = 0,
-    best = 0;
-  const radius = Math.max(1, Math.round((right - left + 1) * 0.25));
-  for (let x = left + 1; x < right; x++)
-    for (let y = path[x] + 1; y < inner[x]; y++) {
-      const i = y * w + x;
-      if (!irisMask[i] || c.luma[i] < low + range * 0.28) continue;
-      let local = 0;
-      for (const step of [-1, 1, -w, w]) {
-        let min = 255;
-        for (let d = 1; d <= radius; d++) {
-          const j = i + d * step;
-          if (j < 0 || j >= w * h || j % w < left || j % w > right) break;
-          min = Math.min(min, c.luma[j]);
-        }
-        local = Math.max(local, min);
-      }
-      const delta = c.luma[i] - local;
-      const prominence = delta / (c.luma[i] - low);
-      const score = delta * prominence;
-      if (
-        delta > range * 0.18 &&
-        prominence > 0.4 &&
-        (delta > range * 0.5 || local < low + range * 0.4) &&
-        score > best
-      ) {
-        best = score;
-        glint = i;
-        contrast = delta;
-      }
-    }
-  // Grow just the connected highlight, never an unrelated bright island
-  // from an outer corner of the eye.
-  if (glint >= 0) {
-    const queue = [glint];
-    irisMask[glint] = 2;
-    for (const i of queue) {
-      for (const j of [i - 1, i + 1, i - w, i + w]) {
-        if (
-          irisMask[j] !== 1 ||
-          Math.abs((j % w) - (glint % w)) > radius ||
-          Math.abs(Math.floor(j / w) - Math.floor(glint / w)) > radius ||
-          c.luma[j] < c.luma[glint] - contrast * 0.42
-        )
-          continue;
-        irisMask[j] = 2;
-        queue.push(j);
-      }
-    }
-  }
+  const glint = markGlint(c, irisMask, left, right, path, inner);
   const thickness = Math.max(1, Math.round(h * 0.12));
   for (let x = start; x <= end; x++) {
     const top = path[x],
@@ -285,7 +389,9 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'):
       closed.put(x, y, top * w + x, coverage);
     }
   }
-  const layers = [white.finish(), iris.finish()];
+  const aperture = white.finish();
+  if (hint) return [...irisLayers(source, aperture, hint, side), lash.finish(), closed.finish()];
+  const layers = [aperture, iris.finish()];
   if (layers[1].w >= layers[0].w) throw new Error(missingEye);
   if (glint >= 0) layers.push(light.finish());
   return [...layers, lash.finish(), closed.finish()];

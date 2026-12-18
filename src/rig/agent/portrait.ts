@@ -2,15 +2,24 @@ import { canvas, pixels } from '../artwork';
 import { classify, operations, type Box, type Layer, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
-import { eyeLayers, mouthLayers } from './features';
+import { eyeLayers, irisLayers, mouthLayers } from './features';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 
 type Piece = Omit<Layer, 'id'>;
 export class SelectionProblem extends Error {}
-export type Marks = { viewerLeft: number[]; viewerRight: number[]; mouth: number[] };
-const rectangle = z.array(z.int().min(0).max(1000)).length(4);
-const selection = z.object({ viewerLeft: rectangle, viewerRight: rectangle, mouth: rectangle });
+const rectangle = z
+  .array(z.int().min(0).max(1000))
+  .length(4)
+  .refine(([t, l, b, r]) => t < b && l < r);
+const selection = z.object({
+  viewerLeft: rectangle,
+  viewerRight: rectangle,
+  mouth: rectangle,
+  viewerLeftIris: rectangle.optional(),
+  viewerRightIris: rectangle.optional(),
+});
+export type Marks = z.infer<typeof selection>;
 
 // The original filmstrip and the local face selection use different
 // coordinates. Only reuse boxes within the most recent layout.
@@ -35,16 +44,37 @@ export async function faceDetail(work: Active, source: HTMLCanvasElement, marks?
     sample,
     text: {
       previousBoxes: marks,
+      currentIrisBounds: irisBounds(work),
       focus:
-        'The last picture is a tight crop of the ORIGINAL face. Locate both eyes and lip line within this crop in 0..1000 normalized [top,left,bottom,right]. Use mark_features, including lashes but NOT eyebrows. If earlier boxes are visible, correct their location and extent using the printed scales.',
+        'The last picture is a tight crop of the ORIGINAL face. Locate both eyes and lip line within this crop in 0..1000 normalized [top,left,bottom,right]. Use mark_features, including lashes but NOT eyebrows. The dashed yellow boxes show the current iris cut. If one is on an eye corner instead of the pupil, supply just that eye’s tighter iris coordinates alongside the original eye and lip boxes. Do not move reflected highlights.',
     },
   };
 }
 
-function faceOf(work: Active) {
+export function faceOf(work: Active) {
   const face = work.figure.parts.find((p) => p.joint.role === 'face')?.layer;
   if (!face) throw new Error('请先将脸部图层绑定为脸部。');
   return face;
+}
+
+function irisBounds(work: Active) {
+  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const normalized = (n: number) => Math.round(1000 * Math.max(0, Math.min(1, n)));
+  const iris: Pick<Marks, 'viewerLeftIris' | 'viewerRightIris'> = {};
+  for (const p of work.figure.parts) {
+    const part = p.lens?.find((c) => c.joint.role === 'iris');
+    if (!part) continue;
+    const { x, y, w, h } = part.layer;
+    const coordinates = [
+      normalized((y - crop.y) / crop.h),
+      normalized((x - crop.x) / crop.w),
+      normalized((y + h - crop.y) / crop.h),
+      normalized((x + w - crop.x) / crop.w),
+    ];
+    if (rectangle.safeParse(coordinates).success)
+      iris[p.joint.dir > 0 ? 'viewerRightIris' : 'viewerLeftIris'] = coordinates;
+  }
+  return iris;
 }
 
 // Use the actual bounding box of face ink. A high-resolution source may
@@ -114,9 +144,16 @@ export function portraitView(work: Active, source: HTMLCanvasElement, marks?: Ma
   }
   if (marks) {
     ctx.lineWidth = 2;
-    for (const [i, box] of [marks.viewerLeft, marks.viewerRight, marks.mouth].entries()) {
+    for (const [i, box] of [
+      marks.viewerLeft,
+      marks.viewerRight,
+      marks.mouth,
+      marks.viewerLeftIris,
+      marks.viewerRightIris,
+    ].entries()) {
+      if (!box) continue;
       const [top, left, bottom, right] = box;
-      ctx.strokeStyle = ['#39ffc1', '#67d7ff', '#fc6cbb'][i];
+      ctx.strokeStyle = ['#39ffc1', '#67d7ff', '#fc6cbb', '#39ffc1', '#67d7ff'][i];
       ctx.strokeRect(
         (w * left) / 1000,
         (h * top) / 1000,
@@ -124,6 +161,17 @@ export function portraitView(work: Active, source: HTMLCanvasElement, marks?: Ma
         (h * (bottom - top)) / 1000,
       );
     }
+  }
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = '#ffdb61';
+  ctx.lineWidth = 1.5;
+  for (const [top, left, bottom, right] of Object.values(irisBounds(work))) {
+    ctx.strokeRect(
+      (w * left) / 1000,
+      (h * top) / 1000,
+      (w * (right - left)) / 1000,
+      (h * (bottom - top)) / 1000,
+    );
   }
   return image;
 }
@@ -217,43 +265,77 @@ export function refillFace(layer: Layer, original: Layer, previous: Piece[], par
   return next;
 }
 
-export async function featureEdits(work: Active, source: HTMLCanvasElement, marks: Marks): Promise<Redraw[]> {
+type Irises = Pick<Marks, 'viewerLeftIris' | 'viewerRightIris'>;
+
+export async function featureEdits(
+  work: Active,
+  source: HTMLCanvasElement,
+  hints: Marks | Irises,
+): Promise<Redraw[]> {
   const { layer, crop, plate } = portraitInput(work, source);
-  const left = featureBox(crop, marks.viewerLeft),
-    right = featureBox(crop, marks.viewerRight),
-    lip = featureBox(crop, marks.mouth);
-  if (left.x + left.w > right.x || lip.y <= Math.max(left.y, right.y))
-    throw new Error('眼口定位交叠，请核对局部坐标。');
-  const parts: Piece[] = [],
-    missing: string[] = [];
-  for (const [name, side, box] of [
-    ['viewerLeft', 'R', left],
-    ['viewerRight', 'L', right],
-    ['mouth', null, lip],
-  ] as const) {
-    try {
-      parts.push(...(side ? eyeLayers(plate, box, side) : mouthLayers(plate, box)));
-    } catch (error) {
-      if (!(error instanceof Error && /^(无法分清|无法找到)/.test(error.message))) throw error;
-      missing.push(name + ' ' + error.message);
-    }
-  }
-  if (missing.length) throw new SelectionProblem(missing.join(' ') + ' Keep all other boxes unchanged.');
   const binding = work.figure.structure.bindings;
   const edits: Redraw[] = [];
   const extracted = new Map<string, Redraw>();
   for (const op of operations(work.doc.past))
     if (op.kind === 'redraw' && op.fromSelection) extracted.set(op.layer, op);
-  const original = work.original.page.layers.find((l) => l.id === layer.id);
-  if (!original) throw new SelectionProblem('脸部缺少对应的原稿图层。');
   const previous = [...extracted.values()].map((r) => {
     const [x, y, w, h] = r.bounds;
     return { id: r.layer, name: r.sourceName, x, y, w, h, texture: work.textures.get(r.digest)! };
   });
-  if (previous.some((l) => binding.get(l.id)?.role === 'light' && !parts.some((p) => p.name === l.name)))
-    throw new SelectionProblem('新选区没有保留原有眼部高光，请检查对应的眼角和瞳孔。');
-  const base = refillFace(layer, original, previous, parts);
-  edits.push(await makeRedraw(base, layer, binding.get(layer.id)!, true, true));
+  const parts: Piece[] = [];
+  const missing: string[] = [];
+  const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris);
+  const full = !correcting && 'viewerLeft' in hints ? hints : undefined;
+  if (!full && !correcting) throw new SelectionProblem('请先分别框选完整的眼睛和嘴唇。');
+  const lip = full && featureBox(crop, full.mouth);
+  if (full && lip) {
+    const left = featureBox(crop, full.viewerLeft),
+      right = featureBox(crop, full.viewerRight);
+    if (left.x + left.w > right.x || lip.y <= Math.max(left.y, right.y))
+      throw new SelectionProblem('眼口定位交叠，请核对局部坐标。');
+  }
+  for (const [name, side, hint] of [
+    ['viewerLeft', 'R', hints.viewerLeftIris],
+    ['viewerRight', 'L', hints.viewerRightIris],
+  ] as const) {
+    if (!full && !hint) continue;
+    try {
+      const placement = hint && featureBox(crop, hint);
+      if (full) parts.push(...eyeLayers(plate, featureBox(crop, full[name]), side, placement));
+      else if (placement) {
+        // The last eye and lip boxes may be stale. Use only the original
+        // aperture on this side and keep the face, lids and lips intact.
+        const eye = previous.find((p) => p.name === 'eye_' + side + '_sclera');
+        if (!eye || binding.get(eye.id)?.role !== 'white')
+          throw new SelectionProblem('找不到原眼孔，请先检查眼白层。');
+        parts.push(...irisLayers(plate, eye, placement, side));
+      }
+    } catch (error) {
+      if (!(error instanceof Error && /^(无法分清|需要完整)/.test(error.message))) throw error;
+      missing.push(name + (hint ? 'Iris 需要圈出眼孔内的完整虹膜，不含眼角或眼白。' : ' ' + error.message));
+    }
+  }
+  if (lip) {
+    try {
+      parts.push(...mouthLayers(plate, lip));
+    } catch (error) {
+      if (!(error instanceof Error && /^无法找到/.test(error.message))) throw error;
+      missing.push('mouth ' + error.message);
+    }
+  }
+  if (missing.length) throw new SelectionProblem(missing.join(' ') + ' Keep all other boxes unchanged.');
+  for (const prev of previous) {
+    if (binding.get(prev.id)?.role !== 'light') continue;
+    if (!full && !parts.some((p) => p.name === prev.name.replace(/highlight$/, 'sclera'))) continue;
+    if (!parts.some((p) => p.name === prev.name))
+      throw new SelectionProblem('新选区没有保留原有眼部高光，请检查对应的眼角和瞳孔。');
+  }
+  if (full) {
+    const original = work.original.page.layers.find((l) => l.id === layer.id);
+    if (!original) throw new SelectionProblem('脸部缺少对应的原稿图层。');
+    const base = refillFace(layer, original, previous, parts);
+    edits.push(await makeRedraw(base, layer, binding.get(layer.id)!, true, true));
+  }
   let anchor = layer.id;
   let last = Math.max(...work.page.layers.map((l) => Number(l.id.slice(1))));
   const existing = work.figure.parts.flatMap((p) => [p, ...(p.lens ?? [])]);
@@ -279,6 +361,8 @@ export async function featureEdits(work: Active, source: HTMLCanvasElement, mark
     if (baseline) {
       const same = (p: Redraw) =>
         p.digest === baseline.digest && p.bounds.every((n, i) => n === baseline.bounds[i]);
+      if (!full && role === 'light' && !same(patch))
+        throw new SelectionProblem('新框会移动已有反光，请保留原画的高光位置。');
       // Re-extracting another part must leave an edited iris or lip alone.
       if (same(patch)) {
         anchor = piece.id;
@@ -291,5 +375,6 @@ export async function featureEdits(work: Active, source: HTMLCanvasElement, mark
     edits.push({ ...patch, fromSelection: true });
     anchor = piece.id;
   }
+  if (!edits.length) throw new SelectionProblem('选中的虹膜已在当前位置，未改动工程。');
   return edits;
 }

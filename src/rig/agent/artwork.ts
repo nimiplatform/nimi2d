@@ -177,6 +177,7 @@ export async function completeDrawing(
       );
       const next = await revise(work, [layer]);
       await job.checkpoint(next, true, {
+        undoable: true,
         painting: undefined,
         failedDrawing: undefined,
         steps: steps(label),

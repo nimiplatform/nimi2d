@@ -1,7 +1,7 @@
 import { canvas, pixels } from './artwork';
 import { subjectPixels } from './foreground';
 import { center, classify, poseMesh, sample, type Box, type Page, type Role } from './rig';
-import { rasterize } from './seam';
+import { rasterize, type Raster } from './seam';
 import { bottomContact, brokenCut } from './crop';
 import type { Figure } from './stage';
 
@@ -52,6 +52,46 @@ function lensSource(part: Part, ink: Ink) {
     }
   }
   return marks;
+}
+
+// A one-texel glint can fall between all the face preview's sample centres.
+// Revisit only that eye, clipping to the same review area and replaying the
+// layers above it. Use the original visibility and contrast tests throughout.
+function glintInEye(
+  posed: (Raster & { part: Part; marks?: Uint8Array })[],
+  dir: number,
+  page: Page,
+  region: Box,
+) {
+  const index = posed.findIndex(
+    ({ part, marks }) => part.joint.dir === dir && part.joint.role === 'white' && marks?.includes(2),
+  );
+  if (index < 0) return false;
+  const { xy, marks } = posed[index];
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (let i = 0; i < xy.length; i += 2) {
+    left = Math.min(left, xy[i]);
+    top = Math.min(top, xy[i + 1]);
+    right = Math.max(right, xy[i]);
+    bottom = Math.max(bottom, xy[i + 1]);
+  }
+  const x = Math.max(0, region.x, Math.floor(left));
+  const y = Math.max(0, region.y, Math.floor(top));
+  const w = Math.min(page.w, region.x + region.w, Math.ceil(right)) - x;
+  const h = Math.min(page.h, region.y + region.h, Math.ceil(bottom)) - y;
+  if (w <= 0 || h <= 0) return false;
+  const cols = Math.min(288, Math.ceil(2 * w)),
+    rows = Math.min(256, Math.ceil(2 * h));
+  const visible = new Uint8Array(cols * rows);
+  for (let i = index; i < posed.length; i++) {
+    rasterize(posed[i], { x, y, w, h }, cols, rows, (q, texel) => {
+      visible[q] = Number(i === index && marks![texel] === 2);
+    });
+  }
+  return visible.includes(1);
 }
 
 // A review flag prevents unattended adoption. Authors may intentionally use
@@ -111,6 +151,7 @@ export function reviewFigure(
     }));
     if (ms && crop?.targets.size && brokenCut(page, posed, crop.runs))
       warn('cut', '动作在 ' + ms + ' ms 时露出画面下缘的空隙，请检查衣袖与躯干的搭接。');
+    const sampledGlints = new Set<number>();
     const visible = (area: Box, w: number, h: number, detail: boolean) => {
       const front = new Uint16Array(w * h),
         occupied = new Uint8Array(w * h);
@@ -121,7 +162,9 @@ export function reviewFigure(
           // remain visible while a folded hand disappears behind clothing.
           const distal =
             item.part.joint.role === 'arm' && pixel >= 0.72 * item.image.width * item.image.height;
-          front[idx] = (i + 1) * 4 + (detail ? (item.marks?.[pixel] ?? 0) : Number(distal));
+          const channel = detail ? (item.marks?.[pixel] ?? 0) : Number(distal);
+          if (channel === 2) sampledGlints.add(item.part.joint.dir);
+          front[idx] = (i + 1) * 4 + channel;
         });
       }
       if (detail && !ms) {
@@ -226,7 +269,11 @@ export function reviewFigure(
       if (pose.blink < 0.6) {
         if (!close.seen('white', dir, 1))
           warn('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
-        if (!close.seen('white', dir, 2))
+        if (
+          !close.seen('white', dir, 2) &&
+          !findings.has('light' + dir) &&
+          (sampledGlints.has(dir) || !glintInEye(posed, dir, page, region))
+        )
           warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
       } else if (pose.blink === 1 && !close.seen('blink', dir))
         warn('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');

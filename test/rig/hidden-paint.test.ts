@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hiddenMask, applyHiddenPaint } from '../../src/rig/agent/hidden-paint';
+import { hiddenMask, hiddenPixels, applyHiddenPaint } from '../../src/rig/agent/hidden-paint';
 import { canvas, pixels } from '../../src/rig/artwork';
 import { start } from '../../src/rig/document';
 import { structure, type Layer, type Page } from '../../src/rig/rig';
@@ -99,12 +99,14 @@ test('only opaque overlap in the actual neutral stack is writable, including at 
     const { layers } = work.page;
     const before = layers.map((l) => pixels(l.texture));
     const mask = pixels(hiddenMask(work, 'p0', ['p1']));
+    const writable = hiddenPixels(work, 'p0', ['p1']);
     assert.equal(mask.width, 96);
     assert.equal(mask.height, 72);
     const white = (x: number, y: number) => mask.data[(y * mask.width + x) * 4];
     for (let i = 0; i < mask.data.length; i += 4) {
       const c = mask.data[i];
       assert.ok(c === 0 || c === 255);
+      assert.equal(writable[i / 4] * 255, c);
       assert.equal(mask.data[i + 1], c);
       assert.equal(mask.data[i + 2], c);
       assert.equal(mask.data[i + 3], 255);

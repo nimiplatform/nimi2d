@@ -201,3 +201,43 @@ test('an inward hand hidden behind clothing is reported separately from the uppe
     /左手/,
   );
 });
+
+// The one-pixel source highlight at (308, 241) falls between the sample
+// centres of a whole-face review. The actual eyelid shares the gaze warp.
+function smallEye(cover: 'none' | 'upper' | 'over' | 'front', x = 308, colour = 230) {
+  const layers: Layer[] = [];
+  const add = (name: string, x: number, y: number, w: number, h: number, value: number) => {
+    const data = ink(w, h, value);
+    const texture = {
+      width: w,
+      height: h,
+      getContext: () => ({ getImageData: () => data }),
+    } as unknown as HTMLCanvasElement;
+    layers.push({ id: 'p' + layers.length, name, x, y, w, h, texture });
+  };
+  add('face', 200, 72, 400, 390, 160);
+  add('eye_R_sclera', 299, 238, 20, 9, 246);
+  add('eye_R_iris', 304, 238, 9, 7, 32);
+  if (colour >= 0) add('eye_R_highlight', x, 241, 1, 1, colour);
+  if (cover !== 'none') {
+    add('eye_R_lash', 299, 237, 20, cover === 'over' ? 12 : 2, 20);
+    add('eye_R_closed', 299, 243, 20, 1, 20);
+  }
+  if (cover === 'front') add('hair', 285, 211, 46, 61, 18);
+  return check({ w: 800, h: 600, layers, warnings: [] }, [
+    { kind: 'motion', motion: { ...defaultMotion, gaze: 1, turn: 0.6 } },
+  ]).join();
+}
+
+test('a tiny glint contributes through the iris warp with and without a separate eyelid', () => {
+  assert.doesNotMatch(smallEye('none'), /右眼高光/);
+  assert.doesNotMatch(smallEye('upper'), /右眼高光/);
+});
+
+test('the local check cannot reveal covered ink, relocate a glint or accept missing contrast', () => {
+  assert.match(smallEye('over'), /右眼高光/);
+  assert.match(smallEye('front'), /右眼高光/);
+  assert.match(smallEye('none', 301), /右眼高光/);
+  assert.match(smallEye('none', 308, 32), /右眼高光/);
+  assert.match(smallEye('none', 308, -1), /右眼缺少独立高光/);
+});

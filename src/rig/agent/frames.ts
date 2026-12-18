@@ -4,6 +4,8 @@ import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
 import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
+import { inspectExposure } from './exposure';
+import type { Active } from '../project';
 
 type Part = Figure['parts'][number];
 type Focus = 'all' | 'face' | 'chest';
@@ -131,22 +133,28 @@ export type Preview = (frame: Uint8Array<ArrayBuffer>, name?: string, details?: 
 
 export const playback = [0, 807, 890, 1460, 2220, 3200];
 
+export function motionDetails(work: Active, original: HTMLCanvasElement) {
+  const overlaps: Overlap[] = [];
+  const seams = inspectSeams(work.figure, overlaps);
+  const matte = inspectMatte(work.figure, original);
+  const revealed = inspectExposure(work);
+  return { seams, matte, revealed, overlaps, contacts: [...seams, ...matte, ...revealed] };
+}
+
 export async function reviewMotion(
-  figure: Figure,
+  work: Active,
   original: HTMLCanvasElement,
   show?: Preview,
   focus: Focus = 'all',
   times = playback,
 ) {
-  const overlaps: Overlap[] = [];
-  const seams = inspectSeams(figure, overlaps);
-  const matte = inspectMatte(figure, original);
-  const sample = await filmstrip(figure, focus, times, undefined, undefined, {
+  const details = motionDetails(work, original);
+  const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
     original,
-    contacts: [...seams, ...matte],
+    contacts: details.contacts,
     show,
   });
-  return { seams, matte, sample, overlaps };
+  return { ...details, sample };
 }
 
 export async function filmstrip(

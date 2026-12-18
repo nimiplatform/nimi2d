@@ -73,8 +73,36 @@ function disposition(error: unknown) {
   return 'unknown';
 }
 
+const parameterIssues = new Map([
+  ['tool_calls.parameters', '格式不符'],
+  ['tool_calls.parameters.type', '类型不符'],
+  ['tool_calls.parameters.required', '缺少必要内容'],
+  ['tool_calls.parameters.additionalProperties', '包含多余字段'],
+  ['tool_calls.parameters.pattern', '写法不符'],
+  ['tool_calls.parameters.minLength', '文字过短'],
+  ['tool_calls.parameters.maxLength', '文字过长'],
+  ['tool_calls.parameters.minItems', '选择的项目太少'],
+  ['tool_calls.parameters.maxItems', '选择的项目过多'],
+  ['tool_calls.parameters.minimum', '数值过小'],
+  ['tool_calls.parameters.maximum', '数值过大'],
+  ['tool_calls.parameters.enum', '包含不支持的选项'],
+  ['tool_calls.parameters.const', '给定的值不符合要求'],
+]);
+function proposalError(problem: string) {
+  return '制作指令' + problem + '，没有执行这一步。';
+}
+
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
+  if (reasonCode(error) === 'ai-output-invalid') {
+    const diagnostic = (error as { diagnostic?: { layer?: string; field?: string } }).diagnostic;
+    const issue = diagnostic?.layer === 'wire_decode' && parameterIssues.get(diagnostic.field ?? '');
+    if (issue)
+      return (
+        proposalError(issue) +
+        (disposition(error) === 'unknown' ? '云端结果未确认，仍可能计费，请先核对用量。' : '')
+      );
+  }
   if (disposition(error) === 'exhausted')
     return '模型用完了这一步的输出额度，没能给出完整指令。工程未改动，这一步仍可能计费。';
   if (disposition(error) === 'unknown') {
@@ -301,7 +329,16 @@ async function transcript(
     if (message.role === 'system') continue;
     if (message.role === 'assistant') {
       if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-        history.push('模型请求未完成，请以最后一次实际工具结果为准。');
+        // A new author-authorized decision may correct a rejected proposal.
+        // Never copy provider text or reconstruct the rejected arguments.
+        const previous = Array.from(parameterIssues.values()).find(
+          (m) => message.errorMessage === proposalError(m),
+        );
+        history.push(
+          previous
+            ? proposalError(previous) + '请按工具声明修正，检查后再提交。'
+            : '模型请求未完成，请以最后一次实际工具结果为准。',
+        );
         continue;
       }
       const items: NimiLocalAppTextTurnItem[] = [];

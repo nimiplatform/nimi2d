@@ -290,6 +290,38 @@ test('saved artwork can be inspected on a separate budget without reopening the 
   assert.equal(submits.length, 0);
 });
 
+test('a new review never grants undo of the author’s history and rejects stale revision numbers', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const original = await candidate();
+  await job.checkpoint(original, true);
+  assert.equal(available(job, 'undo_edit'), false);
+  const next = await revise(original, [{ kind: 'motion', motion: { ...defaultMotion, arm: 0.2 } }]);
+  await job.checkpoint(next, true, { undoable: true, drawings: 1 });
+  const restored = await reopen();
+  assert.equal(available(restored, 'undo_edit'), true);
+  const rejection = await invoke(restored, choice, 3, 'undo_edit', { take: 1, reason: '撤回试色' });
+  assert.ok(rejection.isError);
+  const unchanged = (await reopen()).current;
+  assert.deepEqual(unchanged.candidate, job.current.candidate);
+  assert.equal(unchanged.drawings, 1);
+  await restored.checkpoint(next, true);
+  assert.equal(available(await reopen(), 'undo_edit'), false);
+  assert.equal(submits.length, 0);
+});
+
+test('local findings keep a take in review without discarding the visual report', async () => {
+  const { job, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  const report = '转身时手背有一条缝。建议先核对手腕。';
+  assert.equal(await job.finish('ready', report, ['原画需对照。', '原画需对照', '检查袖口']), 'review');
+  const r = (await reopen()).current;
+  assert.equal(r.result, report);
+  assert.deepEqual(r.findings, ['原画需对照', '检查袖口']);
+  assert.equal(await job.finish('review', report, []), 'review');
+  assert.equal((await reopen()).current.findings, undefined);
+  assert.equal(submits.length, 0);
+});
+
 test('a review with only delivery left can authorize corrections without buying another drawing', async () => {
   const { job, reopen, submits } = await session();
   await job.checkpoint(await candidate(), true);

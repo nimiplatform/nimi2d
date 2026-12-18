@@ -85,6 +85,7 @@ export function bottomContact({ page, parts }: Drawing) {
 
   const runs: Span[] = [];
   const targets = new Map<string, Hem>();
+  let visibleTrunk = 0;
   for (let x = 0; x < w; ) {
     if (!top[x]) {
       x++;
@@ -99,6 +100,7 @@ export function bottomContact({ page, parts }: Drawing) {
       if (ink[last + x] === 2) {
         support++;
         if (parts[i].joint.role === 'body') visible++;
+        if (parts[i].layer === trunk) visibleTrunk++;
       }
       front.add(i);
       x++;
@@ -122,7 +124,10 @@ export function bottomContact({ page, parts }: Drawing) {
       });
     }
   }
-  if (!runs.length) return;
+  // One continuous costume can branch before the frame cuts through it.
+  // Its visible branches still establish a crop, but they do not define
+  // a continuous surface that could bridge the intentional opening.
+  if (!runs.length && visibleTrunk < Math.max(2, widest / 2)) return;
 
   // Keep one texel of contact. Two moving neighbours must share the
   // available slip rather than each consuming the entire overlap.

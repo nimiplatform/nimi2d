@@ -4,7 +4,7 @@ import type { Layer } from '../../src/rig/rig';
 import { classify } from '../../src/rig/rig';
 import { neutral, poseMesh, structure, type Redraw } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
-import { eyeLayers, mouthLayers } from '../../src/rig/agent/features';
+import { eyeLayers, irisLayers, mouthLayers } from '../../src/rig/agent/features';
 
 // This node-only canvas boundary copies actual pixels. Check the complete
 // layer masks rather than just their labels or a nonempty data URL.
@@ -105,6 +105,35 @@ test('both views keep real off-center iris ink, the sclera under every pupil pix
     scan(light, (x, y, rgba) => reflections.push([x, y, ...rgba]));
     assert.deepEqual(reflections, [[box.x + center - 2, box.y + 7, ...glint]]);
     assert.ok(layers[4].h < box.h);
+  }
+});
+
+test('a local iris selection reuses real ink, respects the opening and cannot generate a reflection', () => {
+  for (const lit of [false, true]) {
+    const source = eye(25, lit);
+    const [white] = eyeLayers(source, box, 'L');
+    const hint = { x: 24, y: 11, w: 13, h: 11 };
+    const parts = irisLayers(source, white, hint, 'L');
+    assert.deepEqual(
+      parts.map((p) => classify(p.name)),
+      lit ? ['white', 'iris', 'light'] : ['white', 'iris'],
+    );
+    const aperture = new Set<string>();
+    scan(white, (x, y) => aperture.add(x + ',' + y));
+    const visible = new Map<string, number[]>();
+    for (const part of parts)
+      scan(part, (x, y, rgba) => {
+        assert.ok(aperture.has(x + ',' + y));
+        visible.set(x + ',' + y, rgba);
+      });
+    assert.equal(visible.size, aperture.size);
+    assert.deepEqual(visible.get('28,14'), lit ? glint : gaze);
+    for (const [point, rgba] of visible) {
+      const [x, y] = point.split(',').map(Number);
+      assert.deepEqual([...source.getContext('2d')!.getImageData(x, y, 1, 1).data], rgba);
+    }
+    assert.throws(() => irisLayers(source, white, { ...hint, x: 5 }, 'L'));
+    assert.throws(() => irisLayers(source, white, { ...hint, w: box.w }, 'L'));
   }
 });
 
