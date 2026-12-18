@@ -38,6 +38,7 @@ import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe } from './fringe';
 import { previewPaint } from './paint-preview';
+import { recoverOpenings } from './openings';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
 
@@ -149,6 +150,13 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'keep_patch')
     return !!job.paintReview && job.paintReview.task === r.steps.at(-1)?.task && r.maxCalls - r.calls >= 3;
   // Preview, accept, inspect the changed take and finish.
+  if (name === 'recover_original')
+    return (
+      remaining >= 4 &&
+      r.candidate.fitted &&
+      job.revealed?.digest === r.candidate.digest &&
+      !!job.revealed?.masks.size
+    );
   if (name === 'patch_layer') return remaining >= 4;
   if (name === 'refine_edges')
     return (
@@ -281,7 +289,8 @@ export function productionTools(
     const review =
       view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times) : undefined;
     const report = review ?? (detail ? motionDetails(work, source) : undefined);
-    if (report && candidate) job.revealed = { digest: candidate.digest, areas: report.revealed };
+    if (report && candidate)
+      job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
     const spot = detail ? report?.contacts[detail - 1] : undefined;
     if (detail && !spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
     const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, spot?.bounds));
@@ -303,6 +312,7 @@ export function productionTools(
         seams: report?.seams ?? inspectSeams(work.figure),
         matte: report?.matte,
         revealed: report?.revealed,
+        openings: report?.openings,
         overlaps: report?.overlaps,
         fringe: edgeOptions(job, work, source),
         detail,
@@ -888,7 +898,7 @@ export function productionTools(
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
       layers: opt(arr(id, { minItems: 1, maxItems: 64 })),
-      detail: opt(int({ minimum: 1, maximum: 14 })),
+      detail: opt(int({ minimum: 1, maximum: 18 })),
       reason,
     }),
     execute: ({ focus, times, layers, reason, detail }, api) =>
@@ -1091,6 +1101,86 @@ export function productionTools(
         return save(await revise(w, changes));
       }),
   });
+  async function comparePatch(
+    task: number,
+    id: string,
+    base: Active,
+    proposed: Active,
+    requireVisible: boolean,
+  ): Promise<Result> {
+    const revealed = job.revealed;
+    const change = await previewPaint(
+      base.figure,
+      proposed.figure,
+      id,
+      revealed?.digest === job.current.candidate?.digest ? revealed?.areas : undefined,
+    );
+    signal.throwIfAborted();
+    if (!change && requireVisible) throw new ToolProblem('试放中未看到这笔修改，未保存。请检查图层和遮挡。');
+    const layer = part(base, id).name.slice(0, 64);
+    if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
+    const { sample, ms, rest, motion } = change;
+    const previewId = offerPatch(task, id, base, proposed);
+    show?.(sample, '原画笔触对照');
+    return {
+      step: '试放 · ' + layer + (rest.pixels ? '（静止画面也有变化）' : ''),
+      text: {
+        take: job.current.candidate!.number,
+        layer: id,
+        applied: false,
+        rest,
+        motionChanges: motion,
+        ms,
+        rows: ['at rest', ms + ' ms', 'visible layers BEFORE editing: rest, motion, key'],
+        owners: change.owners,
+        source:
+          'sourceXYWH gives the unposed paint bounds sampled from each visible layer in those two crops. Grey has no certain attribution. Never erase a whole box. If the unwanted mark belongs to another layer, discard this edit.',
+        columns: ['current', 'proposed', 'changed pixels'],
+        coverage:
+          'lostCoveragePx and addedCoveragePx measure lost and gained alpha separately. clearedPx counts opaque pixels turned fully transparent. Check moving gaps even if rest barely changed.',
+        outside: 'Number of changes outside this crop. Inspect the full take after applying.',
+        previewId,
+        ...plots(base.figure),
+      },
+      sample,
+      preview:
+        previewId !== undefined
+          ? 'Nothing changed yet. If real contours or texture would be lost, abandon this preview by choosing another tool. Only keep_patch on this previewId and layer next can save it.'
+          : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
+    };
+  }
+  const recover = defineTool({
+    name: 'recover_original',
+    description:
+      'Preview missing foreground paint in a stationary prop. Pick detail numbers from openings on ONE layer in the current take. Restore only what is present in the original and missing in the cut. Leave actual openings that show the background clear. Compare before using keep_patch.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      id,
+      details: arr(int({ minimum: 1, maximum: 18 }), { minItems: 1, maxItems: 4 }),
+    }),
+    execute: ({ take: version, id, details }, api) =>
+      act(api.taskId, '对照原画中缺少的部分', async () => {
+        const { candidate } = job.current;
+        const seen = job.revealed;
+        if (
+          !candidate?.fitted ||
+          candidate.number !== version ||
+          seen?.digest !== candidate.digest ||
+          !seen.masks.size ||
+          new Set(details).size !== details.length
+        )
+          throw new ToolProblem('请先看当前版本的局部对照，只选一次要补回的区域。');
+        const cuts = details.map((n) => {
+          const cut = seen.masks.get(n);
+          if (cut?.layer !== id) throw new ToolProblem('请只选当前图层对照中标出的空缺。');
+          return cut;
+        });
+        const base = await current();
+        job.paintReview = undefined;
+        const proposed = await recoverOpenings(base, source, part(base, id), cuts);
+        return comparePatch(api.taskId, id, base, proposed, true);
+      }),
+  });
   const paint = defineTool({
     name: 'patch_layer',
     description:
@@ -1143,47 +1233,7 @@ export function productionTools(
           covers,
           preserveTone,
         });
-        const revealed = job.revealed;
-        const change = await previewPaint(
-          base.figure,
-          proposed.figure,
-          id,
-          revealed?.digest === job.current.candidate?.digest ? revealed?.areas : undefined,
-        );
-        signal.throwIfAborted();
-        if (!change && (mode === 'restore' || sampleOffset))
-          throw new ToolProblem('试放没有看到取样笔触，未保存。请检查图层和遮挡。');
-        const layer = target.name.slice(0, 64);
-        if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
-        const { sample, ms, rest, motion } = change;
-        const previewId = offerPatch(api.taskId, id, base, proposed);
-        show?.(sample, '原画笔触对照');
-        return {
-          step: '试放 · ' + layer + (rest.pixels ? '（静止画面也有变化）' : ''),
-          text: {
-            take: job.current.candidate!.number,
-            layer: id,
-            applied: false,
-            rest,
-            motionChanges: motion,
-            ms,
-            rows: ['at rest', ms + ' ms', 'visible layers BEFORE editing: rest, motion, key'],
-            owners: change.owners,
-            source:
-              'sourceXYWH gives the unposed paint bounds sampled from each visible layer in those two crops. Grey has no certain attribution. Never erase a whole box. If the unwanted mark belongs to another layer, discard this edit.',
-            columns: ['current', 'proposed', 'changed pixels'],
-            coverage:
-              'lostCoveragePx and addedCoveragePx measure lost and gained alpha separately. clearedPx counts opaque pixels turned fully transparent. Check moving gaps even if rest barely changed.',
-            outside: 'Number of changes outside this crop. Inspect the full take after applying.',
-            previewId,
-            ...plots(base.figure),
-          },
-          sample,
-          preview:
-            previewId !== undefined
-              ? 'Nothing changed yet. If real contours or texture would be lost, abandon this preview by choosing another tool. Only keep_patch on this previewId and layer next can save it.'
-              : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
-        };
+        return comparePatch(api.taskId, id, base, proposed, mode === 'restore' || !!sampleOffset);
       }),
   });
   const keep = defineTool({
@@ -1411,6 +1461,7 @@ export function productionTools(
         adjust,
         split,
         paint,
+        recover,
         keep,
         hold,
         refineEdges,

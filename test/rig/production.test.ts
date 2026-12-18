@@ -504,6 +504,35 @@ test('a proposed repair cannot pass off its own claims as confirmed progress', a
   assert.equal(available(job, 'patch_layer'), false);
 });
 
+test('source recovery is bound to the observed take, layer and decision budget', async () => {
+  const { job, choice, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  const saved = job.current.candidate!;
+  job.unbound = [];
+  assert.equal(available(job, 'recover_original'), false);
+  job.revealed = {
+    digest: saved.digest,
+    areas: [],
+    masks: new Map([[4, { layer: 'p0', bounds: [1, 2, 3, 4], texels: Uint32Array.of(3) }]]),
+  };
+  assert.equal(available(job, 'recover_original'), true);
+  for (const [id, take, details] of [
+    ['p1', saved.number, [4]],
+    ['p0', saved.number + 1, [4]],
+    ['p0', saved.number, [4, 4]],
+    ['p0', saved.number, [8]],
+  ] as const) {
+    const refusal = await invoke(job, choice, 3, 'recover_original', { id, take, details });
+    assert.ok(refusal.isError);
+    assert.equal(job.paintReview, undefined);
+  }
+  assert.deepEqual((await reopen()).current.candidate, saved);
+  assert.equal(available(await reopen(), 'recover_original'), false);
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'recover_original'), false);
+  assert.deepEqual(submits, []);
+});
+
 test('a paint comparison never authorizes a stale patch after reopening or switching layers', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();
@@ -759,7 +788,10 @@ test('a new eye study starts from the saved cut without resolving or replaying a
     .snapshot()
     .tools();
   const paint = tools.find((t) => t.tool.name === 'paint_open_eyes')!.tool;
-  assert.deepEqual(Object.keys(paint.parameters.properties).sort(), ['viewerLeft', 'viewerRight']);
+  assert.ok('properties' in paint.parameters);
+  const fields = paint.parameters.properties;
+  assert.ok(fields && typeof fields === 'object');
+  assert.deepEqual(Object.keys(fields).sort(), ['viewerLeft', 'viewerRight']);
 });
 
 test('leave a decision to inspect the last repaired take before finishing, including after a artist-approved drawing', async () => {

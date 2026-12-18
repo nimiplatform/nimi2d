@@ -17,7 +17,7 @@ export interface Underlap {
 // for solid paint. Only transparent interiors with pigment on all sides
 // are candidates. Existing strokes, even translucent ones, stay intact.
 const solid = 224;
-function holes({ data, width: w, height: h }: ImageData) {
+export function enclosedGaps({ data, width: w, height: h }: ImageData) {
   const n = w * h;
   const mark = new Uint8Array(n),
     queue = new Uint32Array(n);
@@ -61,7 +61,7 @@ function inspect(figure: Figure, part: Part, requested?: string[]) {
   if (!covers.some(Boolean)) return;
   const image = pixels(layer.texture);
   const { width, height } = image;
-  const mask = holes(image);
+  const mask = enclosedGaps(image);
   if (!mask.some(Boolean)) return;
 
   // The draw index intentionally omits empty triangles. Restore the full

@@ -4,8 +4,9 @@ import type { Figure, Stage } from '../stage';
 import type { MatteRisk } from './matte';
 import type { SeamRisk } from './seams';
 import type { Exposure } from './exposure';
+import type { Opening } from './openings';
 
-export type Contact = SeamRisk | MatteRisk | Exposure;
+export type Contact = SeamRisk | MatteRisk | Exposure | Opening;
 
 // Compare the same place at a fixed scale. Recentring on the hand at each
 // time would hide exactly how far it travels relative to a held object.

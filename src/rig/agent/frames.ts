@@ -2,6 +2,7 @@ import { canvas, pixels, tint } from '../artwork';
 import { duration, poseMesh, sample, neutral, eyeTimes, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
+import { inspectOpenings, type Opening } from './openings';
 import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
 import { inspectExposure } from './exposure';
@@ -34,14 +35,12 @@ export function armResponse(figure: Figure) {
 // even when a later edit moved the eye as a group.
 export function inspectLayers(figure: Figure): LayerInfo[] {
   return figure.parts.flatMap((part) =>
-    [part, ...(part.lens ?? [])].map(
-      ({ layer, joint }): LayerInfo => ({
-        id: layer.id,
-        name: layer.name,
-        role: joint.role,
-        bounds: [layer.x, layer.y, layer.w, layer.h],
-      }),
-    ),
+    [part, ...(part.lens ?? [])].map(({ layer, joint }): LayerInfo => ({
+      id: layer.id,
+      name: layer.name,
+      role: joint.role,
+      bounds: [layer.x, layer.y, layer.w, layer.h],
+    })),
   );
 }
 
@@ -153,7 +152,24 @@ export function motionDetails(work: Active, original: HTMLCanvasElement) {
   const seams = inspectSeams(work.figure, overlaps);
   const matte = inspectMatte(work.figure, original);
   const revealed = inspectExposure(work);
-  return { seams, matte, revealed, overlaps, contacts: [...seams, ...matte, ...revealed] };
+  const contacts: Contact[] = [...seams, ...matte, ...revealed];
+  const cuts = inspectOpenings(work, original);
+  const openings: Opening[] = cuts.map(({ layer, bounds, texels }, i) => ({
+    layer,
+    bounds,
+    pixels: texels.length,
+    ms: 1460,
+    detail: contacts.length + i + 1,
+  }));
+  return {
+    seams,
+    matte,
+    revealed,
+    overlaps,
+    openings,
+    masks: new Map(openings.map((o, i) => [o.detail, cuts[i]])),
+    contacts: [...contacts, ...openings],
+  };
 }
 
 export async function reviewMotion(

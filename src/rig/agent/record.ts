@@ -9,6 +9,7 @@ import { pack, unpack } from '../document';
 import { prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import type { Exposure } from './exposure';
+import type { Cutout } from './openings';
 
 const index = 'rig/production/index/';
 const receiptPath = (id: string) => index + id + '.json';
@@ -155,7 +156,7 @@ export class Production {
   // A comparison can be accepted only in the turn immediately after viewing it.
   // Resuming a job reopens the saved candidate, never an unapproved texture.
   paintReview?: { task: number; layer: string; base: Active; proposed: Active };
-  revealed?: { digest: string; areas: Exposure[] };
+  revealed?: { digest: string; areas: Exposure[]; masks: Map<number, Cutout> };
   mapReview?: {
     id: string;
     digest: string;
