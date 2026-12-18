@@ -17,7 +17,7 @@ Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named 
 
 - Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
 - Use **图层** for binding, pivots and stacking order. Select a region or sample a color to protect skin in a shared layer. Under **重绘**, open layered artwork of the same aspect ratio to replace one layer or add a missing part in front of or behind it. Preview the change before applying. Keep the source for vector edits because the project stores the accepted pixels.
-- Choose **保存** to save on this device. Export an editable NRIG to retain the source, bindings and history. Export a GLB for playback. Compatible players can drive the mouth during speech.
+- Choose **保存** to save on this device. Export an editable NRIG to retain the source, bindings and history. The GLB includes the animation and a transparent cover of the character at rest with your current colors and contours. Compatible players can drive the mouth during speech.
 
 Studio runs without Cubism Core. Proprietary editor projects are unsupported.
 

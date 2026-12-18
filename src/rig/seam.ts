@@ -14,6 +14,7 @@ export function rasterize(
   width: number,
   height: number,
   paint: (target: number, source: number) => void,
+  minAlpha = 100,
 ) {
   const { x: left, y: top } = region;
   const w = width,
@@ -46,7 +47,7 @@ export function rasterize(
         const row = Math.min(image.height - 1, Math.floor(v * image.height));
         const col = Math.min(image.width - 1, Math.floor(u * image.width));
         const sample = row * image.width + col;
-        if (image.data[sample * 4 + 3] >= 100) paint(y * w + x, sample);
+        if (image.data[sample * 4 + 3] >= minAlpha) paint(y * w + x, sample);
       }
   }
 }

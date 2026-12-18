@@ -1,7 +1,7 @@
 import type { Basis } from './document';
 import { parseGLB } from '../glb';
 import * as THREE from 'three';
-import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from './seam';
+import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
 import {
   type Layer,
@@ -510,6 +510,47 @@ export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
   return { mesh, track };
 }
 
+// Rasterize the finished surfaces at rest, independent of selection, camera
+// and playback. Sample twice the output size to keep narrow strokes legible.
+function cover(f: Figure) {
+  const size = 1024;
+  const side = Math.max(f.page.w, f.page.h);
+  const frame = { x: (f.page.w - side) / 2, y: (f.page.h - side) / 2, w: side, h: side };
+  const painted = new Uint16Array(size * size);
+  const result = new ImageData(size, size);
+  const dest = result.data;
+  for (const [i, part] of f.parts.entries()) {
+    const { mesh, layer, joint, map } = part;
+    const xy = poseMesh(mesh, layer, joint, neutral, f.structure.motion.leftCorrection);
+    const image = pixels(map);
+    const src = image.data;
+    rasterize(
+      { mesh, xy, image },
+      frame,
+      size,
+      size,
+      (index, source) => {
+        // Shared triangle edges must not composite a translucent pixel twice.
+        if (painted[index] === i + 1) return;
+        painted[index] = i + 1;
+        const d = 4 * index,
+          s = 4 * source;
+        const alpha = src[s + 3],
+          behind = dest[d + 3] * (1 - alpha / 255);
+        for (let c = 0; c < 3; c++)
+          dest[d + c] = (src[s + c] * alpha + dest[d + c] * behind) / (alpha + behind);
+        dest[d + 3] = alpha + behind;
+      },
+      1,
+    );
+  }
+  const full = canvas(size, size),
+    small = canvas(size / 2, size / 2);
+  full.getContext('2d')!.putImageData(result, 0, 0);
+  small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height);
+  return Uint8Array.from(atob(small.toDataURL('image/png').split(',')[1]), (c) => c.charCodeAt(0));
+}
+
 export async function exportGLB(f: Figure) {
   if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
@@ -525,7 +566,7 @@ export async function exportGLB(f: Figure) {
     const motion = new THREE.AnimationClip('Listening', duration / 1000, tracks);
     const result = await new GLTFExporter().parseAsync(scene, { binary: true, animations: [motion] });
     if (!(result instanceof ArrayBuffer)) throw new Error('无法生成独立 GLB');
-    return finishTextures(result);
+    return finishTextures(result, cover(f));
   } finally {
     surfaces.forEach(release);
   }
@@ -535,11 +576,12 @@ export async function exportGLB(f: Figure) {
 // identical takes can otherwise acquire different content hashes. Keep the
 // mesh data intact and write textures in image order, excluding padding
 // after IEND from each view length.
-export function finishTextures(result: ArrayBuffer) {
+export function finishTextures(result: ArrayBuffer, thumbnail: Uint8Array) {
   const bytes = new Uint8Array(result);
   const doc = parseGLB(bytes) as {
-    images: { bufferView: number }[];
-    bufferViews: { byteOffset: number; byteLength: number }[];
+    images: { bufferView: number; mimeType: string; name?: string }[];
+    buffers: { byteLength: number }[];
+    bufferViews: { buffer: number; byteOffset: number; byteLength: number }[];
   };
   const jsonLength = new DataView(result).getUint32(12, true);
   const dataStart = 28 + jsonLength;
@@ -562,8 +604,15 @@ export function finishTextures(result: ArrayBuffer) {
     offset += Math.ceil(content.length / 4) * 4;
   }
   if (dataStart + offset !== bytes.length) throw new Error('纹理数据与文件长度不符');
+  const thumbnailOffset = offset;
+  doc.images.push({ name: 'thumbnail', mimeType: 'image/png', bufferView: doc.bufferViews.length });
+  doc.bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: thumbnail.length });
+  offset += Math.ceil(thumbnail.length / 4) * 4;
+  doc.buffers[0].byteLength = offset;
   const json = new TextEncoder().encode(JSON.stringify(doc));
   const padded = Math.ceil(json.length / 4) * 4;
+  if (28 + padded + offset > 64 * 1024 * 1024)
+    throw new Error('含封面的 GLB 超过 64 MiB，请缩小原画后再导出。');
   const aligned = new Uint8Array(28 + padded + offset);
   aligned.set(bytes.subarray(0, 20));
   const header = new DataView(aligned.buffer);
@@ -572,7 +621,9 @@ export function finishTextures(result: ArrayBuffer) {
   aligned.fill(0x20, 20, 20 + padded);
   aligned.set(json, 20);
   aligned.set(bytes.subarray(dataStart - 8, dataStart + meshLength), 20 + padded);
+  header.setUint32(20 + padded, offset, true);
   for (const [i, { content }] of images.entries())
     aligned.set(content, 28 + padded + doc.bufferViews[first + i].byteOffset);
+  aligned.set(thumbnail, 28 + padded + thumbnailOffset);
   return aligned.buffer;
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
 import { bakePart, bakeSurface, finishTextures } from '../../src/rig/stage';
 import { parseGLB } from '../../src/glb';
+import { rasterize } from '../../src/rig/seam';
 import {
   mouthReviewTime,
   mouthWeight,
@@ -179,7 +180,20 @@ test('small-opening correction keeps the transition visible and cannot leak a hi
   assert.equal(mouthWeight('mouth', { ...opening, reduceLipOverlap: true }), opening.mouth);
 });
 
-test('async texture completion order cannot change the work digest or attach a PNG to the wrong mesh', () => {
+test('a translucent stroke is visible in the cover without masking a binding gap', () => {
+  const image = { width: 1, height: 1, data: Uint8ClampedArray.of(90, 80, 70, 24) };
+  const mesh = { uv: [0, 0, 1, 0, 0, 1], rest: [0, 0, 2, 0, 0, 2], triangles: [0, 1, 2] };
+  const xy = new Float32Array(mesh.rest);
+  const area = { x: 0, y: 0, w: 2, h: 2 };
+  const samples: number[] = [];
+  const paint = (i: number) => samples.push(i);
+  rasterize({ mesh, xy, image }, area, 2, 2, paint);
+  assert.deepEqual(samples, []);
+  rasterize({ mesh, xy, image }, area, 2, 2, paint, 1);
+  assert.ok(samples.includes(0));
+  assert.ok(!samples.includes(3));
+});
+test('the independent PNG cover preserves texture indices and stable bytes across encoder completion order', () => {
   const inks = [
     Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4AWNoAgIABRkCCRR+4mwAAAAASUVORK5CYII=',
@@ -203,6 +217,7 @@ test('async texture completion order cannot change the work digest or attach a P
       extensionsUsed: [],
       nodes: [{}],
       buffers: [{ byteLength: bin.length }],
+      textures: inks.map((_, source) => ({ source })),
       images: inks.map((_, i) => ({ bufferView: 1 + order.indexOf(i), mimeType: 'image/png' })),
       bufferViews: binary.map((block) => {
         const v = { buffer: 0, byteOffset: offset, byteLength: block.length };
@@ -224,18 +239,26 @@ test('async texture completion order cannot change the work digest or attach a P
     bin.copy(bytes, 28 + n);
     return Uint8Array.from(bytes).buffer;
   };
-  const a = Buffer.from(finishTextures(pack([0, 1]))),
-    b = Buffer.from(finishTextures(pack([1, 0])));
+  const cover = inks[0];
+  const a = Buffer.from(finishTextures(pack([0, 1]), cover)),
+    b = Buffer.from(finishTextures(pack([1, 0]), cover));
   assert.deepEqual(a, b);
   const offset = 28 + b.readUInt32LE(12);
   assert.deepEqual(b.subarray(offset, offset + 4), data);
   const doc = parseGLB(b) as {
     images: { bufferView: number }[];
+    textures: { source: number }[];
+    buffers: { byteLength: number }[];
     bufferViews: { byteOffset: number; byteLength: number }[];
   };
+  assert.deepEqual(doc.images.at(-1), { name: 'thumbnail', mimeType: 'image/png', bufferView: 3 });
+  assert.deepEqual(doc.textures, [{ source: 0 }, { source: 1 }]);
+  assert.equal(doc.buffers[0].byteLength, b.length - offset);
+  assert.equal(b.readUInt32LE(offset - 8), b.length - offset);
   for (const [index, image] of doc.images.entries()) {
     const view = doc.bufferViews[image.bufferView];
     const start = offset + view.byteOffset;
-    assert.deepEqual(b.subarray(start, start + view.byteLength), inks[index]);
+    assert.equal(start % 4, 0);
+    assert.deepEqual(b.subarray(start, start + view.byteLength), index === 2 ? cover : inks[index]);
   }
 });
