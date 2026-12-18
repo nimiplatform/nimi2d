@@ -117,6 +117,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     opened = 0;
   let task: AbortController | undefined;
   const candidateChecks: (() => void)[] = [];
+  // Changes are immutable within a proposal. Keep the author's exclusions
+  // when another clip is selected or an unrelated revision is committed.
+  const excluded = new Map<string, Set<number>>();
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
@@ -390,6 +393,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
+    if (!get('motion').hidden) notice('正在保存…');
     await present(await archive.save(next, session), sameView);
   }
   async function present(saved: OpenProject, sameView: boolean, submitted?: Motion) {
@@ -927,16 +931,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     panel.append(
       ...p.candidates.slice(panel.childElementCount).map((c) => {
+        const key = p.id + '/' + c.id;
+        const skipped = excluded.get(key) ?? new Set<number>();
+        excluded.set(key, skipped);
         const article = document.createElement('article'),
           heading = document.createElement('strong');
         heading.textContent = c.source + ' · ' + c.request;
         article.append(heading);
-        const boxes = c.changes.map((op) => {
+        const boxes = c.changes.map((op, i) => {
           const label = document.createElement('label'),
             description = document.createTextNode(''),
             check = document.createElement('input');
           check.type = 'checkbox';
-          check.checked = !conflict(current(), c, op);
+          check.checked = !skipped.has(i) && !conflict(current(), c, op);
           check.onchange = () => {
             if (viewed) show();
             checkEffects();
@@ -946,16 +953,20 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           return { check, description };
         });
         const choices = () => boxes.flatMap(({ check }, i) => (check.checked ? [i] : []));
-        function checkEffects(initial = false) {
+        let previous: (string | null | undefined)[] = [];
+        function checkEffects() {
           const warnings = review(c, choices());
           boxes.forEach(({ check, description }, i) => {
             const warning = warnings[i];
-            if (initial && warning) check.checked = false;
+            if (warning && warning !== previous[i]) check.checked = false;
+            if (check.checked) skipped.delete(i);
+            else skipped.add(i);
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
           });
+          previous = warnings;
           return warnings;
         }
-        checkEffects(true);
+        checkEffects();
         candidateChecks.push(checkEffects);
         const row = document.createElement('div');
         row.className = 'row';
@@ -971,19 +982,23 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           }),
           action('采用', () =>
             run(async () => {
+              if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
+              const effects = checkEffects();
               const ids = choices();
               if (!ids.length) throw new Error('请勾选要采用的修改。');
-              const effects = checkEffects();
               const warnings = ids.filter((i) => effects[i]).map((i) => boxes[i].description.data);
               if (warnings.length && !(await confirm('确认冲突项', warnings.join('\n')))) return;
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
               await commit(decide(session.project, c.id, ids, true));
+              excluded.delete(key);
             }),
           ),
           action('放弃', () =>
             run(async () => {
-              if (session?.project.current === p.current)
+              if (session?.project.current === p.current) {
                 await commit(decide(session.project, c.id, [], false));
+                excluded.delete(key);
+              }
             }),
           ),
         );
@@ -1335,9 +1350,15 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     };
     get('exports').onclick = () => get('exports').hidePopover();
     button('backup').onclick = () => {
-      const p = session!.project;
-      download(p.name + '.json', encode(p));
-      notice('工程包括手改、AI 指令和候选。请另存原始 VRM。');
+      const key = opened;
+      // Use the same queue as VRMA delivery so the backup includes an
+      // adoption, undo or rename still waiting for storage acknowledgement.
+      void run(async () => {
+        if (!session || key !== opened) throw new Error('已切换工程，请重新选择要导出的工程。');
+        const p = session.project;
+        download(p.name + '.json', encode(p));
+        notice('工程包括手改、AI 指令和候选。请另存原始 VRM。');
+      });
     };
     button('deliver').onclick = () =>
       run(async () => {
