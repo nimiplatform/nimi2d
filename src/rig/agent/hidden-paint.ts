@@ -127,6 +127,19 @@ export function hiddenPixels(work: Active, base: string, covers: string[]): Uint
 
 const noUnderpainting = '所选图层之间没有可安全补画的实色遮挡区域。';
 
+// Local samples already live on the layer's texture grid. Applying a
+// page-space mask directly would shift the stroke on a posed or scaled layer.
+export function hiddenSample(work: Active, base: string, covers: string[], sample: ImageData) {
+  const { raw, visit } = selection(work, base, covers);
+  if (sample.width !== raw.width || sample.height !== raw.height) throw new Error('取样尺寸与原图层不符。');
+  visit((_, texel) => {
+    const start = 4 * texel;
+    raw.data.set(sample.data.subarray(start, start + 3), start);
+    return true;
+  });
+  return raw;
+}
+
 export function hiddenMask(work: Active, base: string, covers: string[]): HTMLCanvasElement {
   const { w, h } = work.page;
   const { visit } = selection(work, base, covers);

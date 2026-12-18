@@ -30,9 +30,28 @@ test('use the latest composite and include erased, translucent and newly painted
   assert.equal(changes.pixels, 3);
   assert.equal(changes.maxDelta, 174);
   assert.deepEqual(changes.bounds, [2, 3, 8, 4]);
-  assert.deepEqual([...changes.changed.keys()].filter((p) => changes.changed[p]), [34, 42, 69]);
+  assert.deepEqual(
+    [...changes.changed.keys()].filter((p) => changes.changed[p]),
+    [34, 42, 69],
+  );
   assert.deepEqual(current.data, previous);
   assert.deepEqual(proposed.data, next);
+});
+
+test('a new hole cannot be hidden by adding equal coverage elsewhere', () => {
+  const before = raster(8, 2),
+    after = raster(8, 2);
+  before.put(1, 0, [30, 30, 30, 255]);
+  before.put(5, 0, [20, 30, 40, 201]);
+  after.put(5, 0, [20, 30, 40, 150]);
+  after.put(2, 1, [30, 30, 30, 255]);
+  after.put(3, 1, [30, 30, 30, 51]);
+  for (const image of [before, after]) image.put(7, 0, [40, 20, image === before ? 0 : 230, 255]);
+  const change = paintChanges(before, after, { x: 0, y: 1, w: 4, h: 1 })!;
+  assert.equal(change.lostCoveragePx, 1.2);
+  assert.equal(change.addedCoveragePx, 1.2);
+  assert.equal(change.clearedPx, 1);
+  assert.equal(change.outside, 3);
 });
 
 test('a single alpha change has nonempty bounds, even at the canvas origin', () => {
@@ -48,28 +67,41 @@ test('a single alpha change has nonempty bounds, even at the canvas origin', () 
 });
 
 test('choose the most overlapping exposure on this layer and include the moving brush in the view', () => {
-  const box = paintFocus(800, 640, 'p1', [200, 210, 30, 25], [
-    { base: 'p2', ms: 800, restBounds: [200, 210, 30, 25], bounds: [270, 160, 30, 25] },
-    { base: 'p1', ms: 840, restBounds: [225, 210, 22, 25], bounds: [220, 230, 22, 25] },
-    { base: 'p1', ms: 890, restBounds: [200, 210, 21, 25], bounds: [310, 140, 21, 25] },
-  ]);
+  const box = paintFocus(
+    800,
+    640,
+    'p1',
+    [200, 210, 30, 25],
+    [
+      { base: 'p2', ms: 800, restBounds: [200, 210, 30, 25], bounds: [270, 160, 30, 25] },
+      { base: 'p1', ms: 840, restBounds: [225, 210, 22, 25], bounds: [220, 230, 22, 25] },
+      { base: 'p1', ms: 890, restBounds: [200, 210, 21, 25], bounds: [310, 140, 21, 25] },
+    ],
+  );
   assert.equal(box.ms, 890);
   assert.ok(box.x <= 200 && box.y <= 140);
   assert.ok(box.x + box.w >= 340 && box.y + box.h >= 235);
 });
 
 test('an unrelated or touching exposure cannot choose the frame and a clipped view stays inside the canvas', () => {
-  const box = paintFocus(300, 220, 'p1', [285, 200, 15, 20], [
-    { base: 'p2', ms: 800, restBounds: [285, 200, 15, 20], bounds: [110, 90, 15, 20] },
-    { base: 'p1', ms: 890, restBounds: [265, 200, 20, 20], bounds: [285, 200, 20, 20] },
-  ]);
+  const box = paintFocus(
+    300,
+    220,
+    'p1',
+    [285, 200, 15, 20],
+    [
+      { base: 'p2', ms: 800, restBounds: [285, 200, 15, 20], bounds: [110, 90, 15, 20] },
+      { base: 'p1', ms: 890, restBounds: [265, 200, 20, 20], bounds: [285, 200, 20, 20] },
+    ],
+  );
   assert.equal(box.ms, 1460);
   assert.equal(box.x + box.w, 300);
   assert.equal(box.y + box.h, 220);
 });
 
 test('full-frame differences remain counted even when a tiny brush preview excludes a distant mark', () => {
-  const current = raster(320, 210), proposed = raster(320, 210);
+  const current = raster(320, 210),
+    proposed = raster(320, 210);
   const focus = paintFocus(320, 210, 'p1', [90, 120, 8, 8], []);
   assert.equal(paintChanges(current, proposed, focus), undefined);
   proposed.put(91, 126, [50, 70, 80, 230]);

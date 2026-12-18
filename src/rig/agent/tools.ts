@@ -6,13 +6,13 @@ import {
 } from '@earendil-works/pi-durable';
 import { arr, bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { sha256 } from '../../glb';
-import { canvas, pixels, svgLayerBounds } from '../artwork';
+import { patch, PatchIssue } from './patch';
 import { cutPart, CutIssue } from '../cut';
 import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
-import { makeRedraw, strokeFrame } from '../redraw';
-import { type Operation, type Layer, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
+import { makeRedraw } from '../redraw';
+import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
@@ -186,6 +186,7 @@ export function plots(figure: Active['figure']) {
     .map((p) => [p.id, p.name]);
   return {
     canvas: [figure.page.w, figure.page.h],
+    restorable: [...figure.structure.redraws.keys()].filter((id) => !figure.structure.additions.has(id)),
     limbSides: figure.parts.flatMap(({ joint, layer }) =>
       supportsSide(joint.role)
         ? [
@@ -245,46 +246,6 @@ function part(work: Active, key: string) {
   const layer = work.page.layers.find((l) => l.id === key);
   if (!layer) throw new ToolProblem('找不到图层 ' + key);
   return layer;
-}
-
-// Edits land on the candidate's own texture. The local artwork and shared
-// gradient definitions stay intact. Reuse the editor's normal rebind path.
-async function patch(
-  work: Active,
-  target: Layer,
-  path: string,
-  fill: string,
-  mode: 'erase' | 'over' | 'behind',
-) {
-  const { w, h } = work.page;
-  const stroke = new Path2D(path);
-  let extent;
-  if (mode !== 'erase') {
-    const surface = canvas(w, h);
-    surface.getContext('2d')!.fill(stroke);
-    extent = svgLayerBounds(pixels(surface), 1);
-    if (!extent) throw new ToolProblem('笔触没有落在画布内。');
-  }
-  const { box, width, height, left, top, sx, sy } = strokeFrame(target, extent);
-  const texture = canvas(width, height),
-    context = texture.getContext('2d')!;
-  const before = pixels(target.texture);
-  context.putImageData(before, left, top);
-  context.setTransform(sx, 0, 0, sy, left - target.x * sx, top - target.y * sy);
-  context.beginPath();
-  context.rect(0, 0, w, h);
-  context.clip();
-  context.globalCompositeOperation =
-    mode === 'erase' ? 'destination-out' : mode === 'behind' ? 'destination-over' : 'source-over';
-  context.fillStyle = fill;
-  context.fill(stroke);
-  const after = pixels(texture);
-  if (!svgLayerBounds(after, 1)) throw new ToolProblem('这次修补会清空该图层。');
-  if (before.width === width && before.height === height && before.data.every((v, i) => v === after.data[i]))
-    throw new ToolProblem('这笔没有改变所选图层。请核对图层和笔触位置。');
-  const settings = work.figure.structure.bindings.get(target.id)!;
-  const painted = await makeRedraw({ ...target, ...box, texture }, target, settings, true, true);
-  return revise(work, [painted]);
 }
 
 export function productionTools(
@@ -403,7 +364,7 @@ export function productionTools(
       const message =
         error instanceof ArtworkIssue && error.invalidOutput
           ? 'The drawing service returned a confirmed invalid output. Do not retry the same drawing. A different tool is possible within your remaining budget.'
-          : error instanceof ToolProblem || error instanceof CutIssue
+          : error instanceof ToolProblem || error instanceof CutIssue || error instanceof PatchIssue
             ? error.message
             : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
       if (!job.current.steps.some((s) => s.task === task))
@@ -1132,19 +1093,54 @@ export function productionTools(
   const paint = defineTool({
     name: 'patch_layer',
     description:
-      'Fill one closed SVG path in document pixels. Use behind for missing skin or cloth, over for stray ink and erase to trim. A change visible at rest or in motion returns a comparison before saving. Inspect both rows. Keep it in the next step only if the original drawing is preserved.',
+      'Paint one closed SVG path in unposed document pixels. Use behind to extend material or over to replace a mark. Choose sampleOffset for texture or color for flat paint. Use restore to bring back missing original strokes behind a restorable layer, erase to trim. Neither takes a sample or color. Inspect rest and motion before accepting.',
     parameters: obj({
       id,
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+$', maxLength: 3000 }),
-      color: str({ pattern: '^#[a-fA-F0-9]{6}$' }),
-      mode: oneOf(['behind', 'over', 'erase']),
+      color: opt(str({ pattern: '^#[a-fA-F0-9]{6}$' })),
+      sampleOffset: opt(
+        obj({
+          x: num({
+            minimum: -8192,
+            maximum: 8192,
+            description:
+              'Sample from this many document pixels to the right on this same layer. Negative means left.',
+          }),
+          y: num({
+            minimum: -8192,
+            maximum: 8192,
+            description: 'Sample from this many pixels below. Negative means above.',
+          }),
+        }),
+      ),
+      mode: oneOf(['behind', 'over', 'erase', 'restore']),
+      preserveTone: opt(
+        bool({
+          description:
+            'For covered samples only. True borrows the grain while keeping the existing shadows. Pick a donor without seams or outlines. Omit to copy its colour too.',
+        }),
+      ),
+      covers: opt(
+        arr(id, {
+          minItems: 1,
+          maxItems: 64,
+          description:
+            'For over with sampleOffset on a revealed patch, use its covers to restrict the stroke to paint hidden by those layers at rest.',
+        }),
+      ),
       reason,
     }),
-    execute: ({ id, path, color, mode, reason }, api) =>
+    execute: ({ id, path, color, mode, sampleOffset, covers, preserveTone, reason }, api) =>
       act(api.taskId, reason, async () => {
         const base = await current();
         job.paintReview = undefined;
-        const proposed = await patch(base, part(base, id), path, color, mode);
+        const proposed = await patch(base, part(base, id), path, {
+          color,
+          mode,
+          sampleOffset,
+          covers,
+          preserveTone,
+        });
         const revealed = job.revealed;
         const change = await previewPaint(
           base.figure,
@@ -1153,6 +1149,8 @@ export function productionTools(
           revealed?.digest === job.current.candidate?.digest ? revealed?.areas : undefined,
         );
         signal.throwIfAborted();
+        if (!change && (mode === 'restore' || sampleOffset))
+          throw new ToolProblem('试放没有看到取样笔触，未保存。请检查图层和遮挡。');
         if (!change) return save(proposed);
         const { sample, ms, rest, motion } = change;
         const previewId = offerPatch(api.taskId, id, base, proposed);
@@ -1170,6 +1168,8 @@ export function productionTools(
             source:
               'sourceXYWH gives the unposed paint bounds sampled from each visible layer in those two crops. Grey has no certain attribution. Never erase a whole box. If the unwanted mark belongs to another layer, discard this edit.',
             columns: ['current', 'proposed', 'changed pixels'],
+            coverage:
+              'lostCoveragePx and addedCoveragePx measure lost and gained alpha separately. clearedPx counts opaque pixels turned fully transparent. Check moving gaps even if rest barely changed.',
             outside: 'Number of changes outside this crop. Inspect the full take after applying.',
             previewId,
             ...plots(base.figure),

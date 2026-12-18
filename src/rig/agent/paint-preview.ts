@@ -13,6 +13,9 @@ export function paintChanges(before: Raster, after: Raster, focus?: Box) {
   if (after.width !== width || after.height !== height) throw new Error('无法对照不同尺寸的画布。');
   const b = after.data;
   let pixels = 0,
+    lost = 0,
+    added = 0,
+    clearedPx = 0,
     outside = 0,
     maxDelta = 0,
     left = width,
@@ -32,6 +35,12 @@ export function paintChanges(before: Raster, after: Raster, focus?: Box) {
     if (!delta) continue;
     changed[p] = delta;
     pixels++;
+    // Newly exposed background and newly covered paint can cancel in
+    // total area, even when a moving cuff has opened a visible gap.
+    const loss = a[i + 3] - b[i + 3];
+    if (loss > 0) lost += loss;
+    else added -= loss;
+    if (loss === 255) clearedPx++;
     maxDelta = Math.max(maxDelta, delta);
     const x = p % width,
       y = Math.floor(p / width);
@@ -43,7 +52,16 @@ export function paintChanges(before: Raster, after: Raster, focus?: Box) {
   }
   if (!pixels) return;
   const bounds: Bounds = [left, top, right - left + 1, bottom - top + 1];
-  return { pixels, bounds, maxDelta, changed, outside };
+  return {
+    pixels,
+    bounds,
+    maxDelta,
+    changed,
+    outside,
+    clearedPx,
+    lostCoveragePx: Math.round((lost * 1000) / 255) / 1000,
+    addedCoveragePx: Math.round((added * 1000) / 255) / 1000,
+  };
 }
 
 const cell = 296,
@@ -140,7 +158,16 @@ export async function previewPaint(
       g.drawImage(plate, x, y, sw, sh, i * cell + left, offset + header + top, dw, dh);
       g.globalAlpha = 1;
     }
-    if (!diff) return { pixels: 0, bounds: null, maxDelta: 0, outside: 0 };
+    if (!diff)
+      return {
+        pixels: 0,
+        bounds: null,
+        maxDelta: 0,
+        outside: 0,
+        clearedPx: 0,
+        lostCoveragePx: 0,
+        addedCoveragePx: 0,
+      };
     const { changed, ...stats } = diff;
     // Keep a one-pixel stroke visible when scaled down. In motion, weight
     // the marks so minor sampling differences do not hide the main change.

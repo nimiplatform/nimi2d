@@ -42,7 +42,7 @@ If a glance looks off, select the white or iris of an eye cut from the source. C
 
 If both eyes are closed in your source, the assistant can use an approved drawing to propose open eyes. Only the selected eye regions are used. Check the proposed shape and iris color. Hair or props hiding an eye may need your help. **闭眼开始** starts the motion with closed eyes, opens them, blinks and returns to rest.
 
-In **分区和原画对照**, compare the original, the cut, and the proposed recovery. Some rows include a fourth view with finer strokes restored. The assistant previews the changes before choosing which strokes to keep. Check for real openings between strands of hair, around cuffs and between fingers. The assistant can undo its latest local edit. Submitted drawings still count against the drawing limit.
+In **分区和原画对照**, compare the original, the cut, and the restored strokes. The assistant can borrow texture from the same layer, recover erased strokes, or repair just the paint revealed by movement. During playback, check gaps between fingers, hair and cuffs and look for stray lines in copied textures. The assistant can undo its latest local edit. Submitted drawings still count against the drawing limit.
 
 From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Reviewing a saved take runs locally.
 
