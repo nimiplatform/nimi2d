@@ -215,6 +215,36 @@ const context = {
   messages: [{ role: 'user' as const, content: [original], timestamp: 0 }],
 };
 
+test('multi-tool turns avoid a forced union but still require exactly one valid action', async () => {
+  const both = { ...context, tools: [preview, { ...preview, name: 'inspect' }] };
+  const first = call('chosen', 100);
+  for (const reply of [
+    [first],
+    [call('invalid', -1)],
+    [first, call('second', 120)],
+    [{ type: 'text', text: 'looks good' }],
+  ]) {
+    const f = fixture(() => reply);
+    const { models } = await f.adapter();
+    const result = await models.completeSimple(models.getModels()[0], both);
+    assert.equal(f.requests[0].toolChoice, 'auto');
+    assert.deepEqual(
+      f.requests[0].tools?.map((t) => t.name),
+      ['pose', 'inspect'],
+    );
+    if (reply[0] === first && reply.length === 1) assert.equal(result.stopReason, 'toolUse');
+    else {
+      assert.equal(result.stopReason, 'error');
+      assert.deepEqual(result.content, []);
+    }
+  }
+  const onlyRequired = fixture(() => [first]);
+  onlyRequired.use.supportedToolChoiceModes = ['required'];
+  const { models } = await onlyRequired.adapter();
+  assert.equal((await models.completeSimple(models.getModels()[0], both)).stopReason, 'toolUse');
+  assert.equal(onlyRequired.requests[0].toolChoice, 'required');
+});
+
 test('a new inspection sends the source and latest sheet without replaying the initial motion sheet', async () => {
   const f = fixture(() => [call('step', 650)]);
   const { models } = await f.adapter();

@@ -146,6 +146,7 @@ export async function describeDirector(scope: NimiAppScope) {
         : {}),
     },
     toolChoice: modes.includes('required') ? ('required' as const) : ('auto' as const),
+    allowsSelection: modes.includes('auto'),
     images,
     contextWindow: profile.contextWindowTokens,
   };
@@ -373,7 +374,10 @@ export function createDirector(
             type: 'text-generate',
             messages,
             tools,
-            toolChoice: current.toolChoice,
+            // A constrained union of all editing operations can exceed a
+            // provider's grammar budget. Validate the chosen call against
+            // its complete schema before admitting a single operation.
+            toolChoice: tools.length > 1 && current.allowsSelection ? 'auto' : current.toolChoice,
             maxTokens: options?.maxTokens ?? selected.maxTokens,
           },
           { signal, selection: choice.selection, timeoutMs: options?.timeoutMs ?? 120000 },
@@ -406,6 +410,7 @@ export function createDirector(
       if (output.finishReason === 'content-filter')
         throw new DirectorIssue('模型未能处理本次内容，未执行这一步。');
       const calls = output.items.filter((item) => item.type === 'tool-call');
+      if (!calls.length) throw new DirectorIssue('制作助手没有选择操作，已保留上一步。');
       if (calls.length > 1)
         throw new DirectorIssue('模型同时提出多个操作，本步均未执行。请从上一步继续，每次只做一项修改。');
       for (const item of output.items) {
@@ -438,7 +443,7 @@ export function createDirector(
           });
         }
       }
-      response.stopReason = calls.length ? 'toolUse' : 'stop';
+      response.stopReason = 'toolUse';
       events.push({ type: 'done', reason: response.stopReason, message: response });
     };
     const start = async () => {
