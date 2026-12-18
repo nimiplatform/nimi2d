@@ -82,12 +82,16 @@ export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral): n
 
 type Surface = { layer: Box; image: SeamLayer['image'] };
 
+const rows = 32;
+export const sleeveSeamRows = Object.freeze(
+  Array.from({ length: Math.ceil(rows * 0.68) }, (_, i) => (i + 0.5) / rows),
+);
+
 // Measure overlap on the original painted surfaces, excluding hair and skin
 // on the moving arm. Pin only the inner seam. The cuff and outer edge remain
 // free, including when the author changes the width and topology.
 export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, side: number): Float32Array {
   const { layer: l, image } = sleeve;
-  const rows = 32;
   const seam: { v: number; inner: number; width: number }[] = [];
   const opaque = (s: Surface, x: number, y: number) => {
     const u = Math.floor(((x - s.layer.x) * s.image.width) / s.layer.w);
@@ -105,8 +109,7 @@ export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, sid
   // joining it to the torso. Only the inboard surfaces support the seam.
   const inboard = l.x + l.w * direction(0);
   const supports = torso.filter((s) => (center(s.layer)[0] - inboard) * side < 0);
-  for (let i = 0; i < rows * 0.68; i++) {
-    const v = (i + 0.5) / rows;
+  for (const v of sleeveSeamRows) {
     const y = l.y + l.h * v;
     let inner = -1,
       outer = -1,

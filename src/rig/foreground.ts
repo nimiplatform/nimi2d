@@ -298,5 +298,11 @@ export function extractSubject({ width, height, data }: Pixels, guide?: Guide) {
     for (let c = 0; c < 3; c++) result[i + c] = paper[c] + (data[i + c] - paper[c]) / alpha;
     result[i + 3] = alpha * 255;
   }
-  return ink >= count / 200 ? { ink: result, strong: (p: number) => contrast(4 * p) >= 3 * tolerance } : null;
+  return ink >= count / 200
+    ? {
+        ink: result,
+        strong: (p: number) => contrast(4 * p) >= 3 * tolerance,
+        paper: { background, contrast, tolerance },
+      }
+    : null;
 }

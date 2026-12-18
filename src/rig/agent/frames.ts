@@ -2,7 +2,7 @@ import { canvas, pixels, tint } from '../artwork';
 import { duration, poseMesh, sample, neutral, type Pose } from '../rig';
 import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
-import { inspectSeams } from './seams';
+import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
 
 type Part = Figure['parts'][number];
@@ -138,14 +138,15 @@ export async function reviewMotion(
   focus: Focus = 'all',
   times = playback,
 ) {
-  const seams = inspectSeams(figure);
+  const overlaps: Overlap[] = [];
+  const seams = inspectSeams(figure, overlaps);
   const matte = inspectMatte(figure, original);
   const sample = await filmstrip(figure, focus, times, undefined, undefined, {
     original,
     contacts: [...seams, ...matte],
     show,
   });
-  return { seams, matte, sample };
+  return { seams, matte, sample, overlaps };
 }
 
 export async function filmstrip(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inspectSeams, type SeamRisk } from '../../src/rig/agent/seams';
+import { inspectSeams, type Overlap, type SeamRisk } from '../../src/rig/agent/seams';
 import {
   type Edit,
   type Layer,
@@ -25,6 +25,17 @@ function layer(id: string, name: string, x: number, y: number, w: number, h: num
 }
 
 const lift = { ...defaultMotion, arm: 1, turn: 0, drag: 0 };
+test('a wrist can leave the torso without detaching from the cuff', () => {
+  const figure = picture({
+    extras: [layer('p3', 'glove', 128, 132, 21, 20)],
+    edits: [{ kind: 'bind', layer: 'p3', settings: { role: 'fixed', follow: 'p2' } }],
+  });
+  const overlaps: Overlap[] = [];
+  inspectSeams(figure, overlaps);
+  const cuff = overlaps.find((c) => c.layers[0] === 'p2' && c.layers[1] === 'p3');
+  assert.ok(cuff && cuff.restPx > 0 && cuff.at1460Px > 0);
+  assert.ok(!overlaps.some((c) => c.layers[0] === c.layers[1]));
+});
 function picture(
   options: {
     armWidth?: number;

@@ -37,6 +37,7 @@ import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { faceDetail } from './agent/portrait';
 import { reviewMotion } from './agent/frames';
+import { inspectFringe, previewFringe } from './agent/fringe';
 import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
@@ -169,6 +170,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     rgb: NonNullable<Stain['sample']>['rgb'] | undefined,
     picking = false;
   let reference: string | undefined;
+  // The comparison image can belong to a different, still-running take.
+  // Keep the actual source with the immutable artwork used to build it.
+  const artwork = new WeakMap<Figure, () => Promise<Blob>>();
+  const fringe = el<HTMLDialogElement>('fringe');
+  const checkFringe = button('checkFringe');
   let sheet: string | undefined;
   function clearFilm() {
     if (sheet) URL.revokeObjectURL(sheet);
@@ -243,6 +249,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   function refreshTitle() {
     if (!current) return;
+    showFringeAction();
     const { doc } = current;
     el('title').textContent = projectTitle(doc.name);
     el('saved').textContent = changed() ? '未保存' : current.digest ? '已保存' : '来自文件';
@@ -396,6 +403,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     describeShadeRange();
   };
   function showReference() {
+    showFringeAction();
     el('comparison').hidden = !input('compare').checked;
     viewport.hidden = !current || input('compare').checked;
     el('intro').hidden = !!current || input('compare').checked;
@@ -650,7 +658,105 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     refresh();
     status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
+  function showFringeAction() {
+    checkFringe.hidden =
+      !current ||
+      !artwork.has(current.original) ||
+      selected.size < 1 ||
+      selected.size > 4 ||
+      !!trial ||
+      !!rect ||
+      !!rgb ||
+      picking ||
+      input('original').checked ||
+      input('compare').checked ||
+      !current.figure.parts.some((p) => selected.has(p.layer.id) && canFollow(p.joint.role));
+  }
+  checkFringe.onclick = async () => {
+    const w = current;
+    const source = w && artwork.get(w.original);
+    if (!w || !source || checkFringe.disabled || checkFringe.hidden) return;
+    if (playing) seek(timeline.valueAsNumber);
+    const layers = [...selected];
+    const here = () =>
+      current === w &&
+      !lifetime.signal.aborted &&
+      !root.hidden &&
+      !checkFringe.hidden &&
+      selected.size === layers.length &&
+      layers.every((id) => selected.has(id));
+    const panes = el('fringePanes');
+    const place = epoch;
+    checkFringe.disabled = true;
+    checkFringe.textContent = '检查中…';
+    try {
+      const original = await decodeCanvas(await source());
+      if (!here() || epoch !== place) return;
+      const targets = inspectFringe(w, original, layers);
+      if (!targets.length) {
+        status('所选图层没有可确认的亮边，已保留原样。');
+        return;
+      }
+      const { sample, panels, next } = await previewFringe(
+        w,
+        original,
+        targets.map((layer) => layer.id),
+      );
+      if (!here() || epoch !== place) return;
+      pack(next);
+      const sheet = await createImageBitmap(new Blob([sample], { type: 'image/png' }));
+      try {
+        if (!here() || epoch !== place) return;
+        for (const [row, panel] of panels.entries()) {
+          const title = document.createElement('h3');
+          title.textContent = layerName(targets[row].name);
+          const grid = document.createElement('div');
+          grid.className = 'fringe-grid';
+          for (const [column, box] of panel.entries()) {
+            const item = document.createElement('figure');
+            const caption = document.createElement('figcaption');
+            caption.textContent = ['深底 · 当前', '深底 · 调整后', '浅底 · 当前', '浅底 · 调整后'][column];
+            const tile = canvas(box[2], box[3]);
+            tile.getContext('2d')!.drawImage(sheet, ...box, 0, 0, tile.width, tile.height);
+            item.append(caption, tile);
+            grid.append(item);
+          }
+          panes.append(title, grid);
+        }
+      } finally {
+        sheet.close();
+      }
+      const scope =
+        targets.length < layers.length
+          ? '所选 ' + layers.length + ' 层中，仅调整上方 ' + targets.length + ' 层的外缘。'
+          : targets.length === 1
+            ? '仅调整此图层的外缘。'
+            : '仅调整这 ' + targets.length + ' 层的外缘。';
+      el('fringeScope').textContent = scope + '若亮线是原画高光，请保留原样。';
+      checkFringe.textContent = '检查亮边';
+      fringe.returnValue = 'keep';
+      fringe.showModal();
+      panes.scrollTo(0, 0);
+      await new Promise<void>((resolve) => fringe.addEventListener('close', () => resolve(), { once: true }));
+      if (!here() || fringe.returnValue !== 'apply') return;
+      current = next;
+      renderLayers(next);
+      refresh();
+      status(
+        '已调整' + (targets.length === 1 ? '当前图层' : ' ' + targets.length + ' 层') + '的亮边。可撤销。',
+      );
+    } catch (error) {
+      if (here()) fail(error);
+    } finally {
+      panes.replaceChildren();
+      checkFringe.textContent = '检查亮边';
+      checkFringe.disabled = false;
+      if (!root.hidden && document.activeElement === document.body && !checkFringe.hidden)
+        checkFringe.focus({ preventScroll: true });
+    }
+  };
   function describeShadeRange() {
+    showFringeAction();
     const swatch = el('swatch');
     swatch.hidden = !rgb;
     if (rgb) {
@@ -1177,7 +1283,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const resize = new ResizeObserver(showRange);
   resize.observe(viewport);
   const tabObserver = new MutationObserver(() => {
-    if (root.hidden) cancelSample();
+    if (root.hidden) {
+      cancelSample();
+      fringe.close('keep');
+    }
     epoch++;
   });
   tabObserver.observe(root, { attributeFilter: ['hidden'] });
@@ -1601,6 +1710,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           return;
         }
         if (review.length) work.doc.referenceReview = review;
+        artwork.set(work.original, async () => png);
         display(work, true);
         job('已按分层稿提取原画。请检查转头、眼口和袖口后保存。', work.doc.id);
       } catch (error) {
@@ -1693,7 +1803,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!options.length) runs.add(new Option('暂无制作记录', ''));
     button('retrieve').disabled = !runs.value;
   }
-  function offer(work: Active | undefined) {
+  function offer(work: Active | undefined, record?: Production, source?: Blob) {
+    if (work && record?.current.candidate?.fitted) {
+      artwork.set(work.original, source ? async () => source : () => record.source());
+    }
     candidate = work;
     button('adopt').hidden = button('redrawAi').hidden = !candidate;
   }
@@ -1775,7 +1888,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el<HTMLTextAreaElement>('intent').readOnly = true;
     el('allowance').hidden = true;
     showReceipt(r);
-    offer(work);
+    offer(work, record, source);
     raw = undefined;
     button('raw').hidden = true;
     el('paired').hidden = true;
@@ -1864,7 +1977,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       verified.director.provider +
       ' 会查看原画、要求和动作画面，最多再调用 ' +
       (seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0)) +
-      ' 次。' +
+      ' 次，每次最多等待 5 分钟，输出上限 ' +
+      verified.director.maxOutput.toLocaleString() +
+      ' 个 token。' +
       (remaining > 0
         ? verified.illustrator.provider +
           (verified.illustrator.mask
@@ -1947,7 +2062,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       }
       const work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
       if (signal.aborted) return;
-      offer(work);
+      offer(work, active);
       if (work && canShow() && active.current.status === 'ready' && !paused) {
         const saved = await save(s, work, canShow);
         if (saved.saved && canShow()) {
@@ -1970,7 +2085,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             : '已停止。已提交的步骤仍可能计费。',
         );
       } else job(message(error));
-      if (production) offer(await production.draft().catch(() => undefined));
+      if (production) {
+        const owner = production;
+        offer(await owner.draft().catch(() => undefined), owner);
+      }
     } finally {
       jobAbort = undefined;
       button('pauseJob').onclick = button('stop').onclick = null;
@@ -2077,6 +2195,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     close: () => {
       lifetime.abort();
       window.clearInterval(timer);
+      fringe.close('keep');
       el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();
       tabObserver.disconnect();

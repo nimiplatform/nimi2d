@@ -356,6 +356,32 @@ test('missing or substituted drafts cannot be approved and private storage error
   assert.notEqual((await reopen()).current.status, 'ready');
 });
 
+test('an edge cleanup cannot write a layer without seeing the current preview', async () => {
+  const { job, choice, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.draft = async () => work;
+  job.unbound = [];
+  assert.equal(available(job, 'refine_edges'), false);
+  job.edgeReview = 'available';
+  assert.equal(available(job, 'refine_edges'), true);
+  const before = job.current.candidate;
+  const result = await invoke(job, choice, 3, 'refine_edges', {
+    action: 'apply',
+    layers: ['p2'],
+    reason: '移除边缘',
+  });
+  assert.ok(result.isError);
+  assert.match(JSON.stringify(result.output), /Preview this exact selection/);
+  assert.deepEqual((await reopen()).current.candidate, before);
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'refine_edges'), false);
+  job.edgeReview = 'previewed';
+  assert.equal(available(job, 'refine_edges'), true);
+  await job.update({ calls: job.current.maxCalls - 2 });
+  assert.equal(available(job, 'refine_edges'), false);
+});
+
 test('the tool set follows fitting, binding, a new edit and the last remaining decision', async () => {
   const { job, choice } = await session();
   const work = await candidate();

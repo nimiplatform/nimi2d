@@ -32,13 +32,27 @@ function reasonCode(error: unknown) {
 }
 
 function disposition(error: unknown) {
-  const e = error as { interruption?: { resubmitDisposition?: string }; actionHint?: string } | undefined;
+  const e = error as
+    | {
+        interruption?: { resubmitDisposition?: string };
+        actionHint?: string;
+        diagnostic?: { layer?: string; field?: string; upstreamCode?: string };
+      }
+    | undefined;
   if (
     e?.interruption?.resubmitDisposition === 'outcome-uncertain' ||
     e?.actionHint === 'confirm_outcome_and_charges_before_new_request' ||
     e?.actionHint === 'confirm_local_execution_before_new_request'
   )
     return 'unknown';
+  if (
+    reasonCode(error) === 'ai-text-output-incomplete' &&
+    (e?.actionHint === 'review_text_output_budget' ||
+      (e?.diagnostic?.layer === 'wire_decode' &&
+        e.diagnostic.field === 'finishReason' &&
+        e.diagnostic.upstreamCode === 'MAX_TOKENS'))
+  )
+    return 'exhausted';
   if (
     e?.interruption?.resubmitDisposition === 'caller-may-resubmit' ||
     e?.actionHint === 'resubmit_request' ||
@@ -61,6 +75,8 @@ function disposition(error: unknown) {
 
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
+  if (disposition(error) === 'exhausted')
+    return '模型用完了这一步的输出额度，没能给出完整指令。工程未改动，这一步仍可能计费。';
   if (disposition(error) === 'unknown') {
     return ['operation-timeout', 'timeout', 'ai-provider-timeout'].includes(reasonCode(error))
       ? '等待制作模型超时。这一步可能已经计费，请在 Nimi 中核对。'
@@ -168,6 +184,13 @@ export async function describeDirector(scope: NimiAppScope) {
         ? '云端 · ' + cloud.label
         : '外部执行器 · ' + external!.displayName,
     modelId: local?.loadoutRef ?? cloud?.target.modelId ?? external!.targetRef,
+    // On reasoning models the thinking and tool arguments share one
+    // output allowance. Keep the existing bound for ordinary models.
+    maxOutput: profile.detail.text.reasoning?.efforts.some(
+      (e) => e === 'high' || e === 'xhigh' || e === 'maximum',
+    )
+      ? 32_768
+      : 16_384,
     revision: config.revision,
     selection: {
       slotId,
@@ -361,9 +384,7 @@ export function createDirector(
     input: ['text', 'image'],
     reasoning: false,
     contextWindow: choice.contextWindow ?? 0,
-    // The selected reasoning level can consume output tokens before the
-    // first tool call. Leave room for both analysis and editable geometry.
-    maxTokens: 16384,
+    maxTokens: choice.maxOutput,
     cost,
   };
   let previous = new Map<string, Picture>();
@@ -458,7 +479,7 @@ export function createDirector(
       )
         .catch((error) => {
           if (settled) throw new DirectorIssue('已收到模型回执，但回复流未正常结束。本步未修改工程。');
-          if (!signal.aborted && disposition(error) === 'rejected') settled = true;
+          if (!signal.aborted && disposition(error) !== 'unknown') settled = true;
           throw error;
         })
         .finally(async () => {

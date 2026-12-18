@@ -271,6 +271,45 @@ const context = {
   messages: [{ role: 'user' as const, content: [original], timestamp: 0 }],
 };
 
+test('a reasoning-capable production step leaves room for the final tool on both transports', async () => {
+  for (const stream of [undefined, respond]) {
+    for (const efforts of [[], ['low'], ['high'], ['xhigh']]) {
+      const f = fixture(() => [call('one', 10)], stream);
+      Object.assign(f.text, { reasoning: { efforts } });
+      const { models } = await f.adapter();
+      const result = await models.completeSimple(models.getModels()[0], context);
+      assert.equal(result.stopReason, 'toolUse');
+      assert.equal(f.requests[0].maxTokens, efforts.length && efforts[0] !== 'low' ? 32768 : 16384);
+    }
+  }
+});
+
+test('a verified empty length finish is distinct from an interrupted stream', async () => {
+  for (const uncertain of [false, true]) {
+    const f = fixture(
+      () => [],
+      async () =>
+        respond([
+          {
+            type: 'failed',
+            reasonCode: 'ai-text-output-incomplete',
+            actionHint: 'review_text_output_budget',
+            traceId: 'step-1',
+            sequence: '1',
+            ...(uncertain
+              ? { interruption: { cause: 'unspecified', resubmitDisposition: 'outcome-uncertain' } }
+              : {}),
+          },
+        ]),
+    );
+    const { models } = await f.adapter();
+    const result = await models.completeSimple(models.getModels()[0], context);
+    assert.equal(result.stopReason, 'error');
+    assert.match(result.errorMessage!, uncertain ? /未收到完整/ : /用完.*输出额度/);
+    assert.deepEqual(f.actions, ['before', 'submit', ...(uncertain ? [] : ['receipt without usage'])]);
+  }
+});
+
 test('mode is chosen before each request using public stream, tool and replay capability', async () => {
   for (const disabled of ['stream', 'tool'] as const) {
     const f = fixture(() => [call('one', 10)], respond);

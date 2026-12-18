@@ -77,7 +77,10 @@ export const layout = `
       <details><summary>动作信息</summary><p id="info"></p><p>发梢与袖摆随转头和摆臂变化。左眼补偿只影响转头时的半闭眼。</p></details>
     </div>
     <section class="block" id="layer" hidden>
-      <h2 id="part">选择图层</h2>
+      <div class="row part-title">
+        <h2 id="part">选择图层</h2>
+        <button id="checkFringe" hidden>检查亮边</button>
+      </div>
       <button id="split" hidden>把框选部分拆成新图层</button>
       <nav class="segments" id="editTools">
         <button data-tool="bind">绑定</button>
@@ -205,6 +208,17 @@ export const layout = `
     <p id="issues"></p>
   </div>
 </aside>
+<dialog id="fringe" aria-labelledby="rig-fringeTitle">
+  <form method="dialog">
+    <h2 id="fringeTitle">亮边对照</h2>
+    <div class="fringe-panes" id="fringePanes" tabindex="0" role="region" aria-label="图层局部对照"></div>
+    <div class="row">
+      <span id="fringeScope"></span>
+      <button value="keep" autofocus>保留原样</button>
+      <button value="apply" class="primary">采用调整</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="unsaved" aria-labelledby="rig-unsavedTitle">
   <form method="dialog">
     <h2 id="unsavedTitle">保存修改？</h2>

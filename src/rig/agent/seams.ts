@@ -13,7 +13,8 @@ export type SeamRisk = {
 };
 
 type Face = { part: number; mesh: Mesh; a: number; b: number; c: number };
-type Frame = { xy: Float32Array[]; front: Uint32Array; area: Float64Array };
+type Frame = { xy: Float32Array[]; front: Uint32Array; area: Float64Array; overlap?: Map<number, number> };
+export type Overlap = { layers: [string, string]; restPx: number; at1460Px: number };
 type Point = [number, number];
 
 // Follow a painted sample on its own triangle, including the effect of
@@ -44,7 +45,7 @@ function samePlace(a: SeamRisk, b: SeamRisk) {
 
 // These are places to inspect, not automatic failures. A lifted arm can
 // deliberately uncover the background or cross another painted surface.
-export function inspectSeams(figure: Figure): SeamRisk[] {
+export function inspectSeams(figure: Figure, overlaps?: Overlap[]): SeamRisk[] {
   const {
     page,
     parts,
@@ -74,6 +75,7 @@ export function inspectSeams(figure: Figure): SeamRisk[] {
     });
     const front = new Uint32Array(w * h),
       area = new Float64Array(faces.length + 1);
+    const overlap = overlaps && (ms === 0 || ms === 1460) ? new Map<number, number>() : undefined;
     for (const [n, { part, mesh, a, b, c }] of faces.entries()) {
       const p = xy[part];
       area[n + 1] = (p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[c] - p[a]) * (p[b + 1] - p[a + 1]);
@@ -83,18 +85,38 @@ export function inspectSeams(figure: Figure): SeamRisk[] {
         w,
         h,
         (i) => {
+          // Count contact with the surface immediately underneath. A gap
+          // beside the wrist says nothing about where the cuff meets it.
+          if (overlap && front[i]) {
+            const below = faces[front[i] - 1].part;
+            if (below !== part && (moving[below] || moving[part])) {
+              const pair = below * parts.length + part;
+              overlap.set(pair, (overlap.get(pair) ?? 0) + 1);
+            }
+          }
           front[i] = n + 1;
         },
         128,
       );
     }
-    return { xy, front, area };
+    return { xy, front, area, overlap };
   }
 
   const rest = frame(0);
   const best = new Map<string, { risk: SeamRisk; score: number }>();
   for (const ms of [1460, 890, 2200]) {
     const now = frame(ms);
+    if (overlaps && rest.overlap && now.overlap) {
+      for (const [pair, n] of rest.overlap) {
+        const a = parts[Math.floor(pair / parts.length)],
+          b = parts[pair % parts.length];
+        overlaps.push({
+          layers: [a.layer.id, b.layer.id],
+          restPx: Math.round(n / (scale * scale)),
+          at1460Px: Math.round((now.overlap.get(pair) ?? 0) / (scale * scale)),
+        });
+      }
+    }
     const hits = new Map<
       string,
       {

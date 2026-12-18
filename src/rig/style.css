@@ -194,6 +194,66 @@
   font-size: 14px;
   font-weight: 550;
 }
+.rig-workspace .part-title h2 {
+  flex: 1;
+  min-width: 0;
+}
+.rig-workspace #rig-checkFringe {
+  padding: 4px 9px;
+}
+#rig-fringe {
+  width: min(1194px, 94vw);
+  max-width: none;
+  padding: 20px;
+}
+#rig-fringe form {
+  display: grid;
+  gap: 16px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(90vh - 42px);
+}
+#rig-fringe .fringe-panes {
+  min-width: 0;
+  overflow: auto;
+}
+#rig-fringe h3 {
+  font-size: 13px;
+  font-weight: 500;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#rig-fringe h3:not(:first-child) {
+  margin-top: 18px;
+}
+.fringe-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.fringe-grid figure {
+  margin: 0;
+}
+.fringe-grid figcaption {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 4px 0 7px;
+}
+.fringe-grid canvas {
+  display: block;
+  width: 100%;
+  border-radius: 5px;
+}
+@media (max-width: 860px) {
+  .fringe-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+#rig-fringeScope {
+  color: var(--muted);
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
 .rig-workspace #rig-motion h2 {
   border-top: 1px solid var(--border);
   margin-top: 3px;

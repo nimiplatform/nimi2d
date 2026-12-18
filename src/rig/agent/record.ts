@@ -115,8 +115,10 @@ export class Production {
   halted = '';
   faceInView = false;
   repairable = false;
+  edgeReview?: 'available' | 'previewed';
   unbound: string[] = [];
   inspect(work: Active) {
+    this.edgeReview = undefined;
     this.unbound = work.page.layers
       .filter((l) => {
         const b = work.figure.structure.bindings.get(l.id);

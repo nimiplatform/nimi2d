@@ -22,6 +22,7 @@ import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining 
 import { filmstrip, inspectLayers, armResponse, playback, reviewMotion, type Preview } from './frames';
 import { inspectSeams } from './seams';
 import { bottomCrop } from '../crop';
+import { inspectFringe, previewFringe } from './fringe';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
 
@@ -85,10 +86,32 @@ export function available(job: Production, name: string, choice?: Choice) {
       name === 'adjust_parts' || name === 'view_motion' || name === 'finish_take' || name === 'split_part'
     );
   if (name === 'check_face') return r.checked !== r.candidate.number;
+  if (name === 'refine_edges')
+    return (
+      !!job.edgeReview &&
+      r.candidate.fitted &&
+      r.maxCalls - r.calls >= (job.edgeReview === 'previewed' ? 3 : 4)
+    );
   return true;
 }
 
 class ToolProblem extends Error {}
+
+export function edgeOptions(job: Production, work: Active, source: HTMLCanvasElement) {
+  const r = job.current;
+  if (
+    r.restoreOnly ||
+    !r.candidate?.fitted ||
+    r.needsFace ||
+    r.partition ||
+    job.unbound.length ||
+    r.maxCalls - r.calls < 3
+  )
+    return;
+  const options = inspectFringe(work, source);
+  if (job.edgeReview !== 'previewed') job.edgeReview = options.length ? 'available' : undefined;
+  if (options.length) return options.map(({ id, pixels }) => [id, pixels]);
+}
 
 export function plots(figure: Active['figure']) {
   const parts = inspectLayers(figure);
@@ -176,6 +199,7 @@ export function productionTools(
   show?: Preview,
 ) {
   let take: Active | undefined;
+  let edgeReview: { work: Active; layers: string[]; adjusted: Active } | undefined;
   const current = async () => requireDraft((take ??= await job.draft()));
   const portrait = async (marks?: Marks) => {
     const view = await faceDetail(await current(), source, marks);
@@ -217,6 +241,8 @@ export function productionTools(
         repairableGaps: gaps,
         seams,
         matte: review?.matte,
+        overlaps: review?.overlaps,
+        fringe: edgeOptions(job, work, source),
         seam,
         suggestedPlacement: placement,
         focus,
@@ -725,6 +751,49 @@ export function productionTools(
         save(await patch(await current(), part(await current(), id), path, color, mode)),
       ),
   });
+  const refineEdges = defineTool({
+    name: 'refine_edges',
+    description:
+      'Compare possible edge halos on dark and light backgrounds. Choose 1–4 layer IDs from fringe (ID, affected pixels). Preview changes no paint. Apply only the exact selection just previewed if both backgrounds improve and the original luminous strokes remain intact. Otherwise leave the original unchanged.',
+    parameters: obj({
+      action: oneOf(['preview', 'apply']),
+      layers: arr(id, { minItems: 1, maxItems: 4 }),
+      reason,
+    }),
+    execute: ({ action, layers, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const work = await current();
+        if (action === 'preview') {
+          edgeReview = undefined;
+          job.edgeReview = 'available';
+          const { sample, next } = await previewFringe(work, source, layers);
+          edgeReview = { work, layers: [...layers], adjusted: next };
+          job.edgeReview = 'previewed';
+          show?.(sample, '亮边对照');
+          return {
+            text: {
+              take: job.current.candidate!.number,
+              layers,
+              columns: ['dark original', 'dark candidate', 'light original', 'light candidate'],
+            },
+            sample,
+          };
+        }
+        if (
+          !edgeReview ||
+          edgeReview.work !== work ||
+          edgeReview.layers.length !== layers.length ||
+          layers.some((id, i) => id !== edgeReview!.layers[i])
+        )
+          throw new ToolProblem(
+            'Preview this exact selection on the current take before applying any edge edits.',
+          );
+        const next = edgeReview.adjusted;
+        edgeReview = undefined;
+        job.edgeReview = undefined;
+        return save(next);
+      }),
+  });
   const restore = defineTool({
     name: 'restore_hidden',
     replay: 'safe',
@@ -836,6 +905,7 @@ export function productionTools(
         adjust,
         split,
         paint,
+        refineEdges,
         restore,
         fill,
         finish,
