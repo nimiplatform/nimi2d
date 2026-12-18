@@ -40,7 +40,7 @@ const commands = [
     effect: 'read',
     inputSchemaJson: schema(inputFields),
   },
-].map((op) => ({ ...op, outputSchemaJson, retryPolicy: 'none', supportsCancel: false }));
+].map((op) => ({ ...op, outputSchemaJson, retryPolicy: 'none', supportsCancel: false } as const));
 
 // The operation key partitions receipts by the Runtime-supplied consumer identity.
 // Portable copies get a new project ID, so importing one never transfers receipt access.
