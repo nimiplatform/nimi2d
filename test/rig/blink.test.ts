@@ -42,6 +42,26 @@ const page: Page = {
 const f = buildFigure(page, structure(page, []));
 const [, white, lash, closed] = f.parts;
 
+test('a separate crease does not pull the closing stroke away from the curved lash', () => {
+  const width = 25,
+    height = 32;
+  for (const flip of [false, true]) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    const row = (y: number) => (flip ? height - 1 - y : y);
+    const arc = (x: number) => 16 + Math.round(4 * Math.sin((x / (width - 1)) * Math.PI));
+    for (let x = 0; x < width; x++) {
+      for (let y = arc(x) - 1; y <= arc(x) + 1; y++) data[(row(y) * width + x) * 4 + 3] = 255;
+      // The crease is locally thicker at one end. Both strokes use the
+      // same ink, so neither color nor always picking the lower stroke works.
+      for (let y = 3; y <= (x < 5 ? 7 : 3); y++) data[(row(y) * width + x) * 4 + 3] = 255;
+    }
+    const original = data.slice();
+    const offsets = eyelidOffsets({ width, height, data });
+    for (let x = 0; x < width; x++) assert.equal((offsets[x] + 0.5) * height, row(arc(x)) + 0.5);
+    assert.deepEqual(data, original);
+  }
+});
+
 test('a closing eye follows the actual ink of the curved lid instead of leaving a straight second line', () => {
   const offsets = eyelidOffsets({
     width: 2,

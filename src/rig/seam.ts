@@ -142,15 +142,37 @@ export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, sid
 // relative to its midpoint. The two sides of the face need not match.
 export function eyelidOffsets({ width, height, data }: SeamLayer['image']) {
   const samples = new Float32Array(width);
-  for (let x = 0; x < width; x++) {
-    let sum = 0,
-      weight = 0;
-    for (let y = 0; y < height; y++) {
-      const alpha = data[(y * width + x) * 4 + 3];
-      sum += alpha * (y + 0.5);
-      weight += alpha;
+  // A crease may share the closed-eye layer. Follow one continuous band
+  // from the middle out, leaving the full artwork intact for rendering.
+  const middle = Math.floor(width / 2);
+  for (const direction of [-1, 1]) {
+    let previous: number | undefined;
+    for (let x = middle; x >= 0 && x < width; x += direction) {
+      let sum = 0,
+        weight = 0,
+        best = 0,
+        center = 0;
+      for (let y = 0; y <= height; y++) {
+        const alpha = y === height ? 0 : data[(y * width + x) * 4 + 3];
+        if (alpha) {
+          sum += alpha * (y + 0.5);
+          weight += alpha;
+        } else if (weight) {
+          const candidate = sum / weight;
+          const distance = previous === undefined ? 0 : Math.abs(candidate - previous);
+          const score = weight / (1 + distance);
+          if (score > best) {
+            best = score;
+            center = candidate;
+          }
+          weight = sum = 0;
+        }
+      }
+      if (best) {
+        samples[x] = center / height - 0.5;
+        previous = center;
+      }
     }
-    if (weight) samples[x] = sum / (weight * height) - 0.5;
   }
   return samples;
 }
