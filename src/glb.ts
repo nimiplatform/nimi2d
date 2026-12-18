@@ -37,6 +37,7 @@ const extension = z.object({
           z.string(),
           z.object({
             morphTargetBinds: z.array(z.object({ node: index, index, weight: z.number() })).optional(),
+            isBinary: z.boolean().optional(),
             overrideBlink: z.string().optional(),
             overrideMouth: z.string().optional(),
           }),
@@ -188,6 +189,7 @@ export function inspectBody(bytes: Uint8Array) {
     lookAt: ext.lookAt,
     limitations,
     warnings,
+    preset,
   };
 }
 export type Body = ReturnType<typeof inspectBody>;

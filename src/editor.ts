@@ -2,7 +2,13 @@ import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
 import { ZodError } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
-import { atTime, exportMotion } from './motion';
+import {
+  atTime,
+  exportMotion,
+  expressionOverlap,
+  unavailableExpression,
+  type ExpressionSupport,
+} from './motion';
 import { importBlinks } from './import-blinks';
 import { askPartner, recoverPartner, WorkEnded, type Partner } from './partner';
 import {
@@ -11,6 +17,12 @@ import {
   travel,
   pose,
   makeBlink,
+  expressionEnd,
+  makeExpression,
+  removeExpression,
+  withExpression,
+  type Expression,
+  type Preset,
   offer,
   hasSuggestion,
   decide,
@@ -24,7 +36,7 @@ import {
   type PartnerReceipt,
   type Suggestion,
 } from './project';
-import { Stage, headEffect, loadModel, reviewChanges } from './stage';
+import { Stage, headEffect, loadModel, reviewChanges, expressionSupport, expressionReview } from './stage';
 import { Archive, encode, type OpenProject } from './storage';
 import { serve, receiveSuggestion } from './integration';
 
@@ -84,13 +96,15 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
-type Session = OpenProject & { body: Body; model: VRM };
+type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport };
+const faceLabel = { happy: '笑容', aa: '张口' };
 
 export function createEditor(scope: NimiAppScope) {
   const archive = new Archive(scope.client.storage.assets);
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
+  let selectedExpression = '';
   let selected = '',
     time = 0,
     playing = false,
@@ -183,6 +197,10 @@ export function createEditor(scope: NimiAppScope) {
         f.spine.toFixed(1) +
         '°   ·   眨眼形变 ' +
         Math.round(f.blinkMorph * 100) +
+        '%   ·   笑容形变 ' +
+        Math.round(f.happyMorph * 100) +
+        '%   ·   张口形变 ' +
+        Math.round(f.aaMorph * 100) +
         '%   ·   注视偏差 ' +
         Math.abs(f.error).toFixed(2) +
         '°';
@@ -296,7 +314,17 @@ export function createEditor(scope: NimiAppScope) {
     opened++;
     time = 0;
     selected = project.current.motion.blinks.at(-1)!.id;
-    session = { project, digest, body, model };
+    const support = expressionSupport(model);
+    session = { project, digest, body, model, support };
+    selectedExpression = '';
+    for (const preset of ['happy', 'aa'] as const) {
+      input(preset).disabled = !support[preset];
+      input(preset).value = '0';
+    }
+    input('protect').checked = false;
+    input('protect').disabled = !support.happy;
+    button('addHappy').disabled = !support.happy;
+    button('addAa').disabled = !support.aa;
     checkingArchive = true;
     input('auto').checked = false;
     viewed = undefined;
@@ -310,7 +338,10 @@ export function createEditor(scope: NimiAppScope) {
       (body.meta.allowRedistribution
         ? '模型声明允许再分发，请核实具体用途。'
         : '请在目标端选取有权使用的原模型。');
-    get('warnings').textContent = body.warnings.join(' ');
+    const missing = (['happy', 'aa'] as const).filter((k) => !support[k]).map((k) => faceLabel[k]);
+    get('warnings').textContent = missing.length
+      ? '此身体缺少有效的' + missing.join('、') + '形变。'
+      : body.warnings.join(' ');
     refresh();
     notice('已保存 · r' + project.revision);
     if (!task) get('workState').textContent = '';
@@ -368,18 +399,22 @@ export function createEditor(scope: NimiAppScope) {
     update(
       (m) => ({
         ...m,
-        blinks: m.blinks.map((b) => (b.id === id ? { ...b, ...change } : b)).sort((a, b) => a.start - b.start),
+        blinks: m.blinks
+          .map((b) => (b.id === id ? { ...b, ...change } : b))
+          .sort((a, b) => a.start - b.start),
       }),
       reason,
       seekTo.start + seekTo.close + seekTo.hold / 2,
     );
   }
   function show(m?: Motion, title = '') {
+    if (!session) return;
     viewed = m;
     pause();
     position++;
     get<HTMLFieldSetElement>('controls').disabled = !!m;
-    for (const key of ['insert', 'deliver']) button(key).disabled = !!m;
+    button('insert').disabled = !!m;
+    button('deliver').disabled = !!m || !!unavailableExpression(session.body, current(), session.support);
     workControls();
     get('badge').textContent = m ? '对照 · ' + title : '倾听 · r' + session!.project.revision;
     const clip = m ?? current();
@@ -407,6 +442,21 @@ export function createEditor(scope: NimiAppScope) {
         return mark;
       }),
     );
+    const tracks = get('faceTracks');
+    tracks.replaceChildren();
+    tracks.hidden = !clip.expressions?.length;
+    for (const e of clip.expressions ?? []) {
+      const marker = action(faceLabel[e.preset], () => {
+        if (!m) selectExpression(e);
+        else seek(e.start + e.enter + e.hold / 2);
+      });
+      marker.title = faceLabel[e.preset] + ' · ' + e.start + '–' + expressionEnd(e) + ' ms';
+      marker.dataset.preset = e.preset;
+      marker.style.left = (e.start * 100) / clip.duration + '%';
+      marker.style.width = ((expressionEnd(e) - e.start) * 100) / clip.duration + '%';
+      marker.setAttribute('aria-pressed', String(!m && e.id === selectedExpression));
+      tracks.append(marker);
+    }
     draw();
   }
   function field(parent: string, label: string, value: number, unit: string, change: (v: number) => void) {
@@ -416,10 +466,95 @@ export function createEditor(scope: NimiAppScope) {
     u.textContent = unit;
     control.type = 'number';
     control.value = String(value);
-    control.step = unit === 'ms' ? '1' : '0.1';
+    control.step = unit === 'ms' ? '1' : unit === '0–1' ? '0.01' : '0.1';
+    if (parent === 'expressionFields') {
+      control.setAttribute('aria-label', '表情' + label);
+      if (unit === '0–1') {
+        control.min = '0.01';
+        control.max = '1';
+      }
+    }
     control.onchange = () => change(control.valueAsNumber);
     row.append(label, control, u);
     get(parent).append(row);
+  }
+  function selectExpression(e: Expression) {
+    selectedExpression = e.id;
+    refresh();
+    seek(Math.round(e.start + e.enter + e.hold / 2));
+  }
+  function addExpression(preset: Preset) {
+    if (!session || viewed || !session.support[preset]) return;
+    const start = Math.round(time),
+      m = current();
+    const clips = m.expressions?.filter((e) => e.preset === preset) ?? [];
+    const end = clips.find((e) => e.start > start)?.start ?? m.duration;
+    if (clips.some((e) => e.start <= start && start < expressionEnd(e)) || end - start < 3) {
+      notice('请将时间轴移到没有' + faceLabel[preset] + '片段的空白位置。', true);
+      return;
+    }
+    const e = makeExpression(preset, start, end - start);
+    if (session.body.preset?.[preset]?.isBinary) e.weight = 1;
+    selectedExpression = e.id;
+    update(
+      (live) => withExpression(live, e),
+      '添加' + faceLabel[preset],
+      start + e.enter + Math.floor(e.hold / 2),
+    );
+  }
+  function expressionControls(m: Motion) {
+    if (!session) return;
+    const options = m.expressions ?? [];
+    const e = options.find((c) => c.id === selectedExpression) ?? options.at(-1);
+    selectedExpression = e?.id ?? '';
+    get('expressionEdit').hidden = !e;
+    const selector = select('selectExpression');
+    selector.replaceChildren(
+      ...options.map(
+        (clip) =>
+          new Option(
+            faceLabel[clip.preset] + ' · ' + clip.start + '–' + expressionEnd(clip) + ' ms',
+            clip.id,
+            false,
+            clip.id === e?.id,
+          ),
+      ),
+    );
+    const notes = get('expressionNotes');
+    notes.textContent = expressionReview(session.model, session.body, m) + expressionOverlap(session.body, m);
+    notes.hidden = !notes.textContent;
+    if (!e) return;
+    const change = (
+      patch:
+        | Partial<Pick<Expression, 'start' | 'enter' | 'hold' | 'leave' | 'weight'>>
+        | { protect: boolean },
+    ) => {
+      const next = { ...e, ...patch };
+      update(
+        (live) => {
+          const latest = live.expressions?.find((c) => c.id === e.id);
+          if (!latest) throw new Error('表情片段已移除。');
+          return withExpression(live, { ...latest, ...patch });
+        },
+        '调整' + faceLabel[e.preset],
+        Math.round(next.start + next.enter + next.hold / 2),
+      );
+    };
+    get('expressionFields').replaceChildren();
+    for (const [key, label] of [
+      ['start', '起点'],
+      ['enter', '进入'],
+      ['weight', '强度'],
+      ['hold', '保持'],
+      ['leave', '回正'],
+    ] as const) {
+      field('expressionFields', label, e[key], key === 'weight' ? '0–1' : 'ms', (v) => change({ [key]: v }));
+    }
+    get('protectExpressionRow').hidden = e.preset !== 'happy';
+    input('protectExpression').checked = e.preset === 'happy' && e.protect;
+    input('protectExpression').onchange = () => change({ protect: input('protectExpression').checked });
+    button('removeExpression').onclick = () =>
+      update((live) => removeExpression(live, e.id), '移除' + faceLabel[e.preset]);
   }
   function refresh() {
     if (!session) return;
@@ -476,6 +611,7 @@ export function createEditor(scope: NimiAppScope) {
       field('blink', label, b[key], key === 'weight' ? '0–1' : 'ms', (v) =>
         modifyBlink({ [key]: v }, '眨眼 · ' + label),
       );
+    expressionControls(m);
     input('auto').disabled = p.revision !== 1;
     if (input('auto').disabled) input('auto').checked = false;
     show();
@@ -706,6 +842,12 @@ export function createEditor(scope: NimiAppScope) {
         position++;
       });
     }
+    button('addHappy').onclick = () => addExpression('happy');
+    button('addAa').onclick = () => addExpression('aa');
+    select('selectExpression').onchange = () => {
+      const e = current().expressions?.find((c) => c.id === select('selectExpression').value);
+      if (e) selectExpression(e);
+    };
     button('fromMotion').onclick = () => {
       const files = input('files'),
         selectedProject = session!.project;
@@ -797,12 +939,19 @@ export function createEditor(scope: NimiAppScope) {
         if (
           !(await confirm(
             '导出倾听动作',
-            '此文件包含前倾、头部、眨眼与注视曲线。请在目标应用选择同一 VRM。\n导出不会更换伙伴的正式作品。',
+            '导出前倾、头部、眨眼与注视曲线。' +
+              (p.current.motion.expressions?.length ? '包括已制作的表情片段。' : '') +
+              expressionReview(session!.model, body, p.current.motion) +
+              expressionOverlap(body, p.current.motion) +
+              '叠加预览不写入文件。请在目标应用选择同一 VRM。导出不会更换伙伴正式采用的作品。',
           ))
         )
           return;
         scope.signal.throwIfAborted();
-        download('listening-r' + p.revision + '.vrma', exportMotion(body, p.bodySha256, p.current.motion));
+        download(
+          'listening-r' + p.revision + '.vrma',
+          exportMotion(body, p.bodySha256, p.current.motion, session!.support),
+        );
         notice('动作仅匹配身体 ' + p.bodySha256.slice(0, 12) + '…，导出时不包含身体。');
       });
     get('ask').onsubmit = (e) => {

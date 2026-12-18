@@ -1,6 +1,6 @@
 import { MathUtils, Vector3 } from 'three';
 import type { Body } from './glb';
-import { endOf, type Motion, type Pose } from './project';
+import { endOf, expressionEnd, type Expression, type Motion, type Pose, type Preset } from './project';
 
 const { degToRad, radToDeg, clamp } = MathUtils;
 const xAxis = new Vector3(1, 0, 0);
@@ -44,6 +44,42 @@ function solve(body: Body, p: Pose, duration: number, t: number) {
   const input = clamp((required * range.inputMaxValue) / range.outputScale, -85, 85);
   return { spine, head, input, required, headAssist: head - requested };
 }
+function blinkAt(m: Motion, t: number) {
+  const b = m.blinks.find((b) => b.start <= t && endOf(b) >= t);
+  return b ? b.weight * Math.min(1, (t - b.start) / b.close, (endOf(b) - t) / b.open) : 0;
+}
+
+function weight(e: Expression | undefined, t: number) {
+  return e
+    ? e.weight * clamp(Math.min(1, (t - e.start) / e.enter, (expressionEnd(e) - t) / e.leave), 0, 1)
+    : 0;
+}
+
+const blockFade = 60;
+function blockWindow(t: number, start: number, end: number) {
+  return clamp(Math.max(start - t, t - end) / blockFade, 0, 1);
+}
+
+// VRM applies smile overrides after reading the preset weights. Reduce the
+// smile on the authored curve so any standard VRMA player sees the same mix.
+export function expressionAt(body: Body, m: Motion, t: number) {
+  const blink = blinkAt(m, t);
+  const mouth = m.expressions?.find((e) => e.preset === 'aa' && e.start <= t && t <= expressionEnd(e));
+  const smile = m.expressions?.find((e) => e.preset === 'happy' && e.start <= t && t <= expressionEnd(e));
+  const aa = weight(mouth, t),
+    requested = weight(smile, t);
+  let happy = requested;
+  if (smile?.preset === 'happy' && smile.protect && happy) {
+    const { overrideBlink, overrideMouth } = body.preset?.happy ?? {};
+    if (overrideBlink === 'blend') happy *= 1 - blink;
+    if (overrideMouth === 'blend') happy *= 1 - aa;
+    if (overrideBlink === 'block') for (const b of m.blinks) happy *= blockWindow(t, b.start, endOf(b));
+    if (overrideMouth === 'block')
+      for (const e of m.expressions ?? [])
+        if (e.preset === 'aa') happy *= blockWindow(t, e.start, expressionEnd(e));
+  }
+  return { blink, happy, aa, requested };
+}
 export function atTime(body: Body, m: Motion, t: number) {
   const pose = solve(body, m, m.duration, t);
   const input = m.locked ? solve(body, m.locked, m.duration, t).input : pose.input;
@@ -52,21 +88,115 @@ export function atTime(body: Body, m: Motion, t: number) {
     outputScale: 10,
   };
   const error = clamp(input / map.inputMaxValue, -1, 1) * map.outputScale - pose.required;
-  const b = m.blinks.find((b) => b.start <= t && endOf(b) >= t);
-  const blink = b ? b.weight * Math.min(1, (t - b.start) / b.close, (endOf(b) - t) / b.open) : 0;
-  return { ...pose, input, error, blink };
+  return { ...pose, input, error, ...expressionAt(body, m, t) };
 }
 
 type Key = [timeMs: number, value: number];
+function expressionKeys(body: Body, m: Motion, preset: Preset): Key[] {
+  const clips = m.expressions ?? [];
+  const protectedSmile = preset === 'happy' && clips.some((e) => e.preset === 'happy' && e.protect);
+  const times = new Set([0, m.duration]);
+  const range = (start: number, enter: number, hold: number, end: number, block: boolean) => {
+    for (const t of [start, start + enter, start + enter + hold, end]) times.add(t);
+    if (block) {
+      times.add(Math.max(0, start - blockFade));
+      times.add(Math.min(m.duration, end + blockFade));
+    }
+  };
+  for (const e of clips)
+    if (e.preset === preset || protectedSmile)
+      range(
+        e.start,
+        e.enter,
+        e.hold,
+        expressionEnd(e),
+        protectedSmile && e.preset === 'aa' && body.preset?.happy?.overrideMouth === 'block',
+      );
+  if (protectedSmile)
+    for (const b of m.blinks)
+      range(b.start, b.close, b.hold, endOf(b), body.preset?.happy?.overrideBlink === 'block');
+  const at = (t: number) => expressionAt(body, m, t)[preset];
+  const keys: Key[] = [[0, 0]];
+  function add(t: number, v: number) {
+    const [prev, a] = keys.at(-1)!;
+    if (protectedSmile && t - prev > 1) {
+      const mid = Math.floor((t + prev) / 2),
+        b = at(mid);
+      // A protected smile is the product of up to three overlapping ramps.
+      // Preserve each boundary and refine only intervals with curvature.
+      if (
+        [mid, Math.floor((prev + mid) / 2), Math.ceil((mid + t) / 2)].some(
+          (time) => Math.abs(at(time) - (a + ((v - a) * (time - prev)) / (t - prev))) > 1e-5,
+        )
+      ) {
+        add(mid, b);
+        add(t, v);
+        return;
+      }
+    }
+    keys.push([t, v]);
+  }
+  for (const t of [...times].sort((a, b) => a - b)) if (t) add(t, at(t));
+  return keys;
+}
 const quaternion = (deg: number) => [Math.sin(degToRad(deg / 2)), 0, 0, Math.cos(degToRad(deg / 2))];
 
-// VRMA only needs tightly packed, little-endian float accessors. Use GLTFLoader + VRMAnimationLoaderPlugin for readback.
-export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Array<ArrayBuffer> {
+export type ExpressionSupport = Record<Preset, boolean>;
+export function unavailableExpression(body: Body, m: Motion, support?: ExpressionSupport) {
+  for (const e of m.expressions ?? []) {
+    const label = e.preset === 'happy' ? '笑容' : '张口';
+    if (!body.preset?.[e.preset]?.morphTargetBinds?.some((b) => b.weight > 0) || !support?.[e.preset])
+      return '身体缺少有效的' + label + '形变，请移除对应片段或换身体。';
+    if (body.preset?.[e.preset]?.isBinary && e.weight <= 0.5)
+      return '此身体的' + label + '是开关，请把强度调到 0.5 以上。';
+  }
+  return '';
+}
+export function expressionOverlap(body: Body, m: Motion) {
+  const messages = new Set<string>();
+  for (const e of m.expressions ?? []) {
+    const label = e.preset === 'happy' ? '笑容' : '张口';
+    if (body.preset?.[e.preset]?.isBinary) messages.add('此身体的' + label + '仅支持开关。');
+    if (e.preset !== 'happy') continue;
+    const { overrideBlink, overrideMouth } = body.preset?.happy ?? {};
+    const overlap = (start: number, end: number) => start < expressionEnd(e) && end > e.start;
+    const blocked: string[] = [];
+    if (overrideBlink && overrideBlink !== 'none' && m.blinks.some((b) => overlap(b.start, endOf(b))))
+      blocked.push('眨眼');
+    if (
+      overrideMouth &&
+      overrideMouth !== 'none' &&
+      m.expressions?.some((o) => o.preset === 'aa' && overlap(o.start, expressionEnd(o)))
+    )
+      blocked.push('张口');
+    if (!blocked.length) continue;
+    messages.add(
+      e.start +
+        ' ms 的笑容' +
+        (e.protect ? '已在重叠时减弱，优先保留' : '会减弱或遮住') +
+        blocked.join('和') +
+        '。',
+    );
+  }
+  return [...messages].join('');
+}
+
+// VRMA uses tightly packed little-endian float accessors.
+export function exportMotion(
+  body: Body,
+  bodySha256: string,
+  m: Motion,
+  support?: ExpressionSupport,
+): Uint8Array<ArrayBuffer> {
   if (body.limitations.length) throw new Error(body.limitations.join(' '));
+  const invalid = unavailableExpression(body, m, support);
+  if (invalid) throw new Error(invalid);
   const extension = 'VRMC_vrm_animation';
   const humanBones: Record<string, { node: number }> = {};
   const nodes = body.bones.map((bone, i) => {
-    humanBones[bone.name] = { node: i };
+    // VRMC_vrm_animation excludes eye bones. Preserve the rest hierarchy
+    // and node indices; the authored gaze is carried solely by LookAt.
+    if (bone.name !== 'leftEye' && bone.name !== 'rightEye') humanBones[bone.name] = { node: i };
     const children = body.bones.flatMap((other, j) => (other.parent === bone.name ? [j] : []));
     const parent = body.bones.find((b) => b.name === bone.parent);
     const translation = bone.position
@@ -85,7 +215,7 @@ export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Ar
   function accessor(values: number[], type: 'VEC3' | 'VEC4' | 'SCALAR', count: number) {
     const bufferView =
       bufferViews.push({ buffer: 0, byteOffset: floats.length * 4, byteLength: values.length * 4 }) - 1;
-    floats.push(...values);
+    for (const value of values) floats.push(value);
     return (
       accessors.push({
         bufferView,
@@ -115,6 +245,15 @@ export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Ar
     blinkKeys.push([b.start, 0], [b.start + b.close, b.weight], [endOf(b) - b.open, b.weight], [endOf(b), 0]);
   blinkKeys.push([m.duration, 0]);
   track(blink, blinkKeys, 'translation');
+  const presets: Record<string, { node: number }> = { blink: { node: blink } };
+  const roots = [humanBones.hips.node, blink, lookAt];
+  for (const preset of ['happy', 'aa'] as const) {
+    if (!m.expressions?.some((e) => e.preset === preset)) continue;
+    const node = nodes.push({ name: preset, translation: [0, 0, 0] }) - 1;
+    roots.push(node);
+    presets[preset] = { node };
+    track(node, expressionKeys(body, m, preset), 'translation');
+  }
   function sample(p: Pose) {
     const times = new Set([0, p.enter, m.duration - p.leave, m.duration]);
     for (let t = 33; t < m.duration; t += 33) times.add(t);
@@ -146,12 +285,12 @@ export function exportMotion(body: Body, bodySha256: string, m: Motion): Uint8Ar
       [extension]: {
         specVersion: '1.0',
         humanoid: { humanBones },
-        expressions: { preset: { blink: { node: blink } } },
+        expressions: { preset: presets },
         lookAt: { node: lookAt, offsetFromHeadBone: body.eye!.clone().sub(body.head).toArray() },
       },
     },
     scene: 0,
-    scenes: [{ nodes: [humanBones.hips.node, blink, lookAt] }],
+    scenes: [{ nodes: roots }],
     nodes,
     animations: [{ name: 'Listening', channels, samplers }],
     accessors,

@@ -483,3 +483,36 @@ dialog p {
 body:has(#motion[hidden]) #notice:not(.error) {
   visibility: hidden;
 }
+
+#motion #expressionTitle {
+  margin-top: 16px;
+  padding-top: 14px;
+  margin-bottom: 8px;
+  border-top: 1px solid var(--border);
+}
+#selectExpression {
+  width: 100%;
+}
+#motion #expressionNotes {
+  color: #f5bf91;
+  margin-top: 8px;
+}
+#faceTracks {
+  position: relative;
+  height: 44px;
+  margin-bottom: 6px;
+}
+#faceTracks button {
+  position: absolute;
+  top: 0;
+  height: 21px;
+  min-width: 8px;
+  padding: 0;
+  overflow: hidden;
+  font-size: 11px;
+  background: #5a4150;
+}
+#faceTracks [data-preset='aa'] {
+  top: 23px;
+  background: #344f68;
+}

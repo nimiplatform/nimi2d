@@ -11,6 +11,22 @@ const blink = z.strictObject({
   open: hold,
   weight: z.number().min(0.01).max(1),
 });
+const envelope = z.strictObject({
+  id,
+  start: ms,
+  enter: ms.min(1),
+  hold: ms.min(1),
+  leave: ms.min(1),
+  weight: blink.shape.weight,
+});
+const expression = z.discriminatedUnion('preset', [
+  envelope.extend({ preset: z.literal('happy'), protect: z.boolean() }),
+  envelope.extend({ preset: z.literal('aa') }),
+]);
+export type Expression = z.infer<typeof expression>;
+export type Preset = Expression['preset'];
+export const expressionEnd = (e: Expression) => e.start + e.enter + e.hold + e.leave;
+
 const angles = z.strictObject({
   lean: z.number().min(0).max(25),
   nod: z.number().min(-15).max(15),
@@ -23,6 +39,7 @@ const motion = angles
     duration: ms.min(500),
     locked: angles.nullable(),
     blinks: z.array(blink).min(1).max(80),
+    expressions: z.array(expression).max(160).optional(),
   })
   .superRefine((m, ctx) => {
     if (m.enter + m.leave >= m.duration || (m.locked && m.locked.enter + m.locked.leave >= m.duration))
@@ -34,6 +51,13 @@ const motion = angles
         ctx.addIssue({ code: 'custom', message: '眨眼发生重叠、重复或超出片段。请调整时间。' });
       previousEnd = endOf(b);
       ids.add(b.id);
+    }
+    const ends = { happy: 0, aa: 0 };
+    for (const e of m.expressions ?? []) {
+      if (ids.has(e.id) || e.start < ends[e.preset] || expressionEnd(e) > m.duration)
+        ctx.addIssue({ code: 'custom', message: '相同表情不可重叠、重复或超出动作长度。请调整时间。' });
+      ids.add(e.id);
+      ends[e.preset] = expressionEnd(e);
     }
   });
 export type Blink = z.infer<typeof blink>;
@@ -92,6 +116,28 @@ export type Project = z.infer<typeof projectSchema>;
 const uuid = () => crypto.randomUUID();
 export function makeBlink(start: number): Blink {
   return { id: uuid(), start, close: 90, hold: 60, open: 125, weight: 1 };
+}
+export function makeExpression(preset: Preset, start: number, available = 600): Expression {
+  const length = Math.min(600, available),
+    ramp = Math.max(1, Math.round(length / 4));
+  const timing = { id: uuid(), start, enter: ramp, hold: length - 2 * ramp, leave: ramp, weight: 0.5 };
+  return preset === 'happy' ? { ...timing, preset, protect: false } : { ...timing, preset };
+}
+
+export function withExpression(m: Motion, clip: Expression) {
+  return {
+    ...m,
+    expressions: [...(m.expressions ?? []).filter((e) => e.id !== clip.id), clip].sort(
+      (a, b) => a.start - b.start,
+    ),
+  };
+}
+
+export function removeExpression(m: Motion, clipId: string): Motion {
+  const { expressions, ...rest } = m;
+  if (!expressions?.some((e) => e.id === clipId)) throw new Error('表情片段已移除。');
+  const remaining = expressions.filter((e) => e.id !== clipId);
+  return remaining.length ? { ...rest, expressions: remaining } : rest;
 }
 export function initialMotion(): Motion {
   return {

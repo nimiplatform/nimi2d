@@ -9,10 +9,21 @@ import {
   VRMAnimationLoaderPlugin,
   VRMLookAtQuaternionProxy,
 } from '@pixiv/three-vrm-animation';
-import { inspectBody, sha256 } from '../src/glb';
-import { atTime, exportMotion } from '../src/motion';
-import { createProject, makeSuggestion, offer, pose, preview, type Patch } from '../src/project';
-import { loadModel, poseModel, reviewChanges } from '../src/stage';
+import { inspectBody, parseGLB, sha256 } from '../src/glb';
+import { atTime, exportMotion, expressionAt, expressionOverlap } from '../src/motion';
+import {
+  createProject,
+  makeSuggestion,
+  offer,
+  pose,
+  preview,
+  type Patch,
+  makeExpression,
+  withExpression,
+  removeExpression,
+  type Motion,
+} from '../src/project';
+import { loadModel, poseModel, reviewChanges, expressionSupport } from '../src/stage';
 
 // Node has no browser image decoder. Keep the VRM and all its geometry intact for skeletal and morph checks.
 async function loadGeometry(bytes: Uint8Array<ArrayBuffer>) {
@@ -129,3 +140,184 @@ test('initial review measures reachable head pose and actual eyelid contribution
   assert.equal(poseModel(vrm, body, hidden.proposed, 2340, 1, 0.4, false).blinkMorph, 0);
   assert.equal(poseModel(vrm, body, shown.proposed, 2340, 1, 0.4, true).blinkMorph, 1);
 });
+
+test(
+  'VRMA keeps real smile, mouth and eyelid displacement synchronized with authored compensation and ignores temporary overlays',
+  { skip: !sample },
+  async () => {
+    const bytes = new Uint8Array(readFileSync(sample!)),
+      body = inspectBody(bytes),
+      hash = await sha256(bytes),
+      model = await loadGeometry(bytes);
+    const support = expressionSupport(model);
+    assert.deepEqual(support, { happy: true, aa: true });
+    const baseline = createProject('test', hash).current.motion;
+    const m = { ...baseline, lean: 5, blinks: [baseline.blinks[0], { ...baseline.blinks[1], hold: 140 }] };
+    const smile = { ...makeExpression('happy', 740), enter: 200, hold: 1750, leave: 280, weight: 0.6 };
+    const mouth = { ...makeExpression('aa', 1150), enter: 150, hold: 1200, leave: 150, weight: 0.5 };
+    const mixed = withExpression(withExpression(m, smile), mouth);
+    const protectedMotion = withExpression(mixed, { ...smile, preset: 'happy', protect: true });
+    const initial = exportMotion(body, hash, m);
+    const noTracks = removeExpression(removeExpression(mixed, mouth.id), smile.id);
+    assert.deepEqual(exportMotion(body, hash, noTracks, support), initial);
+    assert.deepEqual(exportMotion(body, hash, { ...m, expressions: [] }, support), initial);
+    const loader = new GLTFLoader().register((parser) => new VRMAnimationLoaderPlugin(parser));
+    const proxy = new VRMLookAtQuaternionProxy(model.lookAt!);
+    proxy.name = 'LookAtObserver';
+    model.scene.add(proxy);
+    const manager = model.expressionManager!;
+    const read = () =>
+      ['happy', 'aa', 'blink'].map((k) => {
+        const bind = manager.getExpression(k)!.binds.find((b) => b instanceof VRMExpressionMorphTargetBind)!;
+        let amount = 0,
+          delta = 0;
+        for (const mesh of bind.primitives) {
+          const weight = mesh.morphTargetInfluences![bind.index];
+          const positions = mesh.geometry.morphAttributes.position[bind.index];
+          for (let i = 0; i < positions.count; i++) {
+            const distance = Math.hypot(positions.getX(i), positions.getY(i), positions.getZ(i));
+            if (distance > 0) amount = Math.max(amount, weight);
+            delta = Math.max(delta, distance * weight);
+          }
+        }
+        return { amount, delta };
+      });
+    const trial = async (motion: Motion) => {
+      const output = exportMotion(body, hash, motion, support);
+      const doc = parseGLB(output) as {
+        extensions: {
+          VRMC_vrm_animation: {
+            humanoid: { humanBones: Record<string, unknown> };
+            expressions: { preset: Record<string, unknown> };
+          };
+        };
+        animations: { samplers: { interpolation: string }[] }[];
+      };
+      const ext = doc.extensions.VRMC_vrm_animation;
+      assert.deepEqual(Object.keys(ext.expressions.preset), ['blink', 'happy', 'aa']);
+      assert.ok(!ext.humanoid.humanBones.leftEye && !ext.humanoid.humanBones.rightEye);
+      assert.ok(doc.animations[0].samplers.every((s) => s.interpolation === 'LINEAR'));
+      const gltf = await loader.parseAsync(output.buffer, '');
+      const clip = createVRMAnimationClip(gltf.userData.vrmAnimations[0], model);
+      const times = [0, 738, 840, 1000, 1200, 1600, 2195, 2240, 2300, 2380, 2440, 2630, 2725, 2970, 3600];
+      const expected = times.map((t) => {
+        poseModel(model, body, motion, t, 0, 0, false);
+        return read();
+      });
+      poseModel(model, body, motion, 1600, 0.92, 0.85, false);
+      assert.deepEqual(exportMotion(body, hash, motion, support), output);
+      poseModel(model, body, motion, 0, 0, 0, false);
+      const mixer = new AnimationMixer(model.scene);
+      mixer.clipAction(clip).play();
+      for (const [index, t] of times.entries()) {
+        mixer.setTime(t / 1000);
+        model.update(0);
+        for (const [k, morph] of read().entries()) {
+          assert.ok(
+            Math.abs(expected[index][k].amount - morph.amount) < 1e-4,
+            'wrong facial strength at ' + t,
+          );
+          assert.ok(
+            Math.abs(expected[index][k].delta - morph.delta) < 1e-5,
+            'wrong facial displacement at ' + t,
+          );
+        }
+      }
+      mixer.stopAllAction();
+      return expected[times.indexOf(2300)];
+    };
+    const [weak, full] = [await trial(mixed), await trial(protectedMotion)];
+    assert.ok(weak[0].delta > 0 && weak[1].delta > 0 && weak[2].delta > 0);
+    assert.ok(full[1].delta > weak[1].delta && full[2].delta > weak[2].delta);
+    assert.ok(Math.abs(full[2].amount - 1) < 1e-6);
+    assert.equal(full[0].amount, 0);
+    assert.match(expressionOverlap(body, mixed), /眨眼和张口/);
+    const prompt = createProject('mixed', hash, mixed);
+    const change = makeSuggestion(prompt, 'AI', 'hold', [{ kind: 'hold', id: m.blinks[1].id, value: 200 }]);
+    assert.match(
+      reviewChanges(model, body, mixed, change, [0], { happy: 0, aa: 0, relaxSmile: false })[0]!,
+      /减弱/,
+    );
+    assert.equal(
+      reviewChanges(model, body, protectedMotion, change, [0], { happy: 0, aa: 0, relaxSmile: false })[0],
+      null,
+    );
+    const covered = withExpression(mixed, { ...smile, weight: 1 });
+    const hiddenMouth = makeSuggestion(createProject('covered', hash, covered), 'AI', 'lean', [
+      { kind: 'lean', value: 5 },
+    ]);
+    assert.match(
+      reviewChanges(model, body, covered, hiddenMouth, [0], { happy: 0, aa: 0, relaxSmile: false })[0]!,
+      /张口/,
+    );
+    const badSmile = manager.getExpression('happy')!;
+    for (const bind of [...badSmile.binds]) badSmile.deleteBind(bind);
+    const badMouth = manager
+      .getExpression('aa')!
+      .binds.find((b) => b instanceof VRMExpressionMorphTargetBind)!;
+    for (const mesh of badMouth.primitives)
+      mesh.geometry.morphAttributes.position[badMouth.index].array.fill(0);
+    const absent = expressionSupport(model);
+    assert.deepEqual(absent, { happy: false, aa: false });
+    assert.throws(() => exportMotion(body, hash, mixed, absent), /形变/);
+    assert.match(
+      reviewChanges(model, body, mixed, change, [0], { happy: 0, aa: 0, relaxSmile: false })[0]!,
+      /缺少/,
+    );
+    assert.deepEqual(exportMotion(body, hash, m, absent), initial);
+  },
+);
+
+test(
+  'a blocking smile fades before the authored jaw or eyelid stroke, then returns',
+  { skip: !sample },
+  async () => {
+    const bytes = new Uint8Array(readFileSync(sample!)),
+      body = inspectBody(bytes);
+    body.preset!.happy.overrideBlink = 'block';
+    body.preset!.happy.overrideMouth = 'block';
+    const s = {
+      ...makeExpression('happy', 20),
+      preset: 'happy' as const,
+      protect: true,
+      weight: 1,
+      hold: 3000,
+    };
+    const a = makeExpression('aa', 1100);
+    const m = withExpression(withExpression(createProject('test', 'a'.repeat(64)).current.motion, s), a);
+    for (const t of [440, 480, 530, 710, 1100, 1200, 1600, 1700])
+      assert.equal(expressionAt(body, m, t).happy, 0);
+    assert.equal(expressionAt(body, m, 410).happy, 0.5);
+    assert.equal(expressionAt(body, m, 2040).happy, 1);
+  },
+);
+
+test(
+  'three simultaneous transitions bake the compensated smile with the same shape as the stage',
+  { skip: !sample },
+  async () => {
+    const bytes = new Uint8Array(readFileSync(sample!)),
+      body = inspectBody(bytes),
+      hash = await sha256(bytes);
+    const vrm = await loadGeometry(bytes);
+    const smile = {
+      ...makeExpression('happy', 2050),
+      preset: 'happy' as const,
+      weight: 0.8,
+      enter: 350,
+      protect: true,
+    };
+    const mouth = { ...makeExpression('aa', 2110), weight: 0.7, enter: 310 };
+    const m = withExpression(withExpression(createProject('Overlap', hash).current.motion, smile), mouth);
+    const binary = exportMotion(body, hash, m, expressionSupport(vrm));
+    const loader = new GLTFLoader().register((p) => new VRMAnimationLoaderPlugin(p));
+    const gltf = await loader.parseAsync(binary.buffer, '');
+    const track = gltf.userData.vrmAnimations[0].expressionTracks.preset.get('happy');
+    const value = track.createInterpolant();
+    for (let t = 2000; t <= 3150; t++) {
+      const expected = expressionAt(body, m, t).happy;
+      const actual = value.evaluate(t / 1000)[0];
+      assert.ok(Math.abs(actual - expected) < 0.0001, 'expression drift at ' + t);
+    }
+  },
+);

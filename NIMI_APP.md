@@ -5,6 +5,7 @@ Open a local VRM 1.0 file in **角色动作** and play the listening motion. Cho
 ## Keep editing or play elsewhere
 
 - Motion projects save to this installation’s managed storage. Export an editable JSON project and retain the matching original VRM. The JSON includes edits, AI instructions and candidates. Share it only with intended collaborators.
+- Move to the start of an expression and use **＋ 笑容** or **＋ 张口**. Adjust its rise, weight, hold and release. If a smile hides blinking or mouth movement, enable compensation on that smile. Set the preview sliders to zero to check your authored tracks. A smile can also move the lips. Receivers that control the mouth during speech return to the current point in the clip when speech ends.
 - Export a VRMA for playback. Supply the exact body separately to a compatible receiver. Importing blinks from a VRMA replaces only the blink track, with millisecond precision and LINEAR interpolation.
 - In **原画制皮**, open a static layered SVG or an 8-bit RGB PSD. Check bindings, eye and mouth layers, joints and seams in motion. Save often. A portable `.nrig` contains the original artwork and revisions. GLB export bakes the animation for playback.
 - To update one layer, select it and use **选择重绘稿** with a layered file of the same aspect ratio, or pick an AI candidate. Review the outline, pivot and color selections in motion before applying. The project stores the accepted layer as pixels. Keep the source file separately for vector editing.

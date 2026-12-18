@@ -9,28 +9,31 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRM, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { atTime } from './motion';
+import { atTime, expressionAt, unavailableExpression, type ExpressionSupport } from './motion';
 import type { Body } from './glb';
-import { conflict, type Motion, type Suggestion } from './project';
-
-function setExpressions(vrm: VRM, blink: number, happy: number, aa: number, relaxSmile: boolean) {
-  const manager = vrm.expressionManager;
-  const smile = relaxSmile ? happy * (1 - blink) * (1 - aa) : happy;
-  manager?.setValue('blink', blink);
-  manager?.setValue('aa', aa);
-  manager?.setValue('happy', smile);
-  return smile;
-}
-
-function eyelidWeights(vrm: VRM) {
-  const eyelids =
-    vrm.expressionManager
-      ?.getExpression('blink')
-      ?.binds.filter((b) => b instanceof VRMExpressionMorphTargetBind) ?? [];
-  return eyelids.flatMap((b) => b.primitives.map((mesh) => mesh.morphTargetInfluences?.[b.index] ?? 0));
-}
+import { conflict, type Motion, type Suggestion, type Preset } from './project';
 
 type Overlay = { happy: number; aa: number; relaxSmile: boolean };
+type Weights = Record<'blink' | Preset, number>;
+
+function mix(frame: Weights, overlay: Overlay): Weights {
+  const aa = Math.max(frame.aa, overlay.aa);
+  const happy = overlay.relaxSmile ? overlay.happy * (1 - frame.blink) * (1 - aa) : overlay.happy;
+  return { blink: frame.blink, aa, happy: Math.max(frame.happy, happy) };
+}
+
+function setExpressions(vrm: VRM, values: Weights) {
+  const manager = vrm.expressionManager;
+  for (const preset of ['blink', 'aa', 'happy'] as const) manager?.setValue(preset, values[preset]);
+}
+function expressionWeights(vrm: VRM, preset: keyof Weights) {
+  const bindings = vrm.expressionManager?.getExpression(preset)?.binds ?? [];
+  return bindings.flatMap((bind) =>
+    bind instanceof VRMExpressionMorphTargetBind
+      ? bind.primitives.map((mesh) => mesh.morphTargetInfluences?.[bind.index] ?? 0)
+      : [],
+  );
+}
 
 export function headEffect(pose: ReturnType<typeof atTime>) {
   if (Math.abs(pose.headAssist) < 0.005) return '';
@@ -38,26 +41,51 @@ export function headEffect(pose: ReturnType<typeof atTime>) {
   return `相对躯干实际${direction} ${Math.abs(pose.head).toFixed(2)}°`;
 }
 
-// Measure the blink's own contribution, even if a smile uses the same morph target.
-function visibleBlink(vrm: VRM, weight: number, overlay: Overlay) {
+// Isolate the selected preset's own contribution, even when more than
+// one expression participates in the same physical morph.
+function contributes(vrm: VRM, preset: keyof Weights, weights: Weights) {
   const manager = vrm.expressionManager;
   if (!manager) return false;
-  const blink = manager.getValue('blink') ?? 0;
-  const happy = manager.getValue('happy') ?? 0;
-  const aa = manager.getValue('aa') ?? 0;
+  const before = {
+    blink: manager.getValue('blink') ?? 0,
+    happy: manager.getValue('happy') ?? 0,
+    aa: manager.getValue('aa') ?? 0,
+  };
   try {
-    setExpressions(vrm, weight, overlay.happy, overlay.aa, overlay.relaxSmile);
+    setExpressions(vrm, weights);
     manager.update();
-    const closed = eyelidWeights(vrm);
-    manager.setValue('blink', 0);
+    const applied = expressionWeights(vrm, preset);
+    manager.setValue(preset, 0);
     manager.update();
-    return eyelidWeights(vrm).some((rest, i) => closed[i] > rest);
+    return expressionWeights(vrm, preset).some((rest, i) => applied[i] > rest);
   } finally {
-    setExpressions(vrm, blink, happy, aa, false);
+    setExpressions(vrm, before);
     manager.update();
   }
 }
 
+// A preset can move vertices alone and disappear entirely in a mix.
+// Probe the actual contribution in the authored holds before auto-approval.
+export function expressionReview(vrm: VRM, body: Body, motion: Motion) {
+  if (!motion.expressions?.length) return '';
+  const issue = unavailableExpression(body, motion, expressionSupport(vrm));
+  if (issue) return issue;
+  for (const e of motion.expressions) {
+    const start = e.start + e.enter;
+    const visible = [start, start + e.hold / 2, start + e.hold].some((t) => {
+      const frame = expressionAt(body, motion, t);
+      return contributes(vrm, e.preset, frame);
+    });
+    if (!visible)
+      return (
+        e.start +
+        ' ms 的' +
+        (e.preset === 'happy' ? '笑容' : '张口') +
+        '保持段未测到有效形变，请核对强度与重叠。'
+      );
+  }
+  return '';
+}
 export function reviewChanges(
   vrm: VRM,
   body: Body,
@@ -66,18 +94,37 @@ export function reviewChanges(
   selected: number[],
   overlay: Overlay,
 ) {
-  const lean = selected.map((i) => candidate.changes[i]).find((op) => op.kind === 'lean')?.value ?? motion.lean;
+  const missing = expressionReview(vrm, body, motion);
+  const lean =
+    selected.map((i) => candidate.changes[i]).find((op) => op.kind === 'lean')?.value ?? motion.lean;
   return candidate.changes.map((op) => {
     const warning = conflict(motion, candidate, op);
-    if (warning) return warning;
+    if (warning || missing) return warning || missing;
     if (op.kind === 'nod') {
       const effect = headEffect(atTime(body, { ...motion, lean, nod: op.value }, motion.enter));
       if (effect) return `为保持注视，${effect}。请调整前倾或目标高度后对照。`;
     }
     const blink =
       op.kind === 'hold' ? motion.blinks.find((b) => b.id === op.id) : op.kind === 'insert' ? op.blink : null;
-    if (blink && !visibleBlink(vrm, blink.weight, overlay))
-      return '当前预览看不到这次眨眼。请核对力度、笑容和口型，或勾选「眨眼或讲话时减轻笑容」再对照。';
+    if (blink) {
+      const proposed = op.kind === 'hold' ? { ...blink, hold: op.value } : blink;
+      const m = { ...motion, blinks: [...motion.blinks.filter((b) => b.id !== blink.id), proposed] };
+      const start = blink.start + blink.close,
+        end = start + proposed.hold;
+      const times = new Set([start, (start + end) / 2, end]);
+      for (const e of m.expressions ?? []) {
+        for (const t of [e.start + e.enter, e.start + e.enter + e.hold])
+          if (t > start && t < end) times.add(t);
+      }
+      for (const t of times) {
+        const frame = expressionAt(body, m, t);
+        const weights = mix(frame, overlay);
+        if (!contributes(vrm, 'blink', weights))
+          return '当前预览看不到这次眨眼。请核对力度、笑容和口型，或减轻笑容后再对照。';
+        if (frame.happy && body.preset?.happy?.overrideBlink === 'blend')
+          return '笑容在这次眨眼期间会减弱闭眼效果，请确认重叠区间或开启补偿。';
+      }
+    }
     return null;
   });
 }
@@ -101,10 +148,38 @@ export function poseModel(
     vrm.lookAt.autoUpdate = false;
     vrm.lookAt.pitch = frame.input;
   }
-  const smile = setExpressions(vrm, frame.blink, happy, aa, relaxSmile);
+  const combined = mix(frame, { happy, aa, relaxSmile });
+  setExpressions(vrm, combined);
   vrm.update(0);
   vrm.scene.updateMatrixWorld(true);
-  return { ...frame, smile, blinkMorph: Math.max(0, ...eyelidWeights(vrm)) };
+  return {
+    ...frame,
+    smile: combined.happy,
+    happyMorph: Math.max(0, ...expressionWeights(vrm, 'happy')),
+    aaMorph: Math.max(0, ...expressionWeights(vrm, 'aa')),
+    blinkMorph: Math.max(0, ...expressionWeights(vrm, 'blink')),
+  };
+}
+
+function hasDisplacement(vrm: VRM, preset: 'blink' | 'happy' | 'aa') {
+  return !!vrm.expressionManager?.getExpression(preset)?.binds.some((bind) => {
+    if (!(bind instanceof VRMExpressionMorphTargetBind) || bind.weight <= 0) return false;
+    return bind.primitives.some((mesh) => {
+      const offsets = mesh.geometry.morphAttributes.position?.[bind.index];
+      if (!offsets || offsets.count !== mesh.geometry.getAttribute('position').count) return false;
+      for (let i = 0; i < offsets.count; i++) {
+        const d = Math.hypot(offsets.getX(i), offsets.getY(i), offsets.getZ(i));
+        if (Number.isFinite(d) && d > 0) return true;
+      }
+      return false;
+    });
+  });
+}
+
+export function expressionSupport(vrm: VRM): ExpressionSupport {
+  const moves = (preset: Preset) =>
+    hasDisplacement(vrm, preset) && contributes(vrm, preset, { blink: 0, happy: 0, aa: 0, [preset]: 1 });
+  return { happy: moves('happy'), aa: moves('aa') };
 }
 
 export async function loadModel(bytes: Uint8Array<ArrayBuffer>) {
@@ -116,19 +191,7 @@ export async function loadModel(bytes: Uint8Array<ArrayBuffer>) {
   const loader = new GLTFLoader(manager).register((parser) => new VRMLoaderPlugin(parser));
   const gltf = await loader.parseAsync(bytes.buffer, '');
   const vrm = gltf.userData.vrm as VRM | undefined;
-  const movesEyelids = vrm?.expressionManager?.getExpression('blink')?.binds.some((bind) => {
-    if (!(bind instanceof VRMExpressionMorphTargetBind) || bind.weight <= 0) return false;
-    return bind.primitives.some((mesh) => {
-      const offsets = mesh.geometry.morphAttributes.position?.[bind.index];
-      if (!offsets || offsets.count !== mesh.geometry.getAttribute('position').count) return false;
-      for (let i = 0; i < offsets.count; i++) {
-        const delta = Math.hypot(offsets.getX(i), offsets.getY(i), offsets.getZ(i));
-        if (Number.isFinite(delta) && delta > 0) return true;
-      }
-      return false;
-    });
-  });
-  if (!vrm || !movesEyelids || !vrm.lookAt) {
+  if (!vrm || !hasDisplacement(vrm, 'blink') || !vrm.lookAt) {
     VRMUtils.deepDispose(gltf.scene);
     throw new Error('无法加载有实际位移的眨眼绑定或注视控制。');
   }
