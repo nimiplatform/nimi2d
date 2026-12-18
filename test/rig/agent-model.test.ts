@@ -817,7 +817,7 @@ test('aborts and lost receipts never issue a second request or return a proposal
 test('a call outside the current turn is named safely without repeating the request', async () => {
   const f = fixture(() => {
     throw Object.assign(Error('private_tool'), {
-      reasonCode: 'AI_OUTPUT_INVALID',
+      reasonCode: 'AI_TOOL_CALL_INVALID',
       diagnostic: { layer: 'wire_decode', field: 'tool_calls.undeclared' },
     });
   });
@@ -825,6 +825,23 @@ test('a call outside the current turn is named safely without repeating the requ
   const reply = await models.completeSimple(models.getModels()[0], context);
   assert.match(reply.errorMessage!, /无法使用的操作/);
   assert.doesNotMatch(reply.errorMessage!, /private_tool|tool_calls/);
+  assert.equal(f.requests.length, 1);
+});
+
+test('a rejected tool with a lost receipt stays uncertain and never publishes provider arguments', async () => {
+  const f = fixture(() => {
+    throw Object.assign(Error('private tool arguments'), {
+      reasonCode: 'AI_TOOL_CALL_INVALID',
+      interruption: { resubmitDisposition: 'outcome-uncertain' },
+      diagnostic: { layer: 'wire_decode', field: 'tool_calls.undeclared' },
+    });
+  });
+  const { models } = await f.adapter();
+  const reply = await models.completeSimple(models.getModels()[0], context);
+  assert.match(reply.errorMessage!, /无法使用的操作/);
+  assert.match(reply.errorMessage!, /未确认/);
+  assert.doesNotMatch(reply.errorMessage!, /private|tool_calls/);
+  assert.deepEqual(reply.content, []);
   assert.equal(f.requests.length, 1);
 });
 

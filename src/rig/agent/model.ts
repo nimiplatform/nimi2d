@@ -95,7 +95,7 @@ function proposalError(problem: string) {
 
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
-  if (reasonCode(error) === 'ai-output-invalid') {
+  if (reasonCode(error) === 'ai-tool-call-invalid' || reasonCode(error) === 'ai-output-invalid') {
     const diagnostic = (error as { diagnostic?: { layer?: string; field?: string } }).diagnostic;
     const issue = diagnostic?.layer === 'wire_decode' && parameterIssues.get(diagnostic.field ?? '');
     if (issue)
@@ -157,7 +157,7 @@ function failureMessage(error: unknown) {
       return '制作模型没有返回可用结果，未执行本步。请在 Nimi 中核对用量。';
     }
     case 'ai-tool-call-invalid':
-      return '模型给出的工具操作无效，本步未执行。请从上一步继续。';
+      return '这一步的制作指令无效，未执行。已保存的修改仍在，继续前请先核对用量。';
     case 'ai-provider-rate-limited':
       return '制作服务暂时限流，请核对用量后再继续。';
     case 'ai-provider-auth-failed':
