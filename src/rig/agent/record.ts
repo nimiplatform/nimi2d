@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { planSchema } from './partition';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
@@ -23,12 +24,16 @@ const receipt = z.strictObject({
   drawings: count,
   inputTokens: count,
   outputTokens: count,
+  missingUsage: count.optional(),
   maxCalls: z.int().min(1),
   maxDrawings: count,
   status: z.enum(['working', 'paused', 'review', 'ready']),
   submission: count.optional(),
   waiting: z.boolean(),
-  painting: z.strictObject({ task: count, request: z.uuid() }).optional(),
+  painting: z.strictObject({ task: count, request: z.uuid(), map: planSchema.optional() }).optional(),
+  failedDrawing: z.enum(['png', 'svg']).optional(),
+  partition: z.uuid().optional(),
+  needsFace: z.boolean().optional(),
   // A successfully imported SVG remains available for local alignment or
   // a new fit, without asking the drawing model to paint it again.
   guide: z.uuid().optional(),
@@ -56,7 +61,10 @@ export class Production {
   unbound: string[] = [];
   inspect(work: Active) {
     this.unbound = work.page.layers
-      .filter((l) => work.figure.structure.bindings.get(l.id)?.role === 'fixed')
+      .filter((l) => {
+        const b = work.figure.structure.bindings.get(l.id);
+        return b?.role === 'fixed' && !b.follow;
+      })
       .map((l) => l.id);
     return work;
   }

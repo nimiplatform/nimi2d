@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { makeRedraw } from '../redraw';
-import { mouthReviewTime, poseMesh, sample, triangulate, type Edit } from '../rig';
+import { mouthReviewTime, poseMesh, sample, triangulate, type Redraw } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 
@@ -186,7 +186,7 @@ function continuePaint({ data, width, height }: ImageData, mask: Uint8Array) {
   span(width, height, 1, width, true);
 }
 
-export async function completeUnderlap(figure: Figure, base: string, covers: string[]): Promise<Edit> {
+export async function completeUnderlap(figure: Figure, base: string, covers: string[]): Promise<Redraw> {
   const part = figure.parts.find((p) => p.layer.id === base);
   const settings = figure.structure.bindings.get(base);
   if (!part || !settings || !covers.length || new Set(covers).size !== covers.length)

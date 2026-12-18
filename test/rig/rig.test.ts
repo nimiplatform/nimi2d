@@ -48,6 +48,32 @@ const image = (w: number, h: number) => ({
 const meshFor = (bounds: Box, scale = 1) =>
   triangulate(bounds, image(bounds.w, bounds.h).data, bounds.w, bounds.h, scale);
 
+test('turned faces pair lids and irises by eye geometry, independently of the head silhouette', () => {
+  const layers = [
+    ...page.layers,
+    layer(7, 'eye_R_sclera', { x: 41, y: 19, w: 7, h: 4 }),
+    layer(8, 'eye_R_iris', { x: 44, y: 19, w: 3, h: 3 }),
+    layer(9, 'eye_R_closed', { x: 41, y: 20, w: 7, h: 1 }),
+  ];
+  for (const x of [23, 29, 35]) {
+    const profile = { ...page, layers: layers.map((l) => (l.id === 'p3' ? { ...l, x, w: 40 } : l)) };
+    const { bind, issues } = skeleton(profile, structure(profile, []));
+    for (const part of layers.slice(4, 7)) {
+      assert.equal(bind(part).dir, 1);
+      assert.equal(bind(part).white?.id, 'p4');
+    }
+    for (const part of layers.slice(7)) {
+      assert.equal(bind(part).dir, -1);
+      assert.equal(bind(part).white?.id, 'p7');
+      assert.equal(bind(part).closed?.id, 'p9');
+    }
+    assert.equal(
+      issues.some((s) => s.includes('眼')),
+      false,
+    );
+  }
+});
+
 test('binding uses screen position after mirror and motion stays local through a sleeve rebind', () => {
   const changes: Edit[] = [{ kind: 'motion', motion: { ...defaultMotion, arm: 0.8, blinkMs: 215 } }];
   const a = structure(page, changes),
@@ -80,7 +106,9 @@ test('binding uses screen position after mirror and motion stays local through a
 });
 
 test('cross-layer tint preserves all alpha and skin outside the cloth sample', () => {
-  const palette = new Uint8ClampedArray([223, 155, 128, 255, 168, 96, 6, 200, 134, 80, 3, 0, 165, 96, 5, 255]);
+  const palette = new Uint8ClampedArray([
+    223, 155, 128, 255, 168, 96, 6, 200, 134, 80, 3, 0, 165, 96, 5, 255,
+  ]);
   const first = palette.slice(),
     second = palette.slice();
   const mask = {
@@ -133,7 +161,10 @@ test('alpha contact check detects a hole hidden inside geometrically overlapping
 
 test('a portable work resumes corrections, redo and hand timing, rejects damaged source', async () => {
   const work = await start(Uint8Array.of(1, 2, 3, 4), 'artwork.svg', 'svg');
-  let doc = edit(work.doc, { kind: 'motion', motion: { ...defaultMotion, blinkMs: 180, reduceLipOverlap: true } });
+  let doc = edit(work.doc, {
+    kind: 'motion',
+    motion: { ...defaultMotion, blinkMs: 180, reduceLipOverlap: true },
+  });
   doc = edit(doc, { kind: 'shade', stain: { layers: ['p0', 'p2'], shade: 0.6, rect: [0.5, 0.1, 0.8, 0.6] } });
   const basis: Basis = {
     motion: defaultMotion,
@@ -278,7 +309,8 @@ test('the saved SVG crop stays in source pixel space across antialiasing changes
     bounds: [1, 1, 5, 4] as [number, number, number, number],
     mesh: meshFor({ x: 1, y: 1, w: 5, h: 4 }),
   };
-  const pixel = (x: number, y: number, alpha: number) => (surface.data[(y * surface.width + x) * 4 + 3] = alpha);
+  const pixel = (x: number, y: number, alpha: number) =>
+    (surface.data[(y * surface.width + x) * 4 + 3] = alpha);
   surface.data.fill(0);
   for (let y = 2; y < 10; y++) for (let x = 2; x < 12; x++) pixel(x, y, 255);
   pixel(0, 6, 84);
@@ -326,7 +358,9 @@ test('a narrow neck remains attached at either turn extreme while a real gap is 
 test('whole-take camera includes a lifting sleeve without changing authored coordinates', () => {
   const sleeve = layer(1, 'sleeve_L', { x: 79, y: 30, w: 19, h: 60 });
   const model: Page = { w: 100, h: 150, warnings: [], layers: [page.layers[3], page.layers[2], sleeve] };
-  const settings = structure(model, [{ kind: 'motion', motion: { ...defaultMotion, arm: 1, turn: 1, drag: 1 } }]);
+  const settings = structure(model, [
+    { kind: 'motion', motion: { ...defaultMotion, arm: 1, turn: 1, drag: 1 } },
+  ]);
   const mesh = meshFor(sleeve);
   const rest = mesh.rest.slice();
   const joint = skeleton(model, settings).bind(sleeve);

@@ -32,6 +32,7 @@ const value = z.number().min(0).max(1);
 const identifier = z.string().regex(/^p\d+$/);
 export const slot = z.strictObject({
   role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
+  follow: identifier.optional(),
   pivot: z.tuple([value, value]).optional(),
   width: z.number().min(0.7).max(1.5).optional(),
   gain: z.number().min(0).max(1.5).optional(),
@@ -61,6 +62,8 @@ const redraw = z.strictObject({
   layer: identifier,
   sourceName: z.string().min(1).max(512),
   generated: z.boolean(),
+  // Identifies the extraction that local brush edits were made against.
+  fromSelection: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
   png: z.base64().max(12 * 1024 * 1024),
   digest: z.hash('sha256'),
@@ -69,7 +72,7 @@ const redraw = z.strictObject({
   insert: z.strictObject({ anchor: identifier, position: z.enum(['front', 'back']) }).optional(),
 });
 export type Redraw = z.infer<typeof redraw>;
-export const editSchema = z.discriminatedUnion('kind', [
+const operation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bind'), layer: identifier, settings: slot }),
   z.object({ kind: z.literal('shade'), stain }),
   z.object({ kind: z.literal('motion'), motion }),
@@ -81,7 +84,20 @@ export const editSchema = z.discriminatedUnion('kind', [
     inFrontOf: identifier,
   }),
 ]);
+export type Operation = z.infer<typeof operation>;
+// One tool action can repaint several interdependent layers. Never expose
+// half of that action to undo, redo or a saved project.
+export const editSchema = z.discriminatedUnion('kind', [
+  ...operation.options,
+  z.strictObject({ kind: z.literal('group'), changes: z.array(operation).min(2).max(128) }),
+]);
 export type Edit = z.infer<typeof editSchema>;
+export function* operations(edits: Edit[]) {
+  for (const edit of edits) {
+    if (edit.kind === 'group') yield* edit.changes;
+    else yield edit;
+  }
+}
 export type Stain = z.infer<typeof stain>;
 export type Motion = z.infer<typeof motion>;
 export type Binding = z.infer<typeof slot>;
@@ -201,6 +217,29 @@ export function classify(name: string): Role {
   return 'fixed';
 }
 
+// Expression variants collapse to a line, or are clipped into another
+// layer's texture. They cannot provide an independent attachment surface.
+export function canFollow(role: Role) {
+  return !['eye', 'white', 'iris', 'light', 'lash', 'blink', 'lips', 'mouth'].includes(role);
+}
+
+function validFollow(bindings: Map<string, Binding>, id: string, target: string) {
+  const seen = new Set([id]);
+  for (;;) {
+    const binding = bindings.get(target);
+    if (!binding || seen.has(target) || !canFollow(binding.role)) return false;
+    if (!binding.follow) return binding.role !== 'fixed';
+    seen.add(target);
+    target = binding.follow;
+  }
+}
+
+export function followTargets({ bindings, order }: Structure, id: string): string[] {
+  const binding = bindings.get(id);
+  if (!binding || !canFollow(binding.role)) return [];
+  return order.filter((target) => validFollow(bindings, id, target));
+}
+
 export function structure(
   page: Page,
   edits: Edit[],
@@ -214,7 +253,7 @@ export function structure(
   const redraws = new Map<string, Redraw>();
   const additions = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
-  for (const edit of edits) {
+  for (const edit of operations(edits)) {
     switch (edit.kind) {
       case 'stack': {
         const { layer, together = [], inFrontOf } = edit;
@@ -254,6 +293,10 @@ export function structure(
         motion = edit.motion;
     }
   }
+  for (const [id, binding] of bindings) {
+    if (binding.follow && (!canFollow(binding.role) || !validFollow(bindings, id, binding.follow)))
+      throw new Error('跟随目标不可用。请选择同一工程里的可动部件，避免跟随自身或形成循环。');
+  }
   return { bindings, motion, stains, redraws, order, additions };
 }
 export type Structure = ReturnType<typeof structure>;
@@ -264,16 +307,23 @@ export function skeleton(page: Page, structure: Structure) {
   const face = group('face').sort((a, b) => b.w * b.h - a.w * a.h)[0];
   const body = group('body').sort((a, b) => b.h - a.h)[0];
   const headX = face ? center(face)[0] : page.w / 2;
-  // The subject's anatomical left is on the viewer's right, after mirroring.
-  const side = (l: Box) => (center(l)[0] >= headX ? 1 : -1);
   const eyes = group('eye', 'white');
   const whites = group('white');
+  // A turned face can put both eyes on the same half of the silhouette.
+  // Use the space between distinct eyes for their lids and pupils too.
+  // A single eye or two overlapping layers do not establish a pair.
+  const pair = (whites.length === 2 ? whites : eyes).slice().sort((a, b) => a.x - b.x);
+  const mid =
+    pair.length === 2 && pair[0].x + pair[0].w <= pair[1].x ? (pair[0].x + pair[0].w + pair[1].x) / 2 : headX;
+  const ocular = new Set<Box>([...eyes, ...group('iris', 'light', 'lash', 'blink')]);
+  const side = (l: Box) => (center(l)[0] >= (ocular.has(l) ? mid : headX) ? 1 : -1);
   const arms = group('sleeve', 'arm');
   const issues = [...page.warnings];
   if (!face) issues.push('请标记脸部，确认转头中心');
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
   if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
-  if (group('fixed').length) issues.push(group('fixed').length + ' 个未绑定部件保持静止');
+  const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow);
+  if (unbound.length) issues.push(unbound.length + ' 个未绑定部件保持静止');
   for (const dir of [-1, 1]) {
     const label = dir === 1 ? '左' : '右';
     if (!eyes.some((l) => side(l) === dir)) issues.push('缺少' + label + '侧睁眼图层');
@@ -349,7 +399,114 @@ export function skeleton(page: Page, structure: Structure) {
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   seam?: Float32Array;
   eyelid?: Float32Array;
+  mount?: { rest: Float32Array; frame: ReturnType<typeof surfaceFrame> };
 };
+
+type Surface = { layer: Layer; mesh: Mesh; joint: Joint };
+
+// Find the attachment point on a drawable triangle. The artist's pivot
+// takes precedence over the centre of the overlap between the two parts.
+function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
+  const flat = poseMesh(mesh, layer, joint, neutral, 0);
+  let best = Infinity;
+  let chosen: number[] = [],
+    weights: number[] = [];
+  for (let k = 0; k < mesh.triangles.length && best > 0; k += 3) {
+    const tri = mesh.triangles.slice(k, k + 3);
+    const [a, b, c] = tri.map((v) => v * 2);
+    const x = point[0] - flat[a],
+      y = point[1] - flat[a + 1];
+    const ux = flat[b] - flat[a],
+      uy = flat[b + 1] - flat[a + 1];
+    const vx = flat[c] - flat[a],
+      vy = flat[c + 1] - flat[a + 1];
+    const det = ux * vy - uy * vx;
+    if (Math.abs(det) < 1e-6) continue;
+    const u = (x * vy - y * vx) / det,
+      v = (y * ux - x * uy) / det;
+    if (u >= 0 && v >= 0 && u + v <= 1) {
+      chosen = tri;
+      weights = [1 - u - v, u, v];
+      break;
+    }
+    for (let edge = 0; edge < 3; edge++) {
+      const next = (edge + 1) % 3;
+      const i = tri[edge] * 2,
+        j = tri[next] * 2;
+      const dx = flat[j] - flat[i],
+        dy = flat[j + 1] - flat[i + 1];
+      const rx = point[0] - flat[i],
+        ry = point[1] - flat[i + 1];
+      const t = clamp((rx * dx + ry * dy) / (dx * dx + dy * dy));
+      const distance = (rx - t * dx) ** 2 + (ry - t * dy) ** 2;
+      if (distance >= best) continue;
+      best = distance;
+      chosen = tri;
+      weights = [0, 0, 0];
+      weights[edge] = 1 - t;
+      weights[next] = t;
+    }
+  }
+  if (!chosen.length) throw new Error('跟随参照没有可用的表面 · ' + layer.name);
+  // Only sample those three vertices, with the target's own UVs and
+  // shoulder weights. This includes authored bends, width and cloth lag.
+  const select = (values: ArrayLike<number>) => chosen.flatMap((v) => [values[v * 2], values[v * 2 + 1]]);
+  const triangle = { rest: select(mesh.rest), uv: select(mesh.uv), triangles: [0, 1, 2] };
+  const driver = { ...joint, seam: joint.seam && Float32Array.from(chosen, (v) => joint.seam![v]) };
+  const original = select(flat);
+  const anchor = (xy: ArrayLike<number>, axis: number) =>
+    weights[0] * xy[axis] + weights[1] * xy[axis + 2] + weights[2] * xy[axis + 4];
+  const x = anchor(original, 0),
+    y = anchor(original, 1);
+  return (pose: Pose, correction: number) => {
+    const xy = poseMesh(triangle, layer, driver, pose, correction);
+    const px = anchor(xy, 0),
+      py = anchor(xy, 1);
+    // Best rigid rotation around the moving point. A fan should turn
+    // with the hand without inheriting the elbow's stretch or shear.
+    let dot = 0,
+      cross = 0;
+    for (let i = 0; i < 6; i += 2) {
+      const u = original[i] - x,
+        v = original[i + 1] - y;
+      const a = xy[i] - px,
+        b = xy[i + 1] - py;
+      dot += u * a + v * b;
+      cross += u * b - v * a;
+    }
+    const angle = Math.atan2(cross, dot);
+    const c = Math.cos(angle),
+      s = Math.sin(angle);
+    return { c, s, dx: px - c * x + s * y, dy: py - s * x - c * y };
+  };
+}
+
+export function mountAttachments(parts: Surface[], bindings: Map<string, Binding>) {
+  const byId = new Map(parts.map((p) => [p.layer.id, p]));
+  function mount(part: Surface) {
+    const { layer, mesh, joint } = part;
+    if (!joint.follow || joint.mount) return;
+    const parent = byId.get(joint.follow);
+    if (!parent) throw new Error('跟随参照图层已不存在');
+    mount(parent);
+    const target = parent.layer;
+    const left = Math.max(layer.x, target.x),
+      right = Math.min(layer.x + layer.w, target.x + target.w);
+    const top = Math.max(layer.y, target.y),
+      bottom = Math.min(layer.y + layer.h, target.y + target.h);
+    const point: Point = bindings.get(layer.id)?.pivot
+      ? joint.pivot
+      : right > left && bottom > top
+        ? [(left + right) / 2, (top + bottom) / 2]
+        : center(layer);
+    // Once attached, a rigid part and all its accessories share one frame.
+    joint.mount = {
+      rest: poseMesh(mesh, layer, { ...joint, follow: undefined }, neutral, 0),
+      frame: parent.joint.mount?.frame ?? surfaceFrame(parent, point),
+    };
+  }
+  for (const part of parts) mount(part);
+}
 
 // Cover occupied texels, retaining transparent gutters at the silhouette.
 // Independent UVs allow the author to change the outline without stretching neighbours.
@@ -456,6 +613,16 @@ function armBend(
 
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
   const result = new Float32Array(mesh.rest.length);
+  if (j.follow) {
+    if (!j.mount) throw new Error('请先载入跟随参照的网格');
+    const { rest, frame } = j.mount;
+    const { c, s, dx, dy } = frame(pose, correction);
+    for (let i = 0; i < rest.length; i += 2) {
+      result[i] = c * rest[i] - s * rest[i + 1] + dx;
+      result[i + 1] = s * rest[i] + c * rest[i + 1] + dy;
+    }
+    return result;
+  }
   const {
     role,
     pivot: [px, py],

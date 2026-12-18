@@ -107,7 +107,7 @@ function scenario() {
   return { scope, writes, files, image, change: () => (revision = '21') };
 }
 
-test('only a prepared SVG selection can upload; changing the model revokes prior approval', async () => {
+test('drawing approval pins the model and restricts the accepted artifact format', async () => {
   const { scope, writes, image, change } = scenario();
   const choice = await describe(scope);
   change();
@@ -116,7 +116,14 @@ test('only a prepared SVG selection can upload; changing the model revokes prior
     /重新核对/,
   );
   image.supportedOutputFormats = ['png'];
-  await assert.rejects(describe(scope), /SVG/);
+  const raster = await describe(scope);
+  assert.deepEqual(raster.formats, ['png']);
+  await assert.rejects(
+    submit(scope, raster, new Blob(), 'test', scope.signal, () => {}),
+    /SVG/,
+  );
+  image.supportedOutputFormats = ['jpeg'];
+  await assert.rejects(describe(scope), /PNG/);
   assert.deepEqual(writes, []);
 });
 test('receipt loss persists identity, lookup cannot submit, a preview cannot replace the result, and local recovery survives expiry', async () => {
@@ -138,7 +145,7 @@ test('receipt loss persists identity, lookup cannot submit, a preview cannot rep
   const bytes = new TextEncoder().encode('<svg/>');
   await storeResult(scope, request, bytes);
   const local = await recover(scope, path);
-  assert.deepEqual(local.svg, bytes);
+  assert.deepEqual(local.bytes, bytes);
   assert.deepEqual(writes, ['upload', 'saved', 'submit', 'lookup', 'saved']);
 });
 

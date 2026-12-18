@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { separatePixels } from '../../src/rig/separate';
+import { separatePixels, supportLens } from '../../src/rig/separate';
 import type { Page } from '../../src/rig/rig';
 
 function sleeves() {
@@ -61,6 +61,70 @@ test('small transparent gaps survive; empty art and substantial unmatched stroke
   for (let y = 10; y < 25; y++) source.set(skin, 4 * (page.w * y + 28));
   assert.equal(separatePixels(page, source, guide, owners, 3), undefined);
   assert.equal(separatePixels(page, source.fill(0), guide, owners, 3), undefined);
+});
+
+test('adjacent colours cannot erase visible accessories or claim transparent or occluded ink', () => {
+  const { page, guide, owners, sleeve, skin } = sleeves();
+  const { w } = page;
+  guide.fill(0);
+  owners.fill(0);
+  const brass = [205, 140, 42, 255];
+  const input = guide.slice();
+  // Two tiny patches touch. The original colours make the first look like
+  // the second, and the second look like the coat. The pin is fully hidden.
+  for (const [i, name] of ['coat', 'pin', 'pocket', 'button'].entries()) page.layers[i].name = name;
+  for (let y = 5; y < 20; y++)
+    for (let x = 5; x < 40; x++) {
+      const p = y * w + x;
+      const id = y >= 10 && y <= 12 && x >= 11 && x <= 14 ? (x <= 12 ? 3 : 4) : 1;
+      owners[p] = id;
+      guide.set(id === 3 ? brass : id === 4 ? skin : sleeve, 4 * p);
+      input.set(id === 3 ? skin : sleeve, 4 * p);
+    }
+  const hole = 11 * w + 11;
+  input[4 * hole + 3] = 0;
+  const original = input.slice();
+  const expected = owners.slice();
+  expected[hole] = 0;
+  assert.deepEqual(separatePixels(page, input, guide, owners, 3)?.labels, expected);
+  assert.deepEqual(input, original);
+  // A patch without corresponding pixels is not evidence of a new part.
+  for (let p = 0; p < owners.length; p++) if (owners[p] === 3) input[4 * p + 3] = 0;
+  assert.equal(separatePixels(page, input, guide, owners, 3)?.labels.includes(3), false);
+});
+
+test('a lens supports connected iris and glint strokes without duplicating them into the white', () => {
+  const w = 12;
+  const source = new Uint8ClampedArray(w * 6 * 4);
+  const labels = new Uint8Array(w * 6);
+  const data = new Uint8ClampedArray(8 * 4 * 4);
+  const white = [237, 226, 207, 255];
+  const layer = { left: 2, top: 1, imageData: { data, width: 8, height: 4 } as ImageData };
+  const index = (x: number, y: number) => (x + y * 8) * 4;
+  const pixel = (x: number, y: number) => [...data.slice(index(x, y), index(x, y) + 4)];
+  function ink(x: number, y: number, id: number, alpha = 255) {
+    const p = (y + 1) * w + x + 2;
+    labels[p] = id;
+    source.set([20, 15, 36, alpha], p * 4);
+  }
+  data.set(white, index(1, 0));
+  data.set([202, 198, 182, 48], index(4, 2));
+  ink(2, 1, 2);
+  ink(3, 2, 3);
+  ink(4, 2, 2);
+  ink(4, 3, 2, 0);
+  ink(5, 2, 4); // Another eye
+  ink(7, 1, 2); // Detached from the mask
+  supportLens(layer, new Set([2, 3]), labels, source, w);
+  assert.deepEqual(pixel(2, 1), white);
+  assert.deepEqual(pixel(3, 2), white);
+  assert.deepEqual(pixel(4, 2), [202, 198, 182, 255]);
+  for (const [x, y] of [
+    [4, 3],
+    [5, 2],
+    [7, 1],
+  ])
+    assert.equal(pixel(x, y)[3], 0);
 });
 
 test('a dark strand next to a lower lid stays with the fringe while the actual lashes still blink', () => {

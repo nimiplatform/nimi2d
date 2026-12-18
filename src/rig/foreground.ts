@@ -41,8 +41,22 @@ export function subjectPixels(
       Math.abs(rgba[i + 1] - matte[1]),
       Math.abs(rgba[i + 2] - matte[2]),
     );
-  const seeds = edge.filter((p) => contrast(p * 4) <= tolerance / 2);
-  if (seeds.length < edge.length * 0.9) return null;
+  const plain = (p: number) => contrast(p * 4) <= tolerance / 2;
+  const seeds = edge.filter(plain).length;
+  if (seeds < edge.length * 0.9) {
+    // A cropped portrait or an outstretched arm can cover a whole stretch
+    // of the perimeter. Require the same matte across the picture and
+    // exclude only strokes that continue into the drawing from the edge.
+    const diagonal = (plain(0) && plain(count - 1)) || (plain(width - 1) && plain(count - width));
+    if (!diagonal || seeds <= edge.length / 2) return null;
+    const depth = Math.ceil(Math.min(width, height) / 64);
+    const cropped = edge.filter((p) => {
+      const step = p < width ? width : p >= count - width ? -width : p % width ? -1 : 1;
+      for (let k = 0; k <= depth; k++) if (contrast((p + k * step) * 4) < 3 * tolerance) return false;
+      return true;
+    }).length;
+    if (seeds < (edge.length - cropped) * 0.9) return null;
+  }
 
   // Four-connected fill preserves enclosed light fabric and eye highlights,
   // including shapes that have only a one-pixel outline at the corners.

@@ -12,9 +12,11 @@ export function generationMode(current?: { id: string; name: string }, completed
 }
 
 const prefix = 'rig/requests/';
-export const requestPath = (id: string) => prefix + id + '.json';
+export type Format = 'png' | 'svg';
+export const requestPath = (id: string, format: Format = 'svg') =>
+  (format === 'svg' ? prefix : 'rig/maps/') + id + '.json';
 const slotId = 'illustrate';
-const mime = 'image/svg+xml';
+const media = { svg: 'image/svg+xml', png: 'image/png' } as const;
 const request = z.strictObject({
   id: z.uuid(),
   revision: z.string().min(1),
@@ -33,8 +35,8 @@ export async function describe(scope: NimiAppScope) {
     throw new Error('请在 Nimi 中选择可用的绘图模型');
   }
   const image = profile.detail.image;
-  if (!image.supportedOutputFormats.includes('svg'))
-    throw new Error('当前模型不支持 SVG 输出，请更换绘图模型');
+  const formats = (['png', 'svg'] as const).filter((f) => image.supportedOutputFormats.includes(f));
+  if (!formats.length) throw new Error('请选择能生成 PNG 分区图或分层 SVG 的绘图模型。');
   const roles = profile.inputRoles.filter(
     (r) =>
       r.mediaKind === 'image' &&
@@ -59,13 +61,32 @@ export async function describe(scope: NimiAppScope) {
     revision: config.revision,
     role: role as 'reference' | 'source',
     limit: image.maxTotalInputBytes,
-    size:
-      image.supportedSizes.find((s) => s === '864x1152') ||
-      image.supportedSizes.find((s) => s !== 'auto') ||
-      '',
+    formats,
+    sizes: image.supportedSizes,
+    ratios: image.supportedAspectRatios ?? [],
   };
 }
 export type Choice = Awaited<ReturnType<typeof describe>>;
+
+export function canvasOptions(choice: Pick<Choice, 'sizes' | 'ratios'>, width: number, height: number) {
+  const ratios = choice.ratios
+    .map((value) => ({ value, ratio: value.split(':').map(Number) }))
+    .filter((x) => x.ratio.length === 2 && x.ratio.every((n) => n > 0));
+  const options = choice.sizes
+    .map((value) => ({ value, ratio: value.split('x').map(Number) }))
+    .filter((x) => x.ratio.length === 2 && x.ratio.every((n) => n > 0));
+  const distance = (x: { ratio: number[] }) =>
+    Math.abs(Math.log((x.ratio[0] * height) / (x.ratio[1] * width)));
+  const nearest = (set: typeof options) => set.sort((a, b) => distance(a) - distance(b))[0];
+  return {
+    size:
+      nearest(options)?.value ??
+      choice.sizes.find((s) => s === '1K') ??
+      choice.sizes.find((s) => s !== 'auto') ??
+      '',
+    aspectRatio: nearest(ratios)?.value ?? '',
+  };
+}
 export async function submit(
   scope: NimiAppScope,
   choice: Choice,
@@ -73,7 +94,11 @@ export async function submit(
   instruction: string,
   signal: AbortSignal,
   onPersist: (r: Request) => unknown,
+  format: Format = 'svg',
+  dimensions = { w: 864, h: 1152 },
 ) {
+  if (!choice.formats.includes(format))
+    throw new Error('当前绘图模型不支持 ' + format.toUpperCase() + ' 输出。');
   const { storage, ai } = scope.client;
   if (choice.limit && png.size > choice.limit) throw new Error('参考图超过该模型的输入上限');
   const next = await describe(scope);
@@ -91,7 +116,7 @@ export async function submit(
     time: Date.now(),
   };
   await storage.assets.write({
-    relativePath: requestPath(r.id),
+    relativePath: requestPath(r.id, format),
     body: encode(r),
     mediaType: 'application/json',
   });
@@ -105,11 +130,10 @@ export async function submit(
       prompt: instruction,
       negativePrompt: '',
       n: 1,
-      size: choice.size,
-      aspectRatio: '',
+      ...canvasOptions(choice, dimensions.w, dimensions.h),
       quality: '',
       style: '',
-      outputFormat: 'svg',
+      outputFormat: format,
     },
     { clientSubmissionId: r.id, selection: { slotId, expectedRevision: r.revision } },
   );
@@ -117,23 +141,23 @@ export async function submit(
 }
 
 export async function requests(scope: NimiAppScope) {
-  const paths = [];
-  let cursor = '';
-  do {
-    const page = await scope.client.storage.assets.list({ prefix, ...(cursor ? { cursor } : {}) });
-    paths.push(...page.assets);
-    cursor = page.nextCursor;
-  } while (cursor);
+  const archive = new Archive(scope.client.storage.assets);
+  const paths = (await Promise.all([archive.list(prefix), archive.list('rig/maps/')])).flat();
   return paths.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-const candidatePath = (id: string) => 'rig/candidates/' + id + '.svg';
-export async function storeResult(scope: NimiAppScope, id: string, svg: Uint8Array<ArrayBuffer>) {
+const candidatePath = (id: string, format: Format) => 'rig/candidates/' + id + '.' + format;
+export async function storeResult(
+  scope: NimiAppScope,
+  id: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  format: Format = 'svg',
+) {
   const storage = scope.client.storage.assets;
-  const relativePath = candidatePath(id);
-  const sha = 'sha256:' + (await sha256(svg));
+  const relativePath = candidatePath(id, format);
+  const sha = 'sha256:' + (await sha256(bytes));
   try {
-    const stored = await storage.write({ relativePath, body: svg, mediaType: mime });
+    const stored = await storage.write({ relativePath, body: bytes, mediaType: media[format] });
     if (stored.sha256 !== sha) throw new Error('候选原稿校验失败');
   } catch (e) {
     const stored = await new Archive(storage).read(relativePath).catch(() => null);
@@ -141,19 +165,19 @@ export async function storeResult(scope: NimiAppScope, id: string, svg: Uint8Arr
   }
 }
 
-export async function recover(scope: NimiAppScope, path: string) {
+export async function recover(scope: NimiAppScope, path: string, format: Format = 'svg') {
   const { bytes } = await new Archive(scope.client.storage.assets).read(path);
   const r = request.parse(JSON.parse(new TextDecoder().decode(bytes)));
-  if (requestPath(r.id) !== path) throw new Error('找回的作业身份不一致');
+  if (requestPath(r.id, format) !== path) throw new Error('找回的作业身份不一致');
   const storage = scope.client.storage.assets;
-  const local = candidatePath(r.id);
+  const local = candidatePath(r.id, format);
   const { assets } = await storage.list({ prefix: local });
   if (assets.some((asset) => asset.relativePath === local)) {
     const { bytes } = await new Archive(storage).read(local);
-    return { r, svg: bytes, job: undefined };
+    return { r, bytes, job: undefined };
   }
   const { job } = await scope.client.ai.scenarioJobs.lookupSubmission(r.id);
-  return { r, job, svg: undefined };
+  return { r, job, bytes: undefined };
 }
 
 export type ArtworkJob = Awaited<ReturnType<typeof submit>>['job'];
@@ -177,7 +201,7 @@ const remedies: Record<string, string> = {
   'ai-provider-auth-failed': '绘图服务认证失败，请在 Nimi 中检查模型凭据。',
   'ai-model-not-ready': '绘图模型尚未就绪，请在 Nimi 中检查模型状态。',
   'ai-input-invalid': '绘图服务未接受输入，请核对参考图和制作要求。',
-  'ai-output-invalid': '绘图结果不可用，请检查模型是否支持分层 SVG。',
+  'ai-output-invalid': '绘图服务没有返回可用的分层结果。',
   'ai-content-filter-blocked': '绘图服务未接受本次内容，请检查参考图和制作要求。',
   'ai-provider-timeout': '绘图服务响应超时，请先查找原请求。',
 };
@@ -185,6 +209,7 @@ export class ArtworkIssue extends Error {
   constructor(
     message: string,
     readonly diagnostic: string,
+    readonly invalidOutput = false,
   ) {
     super(message);
   }
@@ -198,6 +223,7 @@ function jobIssue(job: ArtworkJob, message?: string) {
       remedies[reason] ??
       (job.status === 'timeout' ? '分层超时，请先查找原请求。' : '分层失败，请检查绘图模型和参考图。'),
     [job.status, reason, http].filter(Boolean).join(' · '),
+    job.status === 'failed' && job.reasonCode === 'ai-output-invalid',
   );
 }
 
@@ -231,7 +257,9 @@ export async function result(
   job: ArtworkJob,
   signal: AbortSignal,
   progress: (value: string) => void,
+  format: Format = 'svg',
 ) {
+  const mime = media[format];
   const { scenarioJobs, artifacts } = scope.client.ai;
   signal.throwIfAborted();
   if (pending(job)) {
@@ -274,7 +302,7 @@ export async function result(
   if (pending(job)) throw jobIssue(job, '分层结果尚未确认，请从「找回原始分层稿」查找原请求。');
   if (job.status !== 'completed') throw jobIssue(job);
   const primary = job.artifacts.find((a) => a.mimeType === mime && a.artifactRole !== 'preview');
-  if (!primary) throw jobIssue(job, '未收到分层 SVG，请检查绘图模型的输出格式。');
+  if (!primary) throw jobIssue(job, '未收到 ' + format.toUpperCase() + ' 主文件，请检查绘图模型的输出格式。');
   progress('正在读取分层结果…');
   const art = await artifacts.read(primary.artifactId);
   signal.throwIfAborted();

@@ -28,7 +28,9 @@ Studio runs without Cubism Core. Proprietary editor projects are unsupported.
 
 Use **建议** to send the instruction and motion parameters through Nimi to a companion. The model file stays local. Review suggestions individually. Only an explicitly requested first draft can apply automatically after all checks pass and while your working position remains unchanged. Review any gaze compensation that changes a requested head angle or expression mix that hides a blink. When receiving lean proposals from another app, share the project ID and revision only with authorized apps.
 
-Choose a vision model with tool support and a drawing model with SVG output. Set a limit, check the charges and choose **同意并开始制作**. The assistant inspects your reference, chooses how to separate parts, watches rendered frames and can make local corrections. Compare the reference with the preview. Complex occlusions or missing parts may need manual editing.
+With a single PNG, choose **让原画动起来** and describe the movement. Select a vision model with tool support and a drawing model that accepts reference images and can produce PNG region maps or layered SVG. Set a limit, check the charges and choose **同意并开始制作**. The assistant can cut out the original brushwork with a region map, separate facial features or use a layered drawing. Switch between **原画** and **试放画面** to check turns, blinks and seams.
+
+Open a candidate to refine occlusions and cuts. Select a prop and choose the layer it should follow. Undo a facial correction in one step. Automatic cuts can lose detail or leave gaps, so watch the full animation before delivery. Saving or previewing a project leaves the companion’s current appearance unchanged.
 
 Your reference, progress and candidates are kept in this app’s local Nimi storage. The vision model receives your reference, instructions, production steps and preview frames. The drawing model receives the reference and drawing directions. Only submit permitted material. Choose **完成这步后暂停** to pause after this step, then reopen **制作记录**. Retrieving a saved drawing does not request a new drawing. Continuing may use additional model calls.
 

@@ -2,6 +2,7 @@ import { decodeCanvas, pixels } from './artwork';
 import { sha256 } from '../glb';
 import {
   structure,
+  operations,
   type Binding,
   type Edit,
   type Layer,
@@ -98,7 +99,7 @@ export async function readRedraws(page: Page, edits: Edit[]): Promise<Textures> 
   // An earlier accepted addition is a legitimate target for later edits.
   structure(page, edits);
   let total = 0;
-  for (const patch of edits) {
+  for (const patch of operations(edits)) {
     if (patch.kind !== 'redraw') continue;
     const [x, y, w, h] = patch.bounds;
     if (x >= page.w || y >= page.h || x + w <= 0 || y + h <= 0 || w > 8192 || h > 8192)

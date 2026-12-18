@@ -19,7 +19,7 @@ function ink(width: number, height: number, color: number) {
   return { width, height, data };
 }
 
-function art() {
+function art(bodyHeight = 73) {
   const layers: Layer[] = [];
   const add = (name: string, x: number, y: number, w: number, h: number, color = 100) => {
     const image = ink(w, h, color);
@@ -29,10 +29,11 @@ function art() {
       getContext: () => ({ getImageData: () => ({ ...image, data: image.data.slice() }) }),
     } as unknown as HTMLCanvasElement;
     layers.push({ name, x, y, w, h, id: 'p' + layers.length, texture });
+    return image;
   };
   add('leg_L', 56, 121, 10, 30);
   add('leg_R', 33, 121, 10, 30);
-  add('body_inner', 23, 56, 54, 73);
+  const torso = add('body_inner', 23, 56, 54, bodyHeight);
   add('arm_L', 70, 67, 12, 34);
   add('arm_R', 19, 67, 12, 34);
   add('eye_L_closed', 56, 40, 16, 2);
@@ -48,7 +49,7 @@ function art() {
   }
   add('mouth_closed', 42, 53, 16, 2);
   add('mouth_open', 42, 53, 16, 6);
-  return { w: 100, h: 160, layers, warnings: [] };
+  return { w: 100, h: 160, layers, warnings: [], torso };
 }
 
 const reorder: Edit = { kind: 'stack', layer: 'p5', inFrontOf: 'p6' };
@@ -90,6 +91,63 @@ test('highlight on white, not on iris, has no visible contrast; missing limbs an
   assert.match(review, /左眼高光/);
   assert.match(review, /右臂.*搭接/);
   assert.match(review, /左腿/);
+});
+
+function portrait(height = 129) {
+  const page = art(height - 56);
+  page.h = height;
+  page.layers = page.layers.filter((l) => !l.name.startsWith('leg_'));
+  return page;
+}
+
+test('a visible torso cropped by the frame omits both legs only, preserving shoulder and eyelid checks', () => {
+  const page = portrait();
+  const coat = page.layers.find((l) => l.id === 'p2')!;
+  coat.name = 'pigment';
+  const bind: Edit = { kind: 'bind', layer: coat.id, settings: { role: 'body' } };
+  assert.deepEqual(check(page, [bind, reorder]), []);
+  page.layers.find((l) => l.name === 'arm_R')!.x = 2;
+  const review = check(page, [bind]).join();
+  assert.doesNotMatch(review, /腿/);
+  assert.match(review, /右臂.*搭接/);
+  assert.match(review, /左眼闭眼线.*不可见/);
+});
+
+test('blank space, faint pixels, a narrow tab or another part at the bottom cannot establish a crop', () => {
+  const page = portrait();
+  page.h = 160;
+  assert.match(check(page, [reorder]).join(), /左腿.*右腿/);
+  // The bottom row falls between samples in the reduced animation preview.
+  const high = portrait(1152);
+  assert.doesNotMatch(check(high, [reorder]).join(), /腿/);
+  const { width, data } = high.torso;
+  for (const alpha of [0, 1]) {
+    for (let x = 0; x < width; x++) data[data.length - 4 * x - 1] = alpha;
+    assert.match(check(high, [reorder]).join(), /左腿.*右腿/);
+  }
+  data[data.length - 1] = 255;
+  assert.match(check(high, [reorder]).join(), /左腿.*右腿/);
+  // A separate strip on the same layer fills the last two rows.
+  data.fill(255, data.length - 8 * width);
+  data.fill(0, data.length - 12 * width, data.length - 8 * width);
+  assert.match(check(high, [reorder]).join(), /左腿.*右腿/);
+  const occluded = portrait();
+  const torso = occluded.layers.find((l) => l.id === 'p2')!;
+  occluded.layers.push({ ...torso, id: 'p99', name: 'hair_back' });
+  assert.match(check(occluded, [reorder]).join(), /左腿.*右腿/);
+});
+
+test('a leg behind an edge-to-edge torso is still checked, including a missing opposite leg', () => {
+  const page = art();
+  assert.deepEqual(check(page, [reorder]), []);
+  page.h = 129;
+  const both = check(page, [reorder]).join();
+  assert.match(both, /左腿在 0 ms 不可见/);
+  assert.match(both, /右腿在 0 ms 不可见/);
+  page.layers = page.layers.filter((l) => l.name !== 'leg_R');
+  const one = check(page, [reorder]).join();
+  assert.match(one, /左腿在 0 ms 不可见/);
+  assert.match(one, /未识别角色右腿/);
 });
 
 test('a different silhouette and a large color replacement require comparison with the reference', () => {

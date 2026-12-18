@@ -132,8 +132,8 @@ function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
       async () => {
         actions.push('before');
       },
-      async ({ input, output }) => {
-        actions.push('receipt ' + input + '/' + output);
+      async (usage) => {
+        actions.push(usage ? 'receipt ' + usage.input + '/' + usage.output : 'receipt without usage');
       },
     );
   }
@@ -436,4 +436,20 @@ test('aborts and lost receipts never issue a second request or return a proposal
     assert.doesNotMatch(result.errorMessage!, /private/);
     assert.deepEqual(f.actions, ['before', 'submit']);
   }
+});
+
+test('an invalid tool call reports its stage without echoing prompts or submitting it again', async () => {
+  const f = fixture(() => {
+    throw Object.assign(new Error('private transport data'), {
+      reasonCode: 'AI_OUTPUT_INVALID',
+      diagnostic: { layer: 'wire_decode', field: 'tool_calls', upstreamMessage: 'sensitive original' },
+    });
+  });
+  const { models } = await f.adapter();
+  const result = await models.completeSimple(models.getModels()[0], context);
+  assert.equal(result.stopReason, 'error');
+  assert.match(result.errorMessage!, /工具调用/);
+  assert.doesNotMatch(result.errorMessage!, /private|sensitive/);
+  assert.deepEqual(f.actions, ['before', 'submit', 'receipt without usage']);
+  assert.equal(result.content.length, 0);
 });

@@ -9,11 +9,14 @@ import { canvas, pixels, svgLayerBounds } from '../artwork';
 import { edit, pack, unpack } from '../document';
 import { type Active, buildRevision, prepare } from '../project';
 import { makeRedraw, readRedraws } from '../redraw';
-import { type Edit, type Layer, roles, type Role } from '../rig';
+import { type Operation, type Layer, roles, type Role } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
-import type { Choice } from '../illustrate';
+import { ArtworkIssue, type Choice } from '../illustrate';
+import { planSchema, maskRoles, partition } from './partition';
+import { regionView, mapBytes } from './artwork';
+import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import { filmstrip, inspectLayers } from './frames';
 import { recommendPlacement } from './registration';
@@ -27,7 +30,7 @@ const focus = oneOf(['all', 'face', 'chest']);
 const reason = str({
   minLength: 1,
   maxLength: 160,
-  description: 'Short concrete change or inspection in the author’s language.',
+  description: 'Describe this change in one short sentence in the author’s language. At most 160 characters.',
 });
 const playback = [0, 807, 890, 1460, 2220, 3200];
 
@@ -37,10 +40,21 @@ export function faceTimes(hold: number) {
   return [0, 807, 890, 860 + hold + 45, 1460, 3200];
 }
 
-export function available(job: Production, name: string) {
+export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
+  if (r.partition) return name === 'assign_regions';
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
-  if (name === 'draw_layers') return r.drawings < r.maxDrawings;
+  if (name === 'draw_layers' || name === 'separate_ink') {
+    const format = name === 'draw_layers' ? 'svg' : 'png';
+    return (
+      !r.painting &&
+      r.drawings < r.maxDrawings &&
+      r.failedDrawing !== format &&
+      (!choice || choice.formats.includes(format))
+    );
+  }
+  if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
+  if (name === 'mark_features' || name === 'inspect_portrait') return !!r.candidate?.fitted && !r.guide;
   if (name === 'fit_source') return !!r.guide && !r.candidate?.fitted;
   if (!r.candidate) return false;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
@@ -53,10 +67,16 @@ class ToolProblem extends Error {}
 
 export function plots(figure: Active['figure']) {
   const parts = inspectLayers(figure);
-  const unbound = parts.filter((p) => p.role === 'fixed').map((p) => [p.id, p.name]);
+  const unbound = parts
+    .filter((p) => p.role === 'fixed' && !figure.structure.bindings.get(p.id)?.follow)
+    .map((p) => [p.id, p.name]);
   return {
     canvas: [figure.page.w, figure.page.h],
     unbound,
+    follow: parts.flatMap((p) => {
+      const target = figure.structure.bindings.get(p.id)?.follow;
+      return target ? [[p.id, target]] : [];
+    }),
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
     motion: figure.structure.motion,
@@ -88,9 +108,9 @@ function part(work: Active, key: string) {
   return layer;
 }
 
-export async function revise(work: Active, edits: Edit[]) {
-  let doc = work.doc;
-  for (const action of edits) doc = edit(doc, action);
+export async function revise(work: Active, edits: Operation[]) {
+  if (!edits.length) throw new ToolProblem('No part was changed.');
+  const doc = edit(work.doc, edits.length === 1 ? edits[0] : { kind: 'group', changes: edits });
   const textures = edits.some((a) => a.kind === 'redraw')
     ? await readRedraws(work.original.page, doc.past)
     : work.textures;
@@ -132,10 +152,15 @@ export function productionTools(
   signal: AbortSignal,
   progress: (s: string) => void,
   pause: () => boolean,
-  show?: (bytes: Uint8Array<ArrayBuffer>) => void,
+  show?: (bytes: Uint8Array<ArrayBuffer>, name?: string) => void,
 ) {
   let take: Active | undefined;
   const current = async () => requireDraft((take ??= await job.draft()));
+  const portrait = async (marks?: Marks) => {
+    const view = await faceDetail(await current(), source, marks);
+    show?.(view.sample, '眼口选区');
+    return view;
+  };
   const summary = async (view: 'all' | 'face' | 'chest', times = playback, layers?: string[]) => {
     const work = await current();
     const { candidate } = job.current;
@@ -166,7 +191,13 @@ export function productionTools(
     take = work;
     return summary('all');
   };
-  type Result = { text: object; sample?: Uint8Array; done?: boolean };
+  type Result = { text: object; sample?: Uint8Array; done?: boolean; error?: boolean };
+  async function palette() {
+    const { reference, details } = await regionView(job, source);
+    const sample = Uint8Array.from(atob(reference.data), (c) => c.charCodeAt(0));
+    show?.(sample, '分区图');
+    return { text: details, sample };
+  }
   async function act(task: number, label: string, fn: () => Promise<Result>): Promise<ToolExecutionResult> {
     signal.throwIfAborted();
     progress(label);
@@ -185,9 +216,11 @@ export function productionTools(
         };
       }
       const message =
-        error instanceof ToolProblem
-          ? error.message
-          : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
+        error instanceof ArtworkIssue && error.invalidOutput
+          ? 'The drawing service returned a confirmed invalid output. Do not retry the same drawing. A different tool is possible within your remaining budget.'
+          : error instanceof ToolProblem
+            ? error.message
+            : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
       if (!job.current.steps.some((s) => s.task === task))
         await job.update({
           steps: [
@@ -202,7 +235,12 @@ export function productionTools(
       };
     }
     if (!job.current.steps.some((s) => s.task === task))
-      await job.update({ steps: [...job.current.steps, { task, label, time: Date.now() }] });
+      await job.update({
+        steps: [
+          ...job.current.steps,
+          { task, label: result.error ? '未完成 · ' + label : label, time: Date.now() },
+        ],
+      });
     const r = job.current,
       faceReviewed = r.checked !== undefined && r.checked === r.candidate?.number;
     const status = {
@@ -211,15 +249,21 @@ export function productionTools(
       next:
         r.maxCalls - r.calls === 1
           ? 'finish_take now.'
-          : !r.candidate?.fitted
-            ? 'The visible ink has not been extracted. Correct the guide or request review.'
-            : job.unbound.length
-              ? 'Assign real roles using adjust_parts for these unbound IDs first: ' + job.unbound.join(',')
-              : !faceReviewed
-                ? 'Check the author request, make necessary edits then call check_face.'
-                : 'You have inspected this face. Finish if sound. Never repeat an unchanged inspection.',
+          : r.partition
+            ? 'Read the coloured regions and assign_regions with their printed numbers.'
+            : r.needsFace
+              ? 'Identify both eyes and the lips on this crop with mark_features.'
+              : !r.candidate?.fitted
+                ? 'The visible ink has not been extracted. Correct the guide or request review.'
+                : job.unbound.length
+                  ? 'Assign real roles using adjust_parts for these unbound IDs first: ' +
+                    job.unbound.join(',')
+                  : !faceReviewed
+                    ? 'Check the author request, make necessary edits then call check_face.'
+                    : 'You have inspected this face. Finish if sound. Never repeat an unchanged inspection.',
     };
     return {
+      isError: result.error,
       output: [
         { type: 'text', text: JSON.stringify({ ...result.text, ...status }) },
         ...(result.sample ? [image(result.sample)] : []),
@@ -228,6 +272,152 @@ export function productionTools(
     };
   }
 
+  const divide = defineTool({
+    name: 'separate_ink',
+    replay: 'safe',
+    description:
+      'Cut the actual source painting into editable body parts. A drawing call generates a false-colour region map. The visible ink always comes from the original. Best for highly textured characters. Supply 3..16 parts in back-to-front order. One face including eyes, lips, nose and brows, one main torso, hair and actual visible parts only. Separate sleeves from exposed hands and unique accessories or props. No background. The actual colour map and region keys will be returned for your review.',
+    parameters: obj({
+      parts: arr(
+        obj({
+          label: str({
+            minLength: 1,
+            maxLength: 90,
+            description:
+              'Concise physical description and exact location; use viewer left/right when needed.',
+          }),
+          role: oneOf(maskRoles),
+          overlap: int({
+            minimum: 0,
+            maximum: 100,
+            description:
+              'How far to paint this part UNDER foreground neighbours, in thousandths of canvas width. Give the base, neck, inner sleeves and face sufficient overlap.',
+          }),
+        }),
+        { minItems: 3, maxItems: 16 },
+      ),
+      reason,
+    }),
+    execute: ({ parts, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        if (job.current.steps.some((s) => s.task === api.taskId))
+          return job.current.partition ? palette() : summary('all');
+        const plan = planSchema.safeParse(parts);
+        if (!plan.success)
+          throw new ToolProblem(
+            'Specify a single visible face and a torso role body. Use a unique label for each moving piece.',
+          );
+        const drawing = await draw(job, api.taskId, source, illustrator, plan.data, signal, (text) =>
+          progress(text + ' ' + reason),
+        );
+        await completeDrawing(job, source, drawing, reason);
+        if (!job.current.partition)
+          throw new ToolProblem(
+            'The returned map did not separate the original correctly. Try the layered drawing method, within budget.',
+          );
+        return palette();
+      }),
+  });
+  const assign = defineTool({
+    name: 'assign_regions',
+    description:
+      'Map the observed flat colours to moving parts, in back-to-front order. Use each visible region number once. Combine decorations with their owner when they share a colour. No background. Include exactly one face (all eyes and lips still in it) and a body. Last picture returned is the tight face crop of the original.',
+    parameters: obj({
+      parts: arr(
+        obj({
+          region: int({
+            minimum: 1,
+            maximum: 16,
+            description: 'The number printed on this colour in the last image.',
+          }),
+          label: str({
+            minLength: 1,
+            maxLength: 60,
+            description: 'Short Chinese name of the part, including the anatomical side if relevant.',
+          }),
+          role: oneOf(maskRoles),
+          overlap: int({
+            minimum: 0,
+            maximum: 100,
+            description: 'Amount to extend this part under occluders in thousandths of canvas width.',
+          }),
+        }),
+        { minItems: 3, maxItems: 16 },
+      ),
+      reason,
+    }),
+    execute: ({ parts, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const plan = planSchema.safeParse(parts.map(({ region, ...part }) => part));
+        if (!plan.success) throw new ToolProblem('Assign one face and a torso first.');
+        const bytes = await mapBytes(job);
+        try {
+          take = await partition(source, bytes, parts, job.current.name);
+        } catch {
+          const view = await palette();
+          return {
+            ...view,
+            text: {
+              ...view.text,
+              message:
+                'Assignment failed. Use each real region number once. Verify the background and anatomical roles.',
+            },
+            error: true,
+          };
+        }
+        await job.checkpoint(take, true, { partition: undefined, needsFace: true, guide: undefined });
+        return portrait();
+      }),
+  });
+  const inspectFace = defineTool({
+    name: 'inspect_portrait',
+    replay: 'safe',
+    description:
+      'Get an enlarged crop of the original face before reconstructing facial parts. Use if the eye or mouth masks are wrong. Skip if you just saw the original face crop.',
+    parameters: obj({ reason }),
+    execute: ({ reason }, api) => act(api.taskId, reason, () => portrait()),
+  });
+  const mark = arr(int({ minimum: 0, maximum: 1000 }), {
+    minItems: 4,
+    maxItems: 4,
+    description: '[top_y,left_x,bottom_y,right_x] in the latest tight face crop (0..1000).',
+  });
+  const extract = defineTool({
+    name: 'mark_features',
+    description:
+      'Use the most recent original FACE CROP to cut the two eyes and mouth. Supply a box for each [top_y,left_x,bottom_y,right_x] within that crop in 0–1000. Include the complete eye with lid lines, no brows; include the full lip edge. Viewer left is the eye on the left of the image. Returns animated frames.',
+    parameters: obj({ viewerLeft: mark, viewerRight: mark, mouth: mark, reason }),
+    execute: ({ reason, ...boxes }, api) =>
+      act(api.taskId, reason, async () => {
+        const w = await current();
+        let next: Active;
+        try {
+          const changes = await featureEdits(w, source, boxes);
+          next = await revise(w, changes);
+        } catch (error) {
+          const view = await portrait(boxes);
+          const context =
+            error instanceof SelectionProblem ||
+            (error instanceof Error &&
+              /^(?:需要完整|眼口定位|眼口下方|请先将脸部|该部位包含)/.test(error.message))
+              ? error.message
+              : '未能从选区分离出有效的眼口层。';
+          return {
+            ...view,
+            text: {
+              ...view.text,
+              message: context,
+              correction:
+                'Your last boxes are marked. Correct only the failing regions. Use the printed ticks and visual context. Each eye box should be wider than high. No parts changed.',
+            },
+            error: true,
+          };
+        }
+        await job.checkpoint(next, job.current.candidate!.fitted, { needsFace: false });
+        take = next;
+        return summary('all');
+      }),
+  });
   const create = defineTool({
     name: 'draw_layers',
     replay: 'safe',
@@ -236,16 +426,18 @@ export function productionTools(
     parameters: obj({
       plan: str({
         minLength: 16,
-        maxLength: 3200,
+        maxLength: 6144,
         description:
-          'Picture-specific crop, proportions, landmarks and occlusion plan, requested independent parts, source colours and corrections to the last drawing. Use actual source coordinates.',
+          'Brief with source coordinates, landmarks, occlusion, independent parts and essential colours. 6144 characters maximum. Keep local refinements for the editing tools after rendering. For a design too detailed to describe use separate_ink instead.',
       }),
       reason,
     }),
     execute: ({ plan, reason }, api) =>
       act(api.taskId, reason, async () => {
         if (job.current.steps.some((s) => s.task === api.taskId)) return summary('all');
-        const drawing = await draw(job, api.taskId, source, illustrator, plan, signal, progress);
+        const drawing = await draw(job, api.taskId, source, illustrator, plan, signal, (text) =>
+          progress(text + ' ' + reason),
+        );
         take = await completeDrawing(job, source, drawing, reason);
         if (!take)
           throw new ToolProblem(
@@ -353,6 +545,13 @@ export function productionTools(
           scaleY: opt(num({ minimum: 0.25, maximum: 3 })),
           gain: opt(num({ minimum: 0, maximum: 1.5 })),
           widthScale: opt(num({ minimum: 0.7, maximum: 1.5 })),
+          follow: opt(
+            str({
+              pattern: '^(p[0-9]+|none)$',
+              description:
+                'Attach a prop or cuff to a moving parent ID. Use none to detach. No eyes, mouth, cycles or self links.',
+            }),
+          ),
           inFrontOf: opt(id),
           shade: opt(num({ minimum: 0.15, maximum: 1.5 })),
         }),
@@ -363,7 +562,7 @@ export function productionTools(
     execute: ({ changes, reason }, api) =>
       act(api.taskId, reason, async () => {
         const w = await current(),
-          edits: Edit[] = [];
+          edits: Operation[] = [];
         const ids = new Set<string>();
         for (const c of changes) {
           const layer = part(w, c.id);
@@ -371,6 +570,8 @@ export function productionTools(
           ids.add(c.id);
           const settings = { ...w.figure.structure.bindings.get(c.id)! };
           if (c.role) settings.role = c.role;
+          if (c.follow === 'none') delete settings.follow;
+          else if (c.follow) settings.follow = c.follow;
           if (c.gain !== undefined) settings.gain = c.gain;
           if (c.widthScale !== undefined) settings.width = c.widthScale;
           if (c.x || c.y || c.scaleX || c.scaleY) {
@@ -384,7 +585,7 @@ export function productionTools(
               y: layer.y + (c.y ?? 0) + (layer.h - height) / 2,
             };
             edits.push(await makeRedraw(target, layer, settings, true, true));
-          } else if (c.role || c.gain !== undefined || c.widthScale !== undefined)
+          } else if (c.role || c.follow || c.gain !== undefined || c.widthScale !== undefined)
             edits.push({ kind: 'bind', layer: c.id, settings });
           if (c.inFrontOf) edits.push({ kind: 'stack', layer: c.id, inFrontOf: c.inFrontOf });
           if (c.shade) edits.push({ kind: 'shade', stain: { layers: [c.id], shade: c.shade } });
@@ -446,11 +647,12 @@ export function productionTools(
         }
         const reopened = await prepare(await unpack(pack(w)));
         const findings = issues(reopened, source, !!candidate?.fitted);
+        if (job.current.needsFace) findings.push('原画还未分出可动的眼睛和嘴唇。');
         if (checked !== candidate!.number) findings.push('本版尚未完整检查睁眼、闭眼和回正。');
         if (!reopened.figure.issues.length) await exportGLB(reopened.figure);
         const status = verdict === 'ready' && !findings.length ? 'ready' : 'review';
         const result = findings.length
-          ? '需要检查 · ' + findings.join('。')
+          ? '需要检查 · ' + [...new Set(findings.map((x) => x.replace(/。$/, '')))].join('。')
           : status === 'review'
             ? '需要检查 · ' + report
             : report;
@@ -462,7 +664,21 @@ export function productionTools(
   registry.install(
     defineExtension({
       name: 'artwork',
-      tools: [create, align, inspect, checkFace, pose, adjust, paint, fill, finish],
+      tools: [
+        divide,
+        assign,
+        create,
+        align,
+        inspectFace,
+        extract,
+        inspect,
+        checkFace,
+        pose,
+        adjust,
+        paint,
+        fill,
+        finish,
+      ],
     }),
   );
   return registry;

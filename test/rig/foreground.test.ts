@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { subjectPixels } from '../../src/rig/foreground';
 
-function sheet(side: number, color: number[]) {
-  const data = new Uint8ClampedArray(side * side * 4);
-  for (let p = 0; p < side * side; p++) data.set(color, p * 4);
+function sheet(side: number, color: number[], height = side) {
+  const data = new Uint8ClampedArray(side * height * 4);
+  for (let p = 0; p < side * height; p++) data.set(color, p * 4);
   return {
     data,
     width: side,
-    height: side,
+    height,
     paint(x: number, y: number, rgba: number[]) {
       data.set(rgba, (y * side + x) * 4);
     },
@@ -48,6 +48,40 @@ test('edge fill preserves enclosed fabric, thin details and a subject touching t
   assert.deepEqual(art.read(out, 6, 6), paper);
   assert.equal(art.read(out, 4, 4)[3], 0);
   assert.equal(art.read(out, 2, 2)[3], 0);
+});
+
+test('a cropped portrait and a wide pose can continue beyond several edges of a flat matte', () => {
+  const matte = [180, 218, 206, 255];
+  const coat = [27, 54, 72, 255];
+  for (const [width, height] of [
+    [84, 128],
+    [128, 84],
+  ]) {
+    const art = sheet(width, matte, height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const torso = Math.abs(x - width / 2) <= width / 3;
+        const arms = Math.abs(y - height / 2) <= height / 5;
+        if (width < height ? torso && y >= 20 : arms || (torso && y < height / 2)) art.paint(x, y, coat);
+      }
+    const out = subjectPixels(art);
+    assert.ok(out);
+    for (let i = 0; i < out.length; i += 4) {
+      const expected = art.data[i] === coat[0] ? 255 : 0;
+      assert.equal(out[i + 3], expected);
+    }
+  }
+});
+
+test('a split background or a strip confined to the border is not a cropped subject', () => {
+  for (const depth of [1, 36]) {
+    const art = sheet(96, [210, 215, 209, 255]);
+    for (let y = 0; y < depth; y++) {
+      for (let x = depth === 1 ? 10 : 0; x < (depth === 1 ? 86 : 96); x++)
+        art.paint(x, y, [95, 110, 180, 255]);
+    }
+    assert.equal(subjectPixels(art), null);
+  }
 });
 
 test('two soft edge samples recover coverage and do not carry the matte into another scene', () => {

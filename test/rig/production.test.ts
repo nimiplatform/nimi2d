@@ -6,8 +6,8 @@ import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
 import { Production } from '../../src/rig/agent/record';
-import { available, faceTimes, productionTools } from '../../src/rig/agent/tools';
-import { edit, start, unpack } from '../../src/rig/document';
+import { available, faceTimes, productionTools, revise } from '../../src/rig/agent/tools';
+import { edit, pack, start, unpack } from '../../src/rig/document';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import type { Active } from '../../src/rig/project';
 import { defaultMotion, sample, structure, type Page } from '../../src/rig/rig';
@@ -154,7 +154,7 @@ test('reopening a submitted drawing reuses its identity and replay cannot buy a 
   assert.deepEqual(recovered.current.painting, { task: 12, request: submits[0] });
   await assert.rejects(paint(recovered, 13), /原请求/);
   const drawing = await paint(recovered);
-  assert.deepEqual(drawing, { id: submits[0], svg });
+  assert.deepEqual(drawing, { id: submits[0], bytes: svg });
   // Stop after the local SVG is stored but before import.
   const stored = await reopen();
   assert.deepEqual(await paint(stored), drawing);
@@ -221,6 +221,30 @@ async function candidate(): Promise<Active> {
   const work = await start(Uint8Array.of(1, 2, 3), '衣袖', 'svg', true);
   return { ...work, figure, page, original: figure, basis: figure.basis, textures: new Map() };
 }
+
+test('one correction is one revision, including after saving and reopening while undone', async () => {
+  const work = await candidate();
+  const next = await revise(work, [
+    { kind: 'bind', layer: 'p0', settings: { role: 'body', gain: 0.2 } },
+    { kind: 'bind', layer: 'p1', settings: { role: 'face', gain: 0.8 } },
+  ]);
+  assert.equal(next.doc.revision, work.doc.revision + 1);
+  const gains = (doc: typeof work.doc) =>
+    [...structure(work.page, doc.past).bindings.values()].map((b) => b.gain);
+  const before = gains(work.doc);
+  assert.deepEqual(gains(next.doc).slice(0, 2), [0.2, 0.8]);
+  const saved = await unpack(pack({ ...next, doc: edit(next.doc, 'undo') }));
+  assert.deepEqual(gains(saved.doc), before);
+  assert.deepEqual(gains(edit(saved.doc, 'redo')), gains(next.doc));
+  assert.throws(() => edit(saved.doc, { kind: 'group', changes: [] }));
+  await assert.rejects(
+    revise(work, [
+      { kind: 'bind', layer: 'p0', settings: { role: 'body', gain: 0.2 } },
+      { kind: 'bind', layer: 'p998', settings: { role: 'face', gain: 0.8 } },
+    ]),
+  );
+  assert.deepEqual(gains(work.doc), before);
+});
 
 test('an index race cannot overwrite abandoned takes or transfer face approval to a later edit', async () => {
   const { job, reopen, files } = await session();

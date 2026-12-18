@@ -23,10 +23,14 @@ const slotId = 'director';
 class DirectorIssue extends Error {}
 const modelChanged = '制作模型已变更，请重新确认模型和费用。';
 
+function reasonCode(error: unknown) {
+  const code = (error as { reasonCode?: string } | undefined)?.reasonCode;
+  return typeof code === 'string' ? code.toLowerCase().replaceAll('_', '-') : '';
+}
+
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
-  const code = (error as { reasonCode?: string } | undefined)?.reasonCode;
-  switch (typeof code === 'string' && code.toLowerCase().replaceAll('_', '-')) {
+  switch (reasonCode(error)) {
     case 'sdk-local-app-input-invalid':
       return '这一步的制作记录或图片引用无效，请核对当前进度。';
     case 'ai-config-revision-conflict':
@@ -34,6 +38,19 @@ function failureMessage(error: unknown) {
     case 'ai-text-behavior-unsupported':
     case 'ai-media-option-unsupported':
       return '当前模型不支持这一步的图片或工具。请在 Nimi 中更换视觉模型。';
+    case 'ai-output-invalid': {
+      const diagnostic = (error as { diagnostic?: { layer?: string; field?: string } }).diagnostic;
+      if (diagnostic?.layer === 'wire_decode') {
+        if (diagnostic.field === 'tool_calls' || diagnostic.field === 'functionCall')
+          return '未收到完整的制作工具调用。本步没有修改工程，请核对模型用量和思考强度。';
+        if (diagnostic.field === 'candidates') return '模型没有返回制作候选，请检查原画与要求。';
+        if (diagnostic.field === 'usageMetadata') return '制作服务返回的用量信息无效，请在 Nimi 中核对。';
+        return '无法读取制作模型返回的结果，未执行本步。';
+      }
+      return '制作模型没有返回可用结果，未执行本步。请在 Nimi 中核对用量。';
+    }
+    case 'ai-provider-timeout':
+      return '等待制作模型超时。这一步可能已经计费，请在 Nimi 中核对。';
     case 'ai-tool-call-invalid':
       return '模型给出的工具操作无效，本步未执行。请从上一步继续。';
     case 'ai-provider-rate-limited':
@@ -235,7 +252,7 @@ export function createDirector(
   scope: NimiAppScope,
   choice: DirectorChoice,
   beforeCall: (signal: AbortSignal) => Promise<void>,
-  afterCall: (usage: { input: number; output: number }, signal: AbortSignal) => Promise<void>,
+  afterCall: (usage: { input: number; output: number } | undefined, signal: AbortSignal) => Promise<void>,
   available?: (name: string) => boolean,
 ) {
   const models = createModels();
@@ -249,7 +266,9 @@ export function createDirector(
     input: ['text', 'image'],
     reasoning: false,
     contextWindow: choice.contextWindow ?? 0,
-    maxTokens: 4096,
+    // The selected reasoning level can consume output tokens before the
+    // first tool call. Leave room for both analysis and editable geometry.
+    maxTokens: 16384,
     cost,
   };
   let previous = new Map<string, Picture>();
@@ -285,7 +304,8 @@ export function createDirector(
           description,
           inputSchema: parameters as NimiLocalAppFunctionTool['inputSchema'],
         }));
-      if (!tools.length) throw new DirectorIssue('本次制作没有可用工具。');
+      if (!tools.length)
+        throw new DirectorIssue('没有可用的分层结果，当前绘图额度或模型无法继续。请查看制作记录。');
       const pictures = new Map<string, Picture>();
       const messages = await transcript(context.messages, async ({ data, mimeType }) => {
         signal.throwIfAborted();
@@ -316,23 +336,34 @@ export function createDirector(
         throw new DirectorIssue(e.message);
       });
       signal.throwIfAborted();
-      const { output, traceId } = await scope.client.ai.scenario.execute(
-        {
-          type: 'text-generate',
-          messages,
-          tools,
-          toolChoice: current.toolChoice,
-          maxTokens: options?.maxTokens ?? selected.maxTokens,
-        },
-        { signal, selection: choice.selection, timeoutMs: options?.timeoutMs ?? 120000 },
-      );
+      const { output, traceId } = await scope.client.ai.scenario
+        .execute(
+          {
+            type: 'text-generate',
+            messages,
+            tools,
+            toolChoice: current.toolChoice,
+            maxTokens: options?.maxTokens ?? selected.maxTokens,
+          },
+          { signal, selection: choice.selection, timeoutMs: options?.timeoutMs ?? 120000 },
+        )
+        .catch(async (error) => {
+          // A rejected response has a known end, but not necessarily usage.
+          // Timeouts and lost receipts must stay pending. No automatic retry.
+          if (!signal.aborted && reasonCode(error) === 'ai-output-invalid') {
+            await afterCall(undefined, signal).catch((e) => {
+              throw new DirectorIssue(e.message);
+            });
+          }
+          throw error;
+        });
       if (output.type !== 'text-generate')
         throw new DirectorIssue('没有收到制作模型的回复，请核对本次用量。');
       response.responseId = traceId;
       const input = output.usage?.promptTokens ?? 0;
       const count = output.usage?.completionTokens ?? 0;
       Object.assign(response.usage, { input, output: count, totalTokens: input + count });
-      await afterCall({ input, output: count }, signal).catch((e) => {
+      await afterCall(output.usage ? { input, output: count } : undefined, signal).catch((e) => {
         throw new DirectorIssue(e.message);
       });
       signal.throwIfAborted();

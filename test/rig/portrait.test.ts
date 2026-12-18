@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { faceWindow, featureBox, lastMarks } from '../../src/rig/agent/portrait';
+
+test('the selection uses crop coordinates and retains all pixels at both edges', () => {
+  const rect = faceWindow({ x: -1.2, y: 10.7, w: 51.2, h: 39.45 }, 60, 48);
+  assert.deepEqual(rect, { x: 0, y: 10, w: 50, h: 38 });
+  assert.deepEqual(featureBox(rect, [0, 0, 1000, 1000]), rect);
+  assert.deepEqual(featureBox(rect, [100, 100, 200, 350]), { x: 5, y: 13, w: 13, h: 5 });
+  assert.throws(() => featureBox(rect, [100, 300, 350, 200]));
+  assert.throws(() => featureBox(rect, [100, 0, 1200, 230]));
+});
+
+test('resuming a face edit recovers just valid boxes from the matching segmentation', () => {
+  const boxes = {
+    viewerLeft: [200, 100, 310, 430],
+    viewerRight: [217, 530, 327, 817],
+    mouth: [602, 350, 685, 672],
+  };
+  const action = (name: string, params: Record<string, number[]> = {}) => ({
+    model: [
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'one', name, arguments: { ...params, reason: 'private notes' } }],
+      } as AssistantMessage,
+    ],
+  });
+  const first = action('mark_features', boxes);
+  assert.deepEqual(lastMarks([action('finish_take'), first, action('assign_regions')]), boxes);
+  assert.equal(lastMarks([action('assign_regions'), first]), undefined);
+  assert.equal(
+    lastMarks([action('mark_features', { ...boxes, mouth: [100, 0, 1200, 230] }), first]),
+    undefined,
+  );
+});

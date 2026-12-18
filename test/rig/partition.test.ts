@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  mapLabels,
+  maskBrief,
+  numberedMap,
+  planSchema,
+  readMap,
+  readPalette,
+  resolveMap,
+} from '../../src/rig/agent/partition';
+
+const width = 80,
+  height = 48;
+const red = 'FF0000',
+  green = '00FF00',
+  blue = '0000FF',
+  black = '000000';
+const rgba = (hex: string) => [...Buffer.from(hex, 'hex'), 255];
+const at = (x: number, y: number) => y * width + x;
+
+// The painting has no label colours. Its three adjacent strips have the
+// same texture and each spans 16 x 32 opaque pixels on a transparent sheet.
+function strips(palette = [black, red, green, blue], shift = 0) {
+  const ink = new Uint8ClampedArray(width * height * 4);
+  const data = new Uint8ClampedArray(ink.length);
+  const colours = palette.map(rgba);
+  for (let y = 0; y < height; y++) {
+    const part = (x: number) => (x >= 8 && x < 56 && y >= 8 && y < 40 ? 1 + Math.floor((x - 8) / 16) : 0);
+    for (let x = 0; x < width; x++) {
+      const p = 4 * at(x, y);
+      if (part(x)) ink.set([112 + x, 97, 65 + y, 255], p);
+      data.set(colours[part(x - shift)], p);
+    }
+  }
+  return { map: { width, height, data, colorSpace: 'srgb' as const }, ink };
+}
+
+test('the plan needs a face and body and provides distinct labels even at the maximum size', () => {
+  const parts = Array.from({ length: 16 }, (_, i) => ({
+    label: 'part ' + i,
+    role: i === 0 ? 'body' : i === 1 ? 'face' : 'arm',
+    overlap: i === 0 ? 100 : 0,
+  }));
+  const brief = maskBrief(planSchema.parse(parts));
+  const codes = brief.match(/#[0-9A-F]{6}/g)!;
+  assert.equal(new Set(codes).size, 17);
+  assert.equal(codes[0], '#000000');
+  const lines = brief.split('\n').filter((line) => line.startsWith('#'));
+  assert.equal(lines.length, parts.length);
+  for (const [i, part] of parts.entries()) {
+    assert.ok(
+      lines[i].startsWith(codes[i + 1]) && lines[i].includes(part.role) && lines[i].endsWith(part.label),
+    );
+  }
+  // The colours also have to survive the quantisation used on return.
+  const { map, ink } = strips();
+  for (let n = 0; n < parts.length; n++) {
+    const colour = rgba(codes[n + 1].slice(1));
+    const x = 8 + (n % 4) * 12,
+      y = 8 + Math.floor(n / 4) * 8;
+    for (let v = y; v < y + 8; v++) for (let u = x; u < x + 12; u++) map.data.set(colour, 4 * at(u, v));
+  }
+  const { regions, boxes } = resolveMap(map, ink);
+  assert.deepEqual(new Set(regions.map((r) => '#' + r.hex)), new Set(codes.slice(1)));
+  assert.ok(boxes.every((b) => b.visible === 96));
+  const [body, face, arm] = parts;
+  for (const invalid of [
+    [body, face],
+    [...parts, arm],
+    [arm, face, arm],
+    [body, arm, arm],
+    [body, face, face],
+    [body, face, { ...arm, label: '  ' }],
+    [body, face, { ...arm, role: 'background' }],
+    ...[-1, 0.5, 101].map((overlap) => [body, face, { ...arm, overlap }]),
+  ])
+    assert.equal(planSchema.safeParse(invalid).success, false);
+});
+
+test('a swapped background and black foreground follow the painting, including reordered assignments', () => {
+  const { map, ink } = strips([red, black, green, blue]);
+  const original = ink.slice(),
+    returned = map.data.slice();
+  const { background, regions } = readPalette(map, ink);
+  assert.equal(background, red);
+  assert.deepEqual(new Set(regions.map((r) => r.hex)), new Set([black, green, blue]));
+  const keys = [blue, black, green];
+  const { labels, boxes, overlap, missed } = mapLabels(map, ink, background, keys);
+  assert.equal(overlap, 1);
+  assert.equal(missed, 0);
+  assert.deepEqual(
+    boxes,
+    [40, 8, 24].map((left) => ({
+      left,
+      right: left + 16,
+      top: 8,
+      bottom: 40,
+      visible: 512,
+    })),
+  );
+  for (let i = 0; i < labels.length; i++) {
+    const x = i % width;
+    assert.equal(labels[i], !ink[i * 4 + 3] ? 0 : x < 24 ? 2 : x < 40 ? 3 : 1);
+  }
+  assert.deepEqual(ink, original);
+  assert.deepEqual(map.data, returned);
+});
+
+test('a blend matching a distant third part does not seed an island along a shared edge', () => {
+  const olive = '808000';
+  const { map, ink } = strips([black, red, green, olive]);
+  const mixture = [128, 127, 0, 255];
+  for (let y = 8; y < 40; y++) {
+    for (const x of [23, 24]) map.data.set(mixture, at(x, y) * 4);
+  }
+  map.data.set(mixture, at(15, 20) * 4);
+  ink.set([99, 94, 75, 60], at(7, 20) * 4);
+  const { labels, boxes } = mapLabels(map, ink, black, [red, green, olive]);
+  assert.equal(labels[at(7, 20)], 1);
+  assert.equal(labels[at(15, 20)], 1);
+  for (let y = 8; y < 40; y++) {
+    assert.equal(labels[at(23, y)], 1);
+    assert.equal(labels[at(24, y)], 2);
+  }
+  assert.deepEqual(
+    boxes.map((b) => b.visible),
+    [512, 512, 512],
+  );
+});
+
+test('only usable regions are offered for assignment, including a plate with a transparent pinhole', () => {
+  const { map, ink } = strips(['FFFFFF', red, green, blue]);
+  for (let y = 14; y < 18; y++)
+    for (let x = 13; x < 17; x++) {
+      const p = at(x, y) * 4;
+      map.data.fill(0, p, p + 4);
+    }
+  const { regions, boxes, labels } = resolveMap(map, ink);
+  assert.deepEqual(new Set(regions.map((r) => r.hex)), new Set([red, green, blue]));
+  assert.deepEqual(
+    boxes.map((b) => b.visible),
+    [512, 512, 512],
+  );
+  assert.equal(regions[labels[at(15, 15)] - 1].hex, red);
+});
+
+test('each printed number falls inside its own region, even around a cutout', () => {
+  const { map, ink } = strips();
+  // Surround two inner parts with one continuous rectangular frame.
+  for (let y = 8; y < 40; y++)
+    for (let x = 8; x < 56; x++) {
+      const frame = x < 14 || x >= 50 || y < 14 || y >= 34;
+      map.data.set(rgba(frame ? red : x < 32 ? green : blue), at(x, y) * 4);
+    }
+  const layout = resolveMap(map, ink);
+  const printed = new Map<number, number>();
+  const image = {
+    getContext: () => ({
+      beginPath() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+      fillText(text: string, x: number, y: number) {
+        printed.set(Number(text), at(x, y));
+      },
+    }),
+  } as unknown as HTMLCanvasElement;
+  const { indices } = numberedMap({ image, ink, map, ...layout });
+  assert.equal(printed.size, 3);
+  for (const { region, colour } of indices) {
+    const p = printed.get(region)!;
+    assert.equal(layout.labels[p], region);
+    assert.deepEqual([...map.data.slice(4 * p, 4 * p + 4)], rgba(colour));
+  }
+  assert.deepEqual(indices.find((r) => r.colour === red)?.xywh, [8, 8, 48, 32]);
+});
+
+test('a two-part result, a shifted outline or a missing independent piece cannot enter assignment', () => {
+  const merged = strips([black, red, green, green]);
+  const shifted = strips(undefined, 12);
+  const detached = strips();
+  for (let y = 20; y < 25; y++)
+    for (let x = 64; x < 69; x++) {
+      detached.ink.set([80, 90, 100, 255], at(x, y) * 4);
+    }
+  assert.throws(() => resolveMap(merged.map, merged.ink));
+  assert.throws(() => resolveMap(shifted.map, shifted.ink), /轮廓/);
+  assert.throws(() => resolveMap(detached.map, detached.ink), /独立部件/);
+  // A trace of translucent paint must not carry a label back into an
+  // unassigned opaque island, even though the overall silhouette matches.
+  for (let x = 56; x < 64; x++) detached.ink.set([80, 90, 100, 1], at(x, 22) * 4);
+  assert.throws(() => resolveMap(detached.map, detached.ink), /独立部件/);
+  for (let y = 20; y < 25; y++)
+    for (let x = 64; x < 69; x++) {
+      detached.map.data.set(rgba(blue), at(x, y) * 4);
+    }
+  const { regions, labels } = resolveMap(detached.map, detached.ink);
+  assert.equal(regions[labels[at(66, 22)] - 1].hex, blue);
+  assert.equal(labels[at(61, 21)], 0);
+  assert.equal(labels[at(56, 22)], labels[at(55, 22)]);
+});
+
+test('a decoded map with a different aspect ratio is rejected before resampling', async (t) => {
+  const { ink } = strips();
+  const source = {
+    width,
+    height,
+    getContext: () => ({ getImageData: () => ({ width, height, data: ink }) }),
+  } as unknown as HTMLCanvasElement;
+  // Stub only the browser decoder and its scratch canvas. No resampling
+  // or mask data is necessary to reject this square image.
+  const decoded = class {
+    naturalWidth = 64;
+    naturalHeight = 64;
+    async decode() {}
+  };
+  const document = { createElement: () => ({ getContext: () => ({ drawImage() {} }) }) };
+  for (const [key, value] of Object.entries({ Image: decoded, document })) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, key, saved);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  await assert.rejects(readMap(source, new Uint8Array()), /画幅/);
+});

@@ -8,6 +8,7 @@ import { exportGLB, Stage, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
   classify,
+  followTargets,
   duration,
   mouthReviewTime,
   roles,
@@ -22,7 +23,9 @@ import {
 } from './rig';
 import * as ai from './illustrate';
 import { Production, listProductions, type Receipt, type Limits } from './agent/record';
-import { choices, produce, type Choices } from './agent/run';
+import { choices, previousSelection, produce, type Choices } from './agent/run';
+import { faceDetail } from './agent/portrait';
+import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
@@ -157,6 +160,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     sheet = undefined;
     el('film').hidden = el('filmViews').hidden = true;
     el('film').removeAttribute('src');
+    button('frames').textContent = '试放画面';
+    button('useRegions').hidden = true;
   }
   function showFrames(show: boolean) {
     el('film').hidden = !show;
@@ -166,8 +171,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   button('still').onclick = () => showFrames(false);
   button('frames').onclick = () => showFrames(true);
-  function showFilm(frame: Uint8Array<ArrayBuffer>) {
+  function showFilm(frame: Uint8Array<ArrayBuffer>, name = '试放画面') {
     if (lifetime.signal.aborted || current || !reference) return;
+    button('frames').textContent = name;
+    el('film').setAttribute('alt', name);
     const show = !sheet || !el('film').hidden;
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = URL.createObjectURL(new Blob([frame], { type: 'image/png' }));
@@ -644,7 +651,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       host = el('joint'),
       role = select('role');
     const side = current?.figure.parts.find((p) => p.layer.id === l?.id)?.joint;
-    const group = [l?.id, side?.role, side?.dir, !!side?.reach].join('/');
+    const group = [l?.id, side?.role, side?.dir, !!side?.reach, side?.follow].join('/');
     if (host.dataset.group !== group) {
       host.replaceChildren();
       host.dataset.group = group;
@@ -680,6 +687,29 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('sleeveNote').hidden = binding.role !== 'sleeve';
     role.value = binding.role;
     role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
+    const targets = followTargets(current.figure.structure, l.id);
+    const follow = select('follow');
+    el('followRow').hidden = !targets.length;
+    el('linkedHint').hidden = !binding.follow;
+    follow.replaceChildren(
+      new Option('独立运动', ''),
+      ...targets.map((id) => {
+        const layer = current!.page.layers.find((v) => v.id === id)!;
+        const label = layerName(layer.name);
+        return new Option(label, id);
+      }),
+    );
+    follow.value = binding.follow ?? '';
+    follow.onchange = () => {
+      const settings = { ...binding };
+      if (follow.value) settings.follow = follow.value;
+      else delete settings.follow;
+      commit({ kind: 'bind', layer: l.id, settings });
+    };
+    if (binding.follow) {
+      el('sleeveNote').hidden = true;
+      return;
+    }
     if (binding.role === 'sleeve')
       slider(host, '袖型宽度', binding.width ?? 1, 0.7, 1.5, 0.05, (n) => {
         commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } });
@@ -1140,7 +1170,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       text.textContent = layerName(l.name);
       label.title = l.name;
       const part = document.createElement('small');
-      part.textContent = roles[figure.structure.bindings.get(l.id)!.role];
+      const binding = figure.structure.bindings.get(l.id)!;
+      part.textContent = binding.follow ? '跟随' : roles[binding.role];
       label.append(check, preview, text, part);
       layers.append(label);
     }
@@ -1171,7 +1202,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   let historyVersion = 0;
   const history = select('history');
-  const requestOption = (path: string, created: Date) => new Option(created.toLocaleString(), path);
+  const requestOption = (path: string, created: Date) =>
+    new Option((path.startsWith('rig/maps/') ? '分区图 · ' : 'SVG · ') + created.toLocaleString(), path);
   async function listHistory() {
     const version = ++historyVersion;
     const requests = await ai.requests(await scope());
@@ -1300,14 +1332,22 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     candidate: Active | undefined,
     jobAbort: AbortController | undefined,
     raw: Uint8Array<ArrayBuffer> | undefined;
+  let rawFormat: ai.Format = 'svg';
   let completedFor: string | undefined;
   function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
-    el('job').textContent = text;
+    const warnings = text.startsWith('需要检查 · ')
+      ? text.slice('需要检查 · '.length).split('。').filter(Boolean)
+      : [];
+    const compact = warnings.length > 2;
+    el('job').textContent = compact ? '需要检查 · ' + warnings[0] + '。' : text;
     const details = el<HTMLDetailsElement>('jobDetails');
-    details.hidden = !diagnostic;
+    details.hidden = !diagnostic && !compact;
+    details.querySelector('summary')!.textContent = compact
+      ? '全部 ' + warnings.length + ' 条检查意见'
+      : '查看诊断';
     details.open = false;
-    el('jobReason').textContent = diagnostic ?? '';
+    el('jobReason').textContent = compact ? warnings.map((w) => '· ' + w).join('\n') : (diagnostic ?? '');
   }
   function updateGenerationMode() {
     const mode = ai.generationMode(
@@ -1337,7 +1377,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   });
   studio.addEventListener(
     'click',
-    () => {
+    (event) => {
+      if (event.target instanceof Element && event.target.closest('#rig-filmViews')) return;
       epoch++;
     },
     true,
@@ -1462,7 +1503,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ' / ' +
       r.maxDrawings +
       ' 次' +
-      (tokens ? ' · 已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '');
+      (tokens ? ' · 已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '') +
+      (r.missingUsage ? ' · ' + r.missingUsage + ' 次未返回用量' : '');
     el('steps').hidden = !r.steps.length;
     el('timeline').replaceChildren(
       ...r.steps.map((step) => {
@@ -1510,20 +1552,39 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     candidate = work;
     button('adopt').hidden = button('redrawAi').hidden = !candidate;
   }
+  let timer: number | undefined;
   const busyProduction = (running: boolean) => {
+    window.clearInterval(timer);
+    el('making').hidden = el('stopCost').hidden = !running;
+    if (running) {
+      const started = performance.now();
+      const elapsed = () => {
+        const total = Math.floor((performance.now() - started) / 1000);
+        el('elapsed').textContent = Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+      };
+      elapsed();
+      timer = window.setInterval(elapsed, 1000);
+      const text = el<HTMLTextAreaElement>('intent').value.trim();
+      el('brief').textContent = text;
+      el('brief').hidden = !text;
+      el('generate').scrollTop = 0;
+    }
     for (const k of ['choosePNG', 'find', 'verify', 'retrieve']) button(k).disabled = running;
     button('pauseJob').hidden = button('stop').hidden = !running;
     button('pauseJob').disabled = button('stop').disabled = false;
     select('budget').disabled = runs.disabled = running;
     el<HTMLTextAreaElement>('intent').disabled = running;
     button('send').hidden = true;
+    if (running) button('useRegions').hidden = true;
     button('resume').hidden = true;
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
     const resume = button('resume');
     resume.hidden =
-      r.status === 'ready' || r.waiting || (!r.candidate && !r.painting && r.calls >= r.maxCalls);
+      r.status === 'ready' ||
+      r.waiting ||
+      (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
     resume.textContent = r.calls >= r.maxCalls ? '再检查和修正 6 步 · 不重绘' : '继续制作';
   }
   async function restoreProduction() {
@@ -1532,6 +1593,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const s = await scope();
     const record = await Production.read(s, id, showReceipt);
     const [work, source] = await Promise.all([record.draft(), record.source()]);
+    const selection =
+      work && record.current.needsFace && !record.current.partition && !current
+        ? await faceDetail(work, await decodeCanvas(source), await previousSelection(record))
+        : undefined;
     if (lifetime.signal.aborted || id !== runs.value || jobAbort) return;
     invalidate();
     clearFilm();
@@ -1547,6 +1612,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('intro').hidden = true;
     }
     el('preview').hidden = !current;
+    if (selection) showFilm(selection.sample, '眼口选区');
     input('compare').disabled = false;
     input('compare').parentElement!.hidden = false;
     const r = record.current;
@@ -1717,10 +1783,43 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('stop').onclick = () => controller.abort();
       try {
         const s = await scope();
-        const result = await ai.recover(s, path);
-        raw = result.svg ?? (await ai.result(s, result.job!, signal, job));
-        if (!result.svg) await ai.storeResult(s, result.r.id, raw);
+        const fmt = path.startsWith('rig/maps/') ? 'png' : 'svg';
+        const result = await ai.recover(s, path, fmt);
+        raw = result.bytes ?? (await ai.result(s, result.job!, signal, job, fmt));
+        rawFormat = fmt;
+        if (!result.bytes) await ai.storeResult(s, result.r.id, raw, fmt);
         button('raw').hidden = false;
+        button('raw').textContent = fmt === 'png' ? '下载分区图 PNG' : '下载 AI 原稿文本';
+        if (fmt === 'png') {
+          if (!current && reference) {
+            showFilm(raw, '分区图');
+            const draft = production;
+            if (
+              draft &&
+              ['paused', 'review'].includes(draft.current.status) &&
+              !draft.current.waiting &&
+              !draft.current.painting
+            ) {
+              button('useRegions').hidden = false;
+              button('useRegions').onclick = () =>
+                void run(async () => {
+                  if (draft !== production || current || jobAbort || history.value !== path || !raw) return;
+                  await readMap(await decodeCanvas(await draft.source()), raw);
+                  if (draft !== production || current || jobAbort || history.value !== path) return;
+                  await draft.update({
+                    status: 'paused',
+                    partition: result.r.id,
+                    failedDrawing: undefined,
+                    result: '已选分区图，确认费用后继续。',
+                  });
+                  button('useRegions').hidden = true;
+                  await verify(true);
+                });
+            }
+          }
+          job('已找回分区图。不同颜色标出制作助手选择的部件。');
+          return;
+        }
         const work = await prepare(await start(raw, '分层原画', 'svg', true));
         work.doc.referenceReview = ['这是分层原稿，请自行对照原画。'];
         offer(work);
@@ -1733,10 +1832,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         jobAbort = undefined;
         button('stop').onclick = null;
         busyProduction(false);
+        if (production) resumeOption(production.current);
       }
     });
   button('raw').onclick = () => {
-    if (raw) download(raw, 'artwork.svg.txt');
+    if (raw) download(raw, rawFormat === 'png' ? 'parts.png' : 'artwork.svg.txt');
   };
   button('adopt').onclick = () =>
     void run(async () => {
@@ -1761,6 +1861,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     },
     close: () => {
       lifetime.abort();
+      window.clearInterval(timer);
       el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();
       tabObserver.disconnect();

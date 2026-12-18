@@ -84,6 +84,8 @@ export const layout = `
       <div class="tool" id="bind">
         <small>绑定部位</small>
       <select id="role" aria-label="绑定部位"></select>
+      <label id="followRow" hidden>跟随图层<select id="follow" aria-label="跟随图层"></select></label>
+      <small id="linkedHint" hidden>将随所选图层移动。选「独立运动」可恢复本层控制。</small>
       <div id="joint"></div>
       <div id="armOrder" hidden>
         <button id="liftArm"></button><small>整段动作生效，可撤销。</small>
@@ -146,7 +148,11 @@ export const layout = `
     </section>
   </div>
   <section class="block" id="generate" hidden>
-    <h2>让原画动起来</h2>
+    <h2 id="makingTitle">让原画动起来</h2>
+    <div id="making" hidden>
+      <div><span>制作中</span><time id="elapsed"></time></div>
+      <p id="brief"></p>
+    </div>
     <button id="choosePNG">选择 PNG 参考图</button>
     <input id="reference" hidden type="file" accept="image/png" aria-label="PNG 参考图" />
     <img id="preview" class="reference" hidden alt="待提交参考图" />
@@ -164,6 +170,7 @@ export const layout = `
     <p id="job" role="status"></p>
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
+    <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
     <button id="adopt" class="primary" hidden>打开候选工程</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
     <details id="steps" hidden><summary>查看制作过程</summary><ol id="timeline"></ol></details>
@@ -177,10 +184,11 @@ export const layout = `
       <input hidden id="guide" type="file" accept=".svg,.svg.txt" aria-label="同构图的分层 SVG" />
       <p>已有同构图的分层稿？用它提取原画细节，文件留在本机。</p>
     </section>
-    <details><summary>找回原始分层稿</summary>
+    <details><summary>找回分区图与分层稿</summary>
     <select id="history" aria-label="原请求"><option value="">选择原请求</option></select>
     <button id="find">按原请求查找</button></details>
     <button id="raw" hidden>下载 AI 原稿文本</button>
+    <button id="useRegions" hidden>用这份分区图继续</button>
   </section>
   </div>
   <div class="block" id="diagnostic" role="status" hidden>

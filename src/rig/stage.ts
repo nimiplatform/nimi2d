@@ -12,6 +12,7 @@ import {
   type Structure,
   neutral,
   lipTransitionKeys,
+  mountAttachments,
   mouthWeight,
   duration,
   poseMesh,
@@ -81,20 +82,28 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     if (!lids.has(closed)) lids.set(closed, eyelidOffsets(pixels(closed.texture)));
     joint.eyelid = lids.get(closed);
   }
+  const contact =
+    face && body
+      ? parts
+          .filter(
+            (p) =>
+              p.layer === face ||
+              ((p.joint.role === 'body' || p.joint.role === 'collar') && !/shadow/i.test(p.layer.name)),
+          )
+          .map((p) => ({ ...p, image: pixels(p.layer.texture) }))
+      : [];
   if (face && body) {
-    const contact = parts
-      .filter(
-        (p) =>
-          p.layer === face ||
-          ((p.joint.role === 'body' || p.joint.role === 'collar') && !/shadow/i.test(p.layer.name)),
-      )
-      .map((p) => ({ ...p, image: pixels(p.layer.texture) }));
     const torso = contact.filter((p) => p.layer !== face);
     for (const { joint, layer, mesh } of parts) {
       if (joint.role === 'sleeve') {
         joint.seam = sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
       }
     }
+  }
+  // Attach against final geometry, including shoulder contacts. Bind once
+  // here so playback, picking, review and GLB all use the same movement.
+  if (parts.some((part) => part.joint.follow)) mountAttachments(parts, structure.bindings);
+  if (face && body) {
     for (const [label, pose] of [
       ['中性', neutral],
       ['半闭眼 · 807 ms', sample(structure.motion, 807)],

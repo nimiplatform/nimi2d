@@ -3,6 +3,7 @@ import { start } from '../document';
 import * as drawing from '../illustrate';
 import { matchArtwork, prepare, type Active } from '../project';
 import type { Production } from './record';
+import { maskBrief, readMap, numberedMap, type Plan } from './partition';
 
 // Preserve the source composition. The director, not a fixed character
 // template, specifies the parts, pose, overlaps and visual landmarks.
@@ -39,37 +40,66 @@ export async function draw(
   task: number,
   source: HTMLCanvasElement,
   choice: drawing.Choice,
-  plan: string,
+  plan: string | Plan,
   signal: AbortSignal,
   progress: (status: string) => void,
 ) {
   const { scope, current } = job;
   const { w, h } = dimensions(source);
-  let id: string, svg: Uint8Array<ArrayBuffer>;
-  if (current.painting) {
-    if (task !== current.painting.task) throw new Error('上一份分层仍待核对。请先找回原请求。');
-    id = current.painting.request;
-    const saved = await drawing.recover(scope, drawing.requestPath(id)).catch(() => {
-      throw new Error('原绘图请求暂时不可查询。请核对服务状态与用量，未重新绘图。');
-    });
-    svg = saved.svg ?? (await drawing.result(scope, saved.job!, signal, progress));
-  } else {
-    if (current.drawings >= current.maxDrawings)
-      throw new Error('已用完本次绘图次数。请使用现有分层修正，或交给作者检查。');
-    const result = await drawing.submit(
-      scope,
-      choice,
-      await job.source(),
-      drawingBrief(w, h, plan, current.intent),
-      signal,
-      (r) => job.update({ painting: { task, request: r.id }, drawings: current.drawings + 1 }),
-    );
-    id = result.request.id;
-    svg = await drawing.result(scope, result.job, signal, progress);
+  const pending = current.painting;
+  if (pending && task !== pending.task) throw new Error('上一份分层仍待核对。请先找回原请求。');
+  const map = pending ? pending.map : typeof plan === 'string' ? undefined : plan;
+  const format = map ? 'png' : 'svg';
+  let id: string, bytes: Uint8Array<ArrayBuffer>;
+  try {
+    if (pending) {
+      id = pending.request;
+      const saved = await drawing.recover(scope, drawing.requestPath(id, format), format).catch(() => {
+        throw new Error('原绘图请求暂时不可查询。请核对服务状态与用量，未重新绘图。');
+      });
+      bytes = saved.bytes ?? (await drawing.result(scope, saved.job!, signal, progress, format));
+    } else {
+      if (current.drawings >= current.maxDrawings)
+        throw new Error('已用完本次绘图次数。请使用现有分层修正，或交给作者检查。');
+      const result = await drawing.submit(
+        scope,
+        choice,
+        await job.source(),
+        typeof plan === 'string' ? drawingBrief(w, h, plan, current.intent) : maskBrief(plan),
+        signal,
+        (r) =>
+          job.update({
+            painting: { task, request: r.id, ...(map ? { map } : {}) },
+            drawings: current.drawings + 1,
+          }),
+        format,
+        { w, h },
+      );
+      id = result.request.id;
+      bytes = await drawing.result(scope, result.job, signal, progress, format);
+    }
+  } catch (err) {
+    // A confirmed terminal invalid output can inform a different method.
+    // A missing receipt is never treated as permission to try again.
+    if (err instanceof drawing.ArtworkIssue && err.invalidOutput && job.current.painting?.task === task) {
+      await job.update({
+        painting: undefined,
+        failedDrawing: format,
+        steps: [
+          ...current.steps,
+          {
+            task,
+            label: format === 'svg' ? '绘图服务未返回有效分层稿' : '绘图服务未返回有效分区图',
+            time: Date.now(),
+          },
+        ],
+      });
+    }
+    throw err;
   }
   signal.throwIfAborted();
-  await drawing.storeResult(scope, id, svg);
-  return { id, svg };
+  await drawing.storeResult(scope, id, bytes, format);
+  return { id, bytes };
 }
 
 // Hold the job ID through import and the durable draft checkpoint. A
@@ -77,24 +107,65 @@ export async function draw(
 export async function completeDrawing(
   job: Production,
   source: HTMLCanvasElement,
-  receipt: { id: string; svg: Uint8Array<ArrayBuffer> },
+  receipt: { id: string; bytes: Uint8Array<ArrayBuffer> },
   label = '找回原分层稿',
 ) {
   const pending = job.current.painting;
   if (!pending || pending.request !== receipt.id) throw new Error('绘图请求与当前制作不符。');
-  const settled = { painting: undefined, guide: receipt.id };
   const steps = (label: string) => [...job.current.steps, { task: pending.task, label, time: Date.now() }];
+  const parts = pending.map;
   let take;
   try {
-    take = await assemble(receipt.svg, source, job.current.name);
+    if (parts) {
+      await readMap(source, receipt.bytes);
+      await job.update({
+        painting: undefined,
+        partition: receipt.id,
+        failedDrawing: undefined,
+        steps: steps(label),
+      });
+      return;
+    }
+    take = await assemble(receipt.bytes, source, job.current.name);
   } catch {
-    await job.update({ ...settled, steps: steps('分层稿无法导入') });
+    if (job.halted) throw new Error(job.halted);
+    await job.update({
+      painting: undefined,
+      failedDrawing: parts ? 'png' : 'svg',
+      steps: steps(parts ? '分区图无法对应原画' : '分层稿无法导入'),
+    });
     return;
   }
   // The paid task and its result become visible in one CAS write.
   // Replay can only recover this request or use the committed take.
-  await job.checkpoint(take.result, take.fitted, { ...settled, steps: steps(label) });
+  await job.checkpoint(take.result, take.fitted, {
+    painting: undefined,
+    guide: receipt.id,
+    partition: undefined,
+    needsFace: false,
+    failedDrawing: undefined,
+    steps: steps(label),
+  });
   return take.result;
+}
+
+export async function mapBytes(job: Production) {
+  const id = job.current.partition;
+  if (!id) throw new Error('还没有可用的分区图。');
+  const saved = await drawing.recover(job.scope, drawing.requestPath(id, 'png'), 'png');
+  if (!saved.bytes) throw new Error('分区图未保存在本机。');
+  return saved.bytes;
+}
+
+export async function regionView(job: Production, source: HTMLCanvasElement) {
+  const { image, indices } = numberedMap(await readMap(source, await mapBytes(job)));
+  return {
+    reference: pngPreview(image),
+    details: {
+      task: 'Look at the last image. Use assign_regions once with EVERY numbered region. Use its actual number, not its position in the original plan. The background is already excluded. Identify the face and torso by comparing to the source.',
+      foreground: indices,
+    },
+  };
 }
 
 export type Placement = { x: number; y: number; width: number; height: number };
@@ -125,8 +196,8 @@ export async function refit(job: Production, source: HTMLCanvasElement, box: Pla
   const { guide, name } = job.current;
   if (!guide) throw new Error('请先制作分层。');
   const saved = await drawing.recover(job.scope, drawing.requestPath(guide));
-  if (!saved.svg) throw new Error('未从本机读取到该版分层稿。');
-  return assemble(positionGuide(saved.svg, source, box), source, name);
+  if (!saved.bytes) throw new Error('未从本机读取到该版分层稿。');
+  return assemble(positionGuide(saved.bytes, source, box), source, name);
 }
 
 export function stepsRemaining(job: Production) {

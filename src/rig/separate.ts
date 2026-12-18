@@ -1,7 +1,7 @@
 import { writePsd } from 'ag-psd';
 import { canvas, pixels } from './artwork';
 import { subjectPixels } from './foreground';
-import { classify, type Page, type Role } from './rig';
+import { classify, skeleton, structure, type Page, type Role } from './rig';
 
 const surfaces: Role[] = ['hair', 'body', 'arm', 'sleeve', 'collar', 'leg', 'face', 'skirt'];
 const around = (w: number) => [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1];
@@ -321,6 +321,32 @@ function underpaint(
   }
 }
 
+// A thin detail can lose every pixel to adjacent colours or joint cleanup.
+// Reclaim only its visible footprint on the original. A neighbour that loses
+// its last pixel in turn can reclaim its own, disjoint footprint.
+function keepVisibleParts(source: Uint8ClampedArray, owners: Uint8Array, labels: Uint8Array, count: number) {
+  const present = new Uint8Array(count + 1);
+  const assigned = new Uint32Array(count + 1);
+  for (let i = 0; i < owners.length; i++) {
+    if (source[4 * i + 3] < 128) continue;
+    present[owners[i]] = 1;
+    assigned[labels[i]]++;
+  }
+  for (;;) {
+    const missing = present.map((visible, id) => (id && visible && !assigned[id] ? 1 : 0));
+    if (!missing.includes(1)) return;
+    for (let i = 0; i < labels.length; i++) {
+      const id = owners[i];
+      if (!missing[id] || !source[4 * i + 3]) continue;
+      if (source[4 * i + 3] >= 128) {
+        assigned[labels[i]]--;
+        assigned[id]++;
+      }
+      labels[i] = id;
+    }
+  }
+}
+
 // Assign each source pixel once. Keep the layer order from the guide so that
 // the unobserved paint behind a moving arm, lip or eyelid survives.
 export function separatePixels(
@@ -338,6 +364,7 @@ export function separatePixels(
   joinIslands(page, labels, owners, solid, radius);
   const fringe = followFringe(page, roles, labels, owners, source, guide, radius);
   carryInk(page, labels, roles, solid, radius, fringe);
+  keepVisibleParts(source, owners, labels, page.layers.length);
   return { labels, roles, fringe };
 }
 
@@ -355,6 +382,35 @@ function feather(l: Plane, id: number, labels: Uint8Array, source: Uint8ClampedA
       data.set(source.subarray(i * 4, i * 4 + 3), j);
       data[j + 3] = 24;
     }
+}
+
+// A lens clips its children to the white. Extend that mask only under
+// visible child ink connected to this eye. Continue the white's own colour
+// underneath so removing the child never leaves a duplicate pupil.
+export function supportLens(
+  white: Plane,
+  children: Set<number>,
+  labels: Uint8Array,
+  source: Uint8ClampedArray,
+  stride: number,
+) {
+  const { width: w, height: h, data } = white.imageData;
+  const queue = new Uint32Array(w * h);
+  const offsets = around(w);
+  let end = 0;
+  for (let i = 0; i < w * h; i++) if (data[i * 4 + 3] === 255) queue[end++] = i;
+  for (let j = 0; j < end; j++) {
+    const p = queue[j];
+    for (const offset of offsets) {
+      const q = p + offset;
+      if (q < 0 || q >= w * h || Math.abs((p % w) - (q % w)) > 1 || data[q * 4 + 3] === 255) continue;
+      const i = (Math.floor(q / w) + white.top) * stride + (q % w) + white.left;
+      if (!children.has(labels[i]) || source[i * 4 + 3] !== 255) continue;
+      if (!data[q * 4 + 3]) data.set(data.subarray(p * 4, p * 4 + 3), q * 4);
+      data[q * 4 + 3] = 255;
+      queue[end++] = q;
+    }
+  }
 }
 
 export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
@@ -394,6 +450,7 @@ export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
   const result = separatePixels(page, source, guide, owners, radius);
   if (!result) return;
   const { labels, roles, fringe } = result;
+  const { bind } = skeleton(page, structure(page, []));
   for (const [number, layer] of layers.entries()) {
     if (layer.hidden) continue;
     const { data, width, height } = layer.imageData;
@@ -410,6 +467,15 @@ export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
         // Behind another layer, keep the guide's hidden paint.
       }
     const role = roles[number + 1];
+    if (role === 'white') {
+      const children = new Set<number>();
+      for (const [index, part] of page.layers.entries()) {
+        const role = roles[index + 1];
+        if ((role === 'iris' || role === 'light') && bind(part).white === page.layers[number])
+          children.add(index + 1);
+      }
+      if (children.size) supportLens(layer, children, labels, source, w);
+    }
     if (role === 'body') underpaint(layer, number + 1, labels, w, radius);
     if (role === 'face' && fringe) underpaint(layer, number + 1, labels, w, Math.ceil(radius / 2), fringe);
     feather(layer, number + 1, labels, source, w);
