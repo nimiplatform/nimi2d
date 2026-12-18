@@ -22,13 +22,21 @@ const basis = z.strictObject({
   motion,
   layers: z
     .array(
-      z.strictObject({
-        id: z.string().regex(/^p[0-9]+$/),
-        name: z.string().max(512),
-        bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
-        binding: slot,
-        mesh: meshSchema,
-      }),
+      z
+        .strictObject({
+          id: z.string().regex(/^p[0-9]+$/),
+          name: z.string().max(512),
+          bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+          binding: slot,
+          mesh: meshSchema,
+          seam: z.array(z.number().min(0).max(1)).max(1024).optional(),
+          eyelid: z.array(z.number().min(-0.5).max(0.5)).min(1).max(8192).optional(),
+        })
+        .refine(
+          ({ seam, binding, mesh }) =>
+            !seam || (binding.role === 'sleeve' && seam.length * 2 === mesh.rest.length),
+          { message: '袖缝权重与绑定网格不符' },
+        ),
     )
     .min(2)
     .max(128),
@@ -45,6 +53,11 @@ export function matchBasis(page: Page, source: Basis) {
       entry.bounds.some((v, k) => [layer.x, layer.y, layer.w, layer.h][k] !== v)
     )
       throw new Error('原稿与已保存的绑定错位，请核对 ' + entry.name);
+    if (
+      entry.eyelid &&
+      (entry.binding.role !== 'blink' || entry.eyelid.length !== layer.texture.width)
+    )
+      throw new Error('闭眼曲线与原稿图层不符 · ' + entry.name);
     bindings.set(entry.id, entry.binding);
   }
   return { bindings, motion: source.motion };

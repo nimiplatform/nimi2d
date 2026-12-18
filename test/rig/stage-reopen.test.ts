@@ -1,0 +1,253 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { matchBasis, pack, start, unpack, type Basis } from '../../src/rig/document';
+import { buildRevision } from '../../src/rig/project';
+import { defaultMotion, structure, type Layer, type Page, type Redraw } from '../../src/rig/rig';
+import { paintedTriangles } from '../../src/rig/seam';
+import { buildFigure } from '../../src/rig/stage';
+
+function drawing(edge: boolean, cutoff = 14, colour = 45) {
+  const width = 16, height = 16;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const alpha = x + y <= cutoff ? 255 : edge && x === 8 && y === 8 ? 64 : 0;
+      data.set([colour, 0, 0, alpha], (y * width + x) * 4);
+    }
+  const texture = {
+    width,
+    height,
+    getContext: () => ({ getImageData: () => ({ width, height, data: data.slice() }) }),
+  } as unknown as HTMLCanvasElement;
+  const layer: Layer = { id: 'p0', name: 'mark', x: 10, y: 10, w: 8, h: 8, texture };
+  const page: Page = {
+    layers: [layer, { ...layer, id: 'p1', name: 'cloth', x: 30 }],
+    w: 60, h: 50, warnings: [],
+  };
+  return { page, image: { width, height, data }, texture };
+}
+
+const initial = drawing(true).page;
+const saved = buildFigure(initial, structure(initial, [])).basis;
+const restore = (page: Page, basis: Basis) =>
+  buildFigure(page, structure(page, [], matchBasis(page, basis)), basis);
+
+test('an antialiased boundary moving by one texel preserves the saved triangles across motion edits', async () => {
+  const { page, image } = drawing(false);
+  const mesh = saved.layers[0].mesh;
+  assert.ok(paintedTriangles(mesh, image).length < mesh.triangles.length);
+  const work = await start(Uint8Array.of(9, 2, 5), 'drawing.svg', 'svg');
+  const bytes = pack({ ...work, basis: saved });
+  for (let i = 0; i < 2; i++) {
+    const { basis } = await unpack(bytes);
+    const loaded = restore(page, basis);
+    const next = buildRevision(
+      loaded,
+      [{ kind: 'motion', motion: { ...defaultMotion, arm: 0.7 } }],
+      new Map(),
+    );
+    assert.deepEqual(loaded.parts[0].mesh, mesh);
+    assert.deepEqual(next.parts[0].mesh, mesh);
+    assert.equal(image.data[4 * (8 * image.width + 8) + 3], 0);
+  }
+});
+
+test('a displaced or empty surface and degenerate saved triangles still fail closed', () => {
+  assert.throws(() => restore(drawing(false, 6).page, structuredClone(saved)), /存档网格/);
+  assert.throws(() => restore(drawing(false, -1).page, structuredClone(saved)), /未覆盖可见图层/);
+  for (const field of ['rest', 'uv'] as const) {
+    const basis = structuredClone(saved);
+    const mesh = basis.layers[0].mesh;
+    const [a, b] = mesh.triangles;
+    mesh[field][b * 2] = mesh[field][a * 2];
+    mesh[field][b * 2 + 1] = mesh[field][a * 2 + 1];
+    assert.throws(() => restore(initial, basis), /存档网格/);
+  }
+});
+
+test('repainting the same contour retains the mesh while changing alpha rebuilds the affected layer only', () => {
+  const figure = restore(initial, structuredClone(saved));
+  const change: Redraw = {
+    kind: 'redraw',
+    layer: 'p0',
+    sourceName: 'mark',
+    generated: false,
+    bounds: [10, 10, 8, 8],
+    png: 'aQ==',
+    digest: 'd'.repeat(64),
+    settings: figure.basis.layers[0].binding,
+    keepShade: true,
+  };
+  const revise = (texture: HTMLCanvasElement) =>
+    buildRevision(figure, [change], new Map([[change.digest, texture]]));
+  const shade = drawing(true, 14, 91);
+  const coloured = revise(shade.texture);
+  assert.equal(coloured.parts[0].map, shade.texture);
+  assert.deepEqual(coloured.parts[0].mesh, figure.parts[0].mesh);
+  const shorter = revise(drawing(false, 6).texture);
+  assert.ok(shorter.parts[0].mesh.triangles.length < figure.parts[0].mesh.triangles.length);
+  assert.deepEqual(shorter.parts[1].mesh, figure.parts[1].mesh);
+});
+
+function coat(edge: number, seamInset = 0, colour = 40): Page {
+  const piece = (id: string, name: string, x: number, y: number, w: number, h: number): Layer => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const u = i % w;
+      const alpha = id === 'p2' && u <= seamInset ? (u === seamInset ? edge : 0) : 255;
+      data.set([colour, 42, 55, alpha], i * 4);
+    }
+    const texture = {
+      width: w,
+      height: h,
+      getContext: () => ({ getImageData: () => ({ width: w, height: h, data: data.slice() }) }),
+    } as unknown as HTMLCanvasElement;
+    return { id, name, x, y, w, h, texture };
+  };
+  return {
+    w: 170,
+    h: 180,
+    warnings: [],
+    layers: [
+      piece('p0', 'face', 65, 5, 40, 50),
+      piece('p1', 'body', 40, 40, 90, 115),
+      piece('p2', 'sleeve_L', 108, 50, 42, 99),
+      piece('p3', 'sleeve_R', 20, 50, 43, 99),
+    ],
+  };
+}
+
+test('the authored seam survives a rasterizer crossing the 128 alpha boundary and motion-only edits', async () => {
+  const original = coat(128);
+  const created = buildFigure(original, structure(original, []));
+  const work = await start(Uint8Array.of(3, 9), 'coat.svg', 'svg');
+  const { basis } = await unpack(pack({ ...work, basis: created.basis }));
+  const expected = created.parts[2].joint.seam!;
+  assert.ok(expected.some((v) => v > 0 && v < 1));
+  assert.deepEqual(basis.layers[2].seam, Array.from(expected));
+  const page = coat(127);
+  const imported = buildFigure(page, structure(page, []));
+  assert.notDeepEqual(imported.parts[2].joint.seam, expected);
+  const loaded = restore(page, basis);
+  assert.deepEqual(loaded.parts[2].joint.seam, expected);
+  const moved = buildRevision(
+    loaded,
+    [{ kind: 'motion', motion: { ...defaultMotion, turn: -0.5, arm: 0.8 } }],
+    new Map(),
+  );
+  assert.deepEqual(moved.parts[2].joint.seam, expected);
+  const without = structuredClone(basis);
+  delete without.layers[2].seam;
+  const measured = restore(page, without);
+  assert.deepEqual(measured.parts[2].joint.seam, imported.parts[2].joint.seam);
+  assert.equal(measured.basis.layers[2].seam, undefined);
+});
+
+test('sleeve colour keeps the binding, an actual recut or width edit solves the changed sleeve only', () => {
+  const first = coat(128);
+  const created = buildFigure(first, structure(first, []));
+  const reopened = restore(coat(127), structuredClone(created.basis));
+  const paint = (page: Page) => {
+    const patch: Redraw = {
+      kind: 'redraw',
+      layer: 'p2',
+      sourceName: 'sleeve_L',
+      generated: false,
+      bounds: [108, 50, 42, 99],
+      png: 'aQ==',
+      digest: '1'.repeat(64),
+      settings: { role: 'sleeve' },
+      keepShade: true,
+    };
+    return buildRevision(reopened, [patch], new Map([[patch.digest, page.layers[2].texture]]));
+  };
+  const original = created.parts[2].joint.seam;
+  assert.deepEqual(paint(coat(127, 0, 170)).parts[2].joint.seam, original);
+  const next = coat(127, 8);
+  const recut = paint(next);
+  assert.notDeepEqual(recut.parts[2].joint.seam, original);
+  assert.deepEqual(recut.parts[2].joint.seam, buildFigure(next, structure(next, [])).parts[2].joint.seam);
+  assert.deepEqual(recut.parts[3].joint.seam, created.parts[3].joint.seam);
+  const wider = buildRevision(
+    reopened,
+    [{ kind: 'bind', layer: 'p2', settings: { role: 'sleeve', width: 1.4 } }],
+    new Map(),
+  );
+  assert.notDeepEqual(wider.parts[2].joint.seam, original);
+  assert.equal(wider.parts[2].joint.seam!.length * 2, wider.parts[2].mesh.rest.length);
+  assert.deepEqual(wider.parts[3].joint.seam, created.parts[3].joint.seam);
+});
+
+test('portable seam weights must belong to this sleeve and match its mesh and range', async () => {
+  const page = coat(128);
+  const { basis } = buildFigure(page, structure(page, []));
+  const work = await start(Uint8Array.of(1, 3), 'coat.svg', 'svg');
+  for (const corrupted of ['short', 'long', 'negative', 'overflow', 'wrong layer']) {
+    const copy = structuredClone(basis);
+    const seam = copy.layers[2].seam!;
+    if (corrupted === 'short') seam.pop();
+    if (corrupted === 'long') seam.push(0.5);
+    if (corrupted === 'negative') seam[0] = -0.01;
+    if (corrupted === 'overflow') seam[0] = 1.01;
+    if (corrupted === 'wrong layer') copy.layers[0].seam = copy.layers[0].mesh.rest.filter((_, i) => i % 2 === 0).fill(0.5);
+    await assert.rejects(unpack(pack({ ...work, basis: copy })), corrupted);
+  }
+});
+
+function portrait(alpha: number, line = 3): Page {
+  const page = coat(128);
+  for (const [i, name] of ['eye_L_lashes', 'eye_L_closed'].entries()) {
+    const w = 14, h = 6;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let x = 0; x < w; x++) {
+      data[4 * ((line - 1) * w + x) + 3] = alpha;
+      data[4 * (line * w + x) + 3] = 255;
+    }
+    const texture = {
+      width: w,
+      height: h,
+      getContext: () => ({ getImageData: () => ({ width: w, height: h, data: data.slice() }) }),
+    } as unknown as HTMLCanvasElement;
+    page.layers.push({ id: 'p' + (4 + i), name, x: 88, y: 20, w, h, texture });
+  }
+  return page;
+}
+
+test('reopened lashes follow the authored eyelid, and repainting the lid updates that curve', async () => {
+  const page = portrait(64);
+  const first = buildFigure(page, structure(page, []));
+  const offsets = first.parts[4].joint.eyelid!;
+  assert.equal(offsets.length, 14);
+  assert.deepEqual(first.basis.layers[5].eyelid, Array.from(offsets));
+  const work = await start(Uint8Array.of(1, 3), 'portrait.svg', 'svg');
+  const { basis } = await unpack(pack({ ...work, basis: first.basis }));
+  const different = portrait(125);
+  const opened = restore(different, basis);
+  assert.deepEqual(opened.parts[4].joint.eyelid, offsets);
+  const unsaved = structuredClone(basis);
+  delete unsaved.layers[5].eyelid;
+  assert.notDeepEqual(restore(different, unsaved).parts[4].joint.eyelid, offsets);
+  const patch: Redraw = {
+    kind: 'redraw',
+    layer: 'p5',
+    sourceName: 'eye_L_closed',
+    generated: false,
+    bounds: [88, 20, 14, 6],
+    png: 'aQ==',
+    digest: '2'.repeat(64),
+    settings: { role: 'blink' },
+    keepShade: true,
+  };
+  const changed = portrait(125, 4);
+  const painted = buildRevision(opened, [patch], new Map([[patch.digest, changed.layers[5].texture]]));
+  assert.notDeepEqual(painted.parts[4].joint.eyelid, offsets);
+  assert.deepEqual(painted.parts[4].joint.eyelid, buildFigure(changed, structure(changed, [])).parts[4].joint.eyelid);
+  assert.deepEqual(painted.parts[2].joint.seam, opened.parts[2].joint.seam);
+  const misplaced = structuredClone(basis);
+  misplaced.layers[4].eyelid = Array.from(offsets);
+  assert.throws(() => restore(different, misplaced), /闭眼曲线/);
+  basis.layers[5].eyelid!.pop();
+  assert.throws(() => restore(different, basis), /闭眼曲线/);
+  basis.layers[5].eyelid!.push(0.6);
+  await assert.rejects(unpack(pack({ ...work, basis })));
+});

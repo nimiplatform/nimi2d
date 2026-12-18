@@ -81,6 +81,25 @@ function foldMouth(parts: Part[], structure: Structure) {
   }
 }
 
+// A saved index buffer has already been clipped to the original paint.
+// SVG antialiasing can move an edge by one texel when the file is reopened.
+// Test that footprint without changing the texture or the archived indices.
+function touchesInk(mesh: Mesh, image: ImageData) {
+  const { width, height, data } = image;
+  const support = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < width * height; i++) {
+    if (!data[4 * i + 3]) continue;
+    const x = i % width;
+    for (let p = i - width; p <= i + width; p += width) {
+      if (p < 0 || p >= width * height) continue;
+      support[4 * p + 3] = 1;
+      if (x > 0) support[4 * (p - 1) + 3] = 1;
+      if (x + 1 < width) support[4 * (p + 1) + 3] = 1;
+    }
+  }
+  return paintedTriangles(mesh, { width, height, data: support }).length === mesh.triangles.length;
+}
+
 export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
@@ -89,10 +108,11 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     const joint: Joint = bind(layer);
     const { texture } = layer;
     const width = joint.width ?? 1;
-    let shape =
+    const saved =
       source && !structure.additions.has(layer.id) && width === 1 && !layer.sourceBounds
-        ? { width, mesh: source.layers[i].mesh }
-        : topology.get(layer);
+        ? source.layers[i].mesh
+        : undefined;
+    let shape = saved ? { width, mesh: saved } : topology.get(layer);
     if (shape?.width !== width) {
       const { data } = pixels(texture);
       shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
@@ -100,9 +120,19 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     }
     let mesh = drawable.get(shape.mesh);
     if (!mesh) {
-      const triangles = paintedTriangles(shape.mesh, pixels(texture));
+      const image = pixels(texture);
+      const triangles = paintedTriangles(shape.mesh, image);
       if (!triangles.length) throw new Error('网格未覆盖可见图层 · ' + layer.name);
-      mesh = { ...shape.mesh, triangles };
+      if (saved) {
+        if (
+          folded(saved, new Float32Array(saved.rest)) ||
+          (triangles.length !== saved.triangles.length && !touchesInk(saved, image))
+        )
+          throw new Error('存档网格与原稿笔触不匹配 · ' + layer.name);
+        mesh = saved;
+      } else {
+        mesh = { ...shape.mesh, triangles };
+      }
       drawable.set(shape.mesh, mesh);
       drawable.set(mesh, mesh);
     }
@@ -127,7 +157,10 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   for (const { joint } of parts) {
     const closed = joint.closed;
     if (!closed || !['eye', 'white', 'lash'].includes(joint.role)) continue;
-    if (!lids.has(closed)) lids.set(closed, eyelidOffsets(pixels(closed.texture)));
+    if (!lids.has(closed)) {
+      const saved = !closed.sourceBounds && source?.layers.find((p) => p.id === closed.id)?.eyelid;
+      lids.set(closed, saved ? Float32Array.from(saved) : eyelidOffsets(pixels(closed.texture)));
+    }
     joint.eyelid = lids.get(closed);
   }
   const contact =
@@ -142,10 +175,20 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       : [];
   if (face && body) {
     const torso = contact.filter((p) => p.layer !== face);
-    for (const { joint, layer, mesh } of parts) {
-      if (joint.role === 'sleeve') {
-        joint.seam = sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
-      }
+    // A saved seam belongs to its original sleeve and contacting surfaces.
+    // Motion and colour edits must not re-sample the SVG alpha threshold.
+    const contactsChanged = source && parts.some(({ layer, joint }, i) => {
+      const prior = source.layers[i]?.binding.role;
+      if (!layer.sourceBounds && prior === joint.role) return false;
+      return [prior, joint.role].some((r) => r === 'face' || r === 'body' || r === 'collar');
+    });
+    for (const [i, { joint, layer, mesh }] of parts.entries()) {
+      if (joint.role !== 'sleeve') continue;
+      const saved = source?.layers[i];
+      joint.seam =
+        !contactsChanged && saved?.mesh === mesh && saved.seam
+          ? Float32Array.from(saved.seam)
+          : sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
     }
   }
   // Attach against final geometry, including shoulder contacts. Bind once
@@ -206,13 +249,19 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   }
   const basis: Basis = source ?? {
     motion: structure.motion,
-    layers: parts.map(({ layer: { id, name, x, y, w, h }, mesh }) => ({
-      id,
-      name,
-      bounds: [x, y, w, h],
-      mesh,
-      binding: structure.bindings.get(id)!,
-    })),
+    layers: parts.map(({ layer, mesh, joint }) => {
+      const { id, name, x, y, w, h } = layer;
+      const eyelid = lids.get(layer);
+      return {
+        id,
+        name,
+        bounds: [x, y, w, h],
+        mesh,
+        binding: structure.bindings.get(id)!,
+        ...(joint.seam && { seam: Array.from(joint.seam) }),
+        ...(eyelid && { eyelid: Array.from(eyelid) }),
+      };
+    }),
   };
   // Keep the saved basis in source order. Reordering a surface affects the
   // drawing stack, including its clipped contents, never the source IDs.
