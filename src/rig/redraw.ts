@@ -3,6 +3,7 @@ import { sha256 } from '../glb';
 import {
   structure,
   operations,
+  supportsSide,
   type Binding,
   type Box,
   type Edit,
@@ -115,6 +116,15 @@ export async function makeRedraw(
   };
 }
 
+// A local touch-up keeps the same part, including its motion before
+// the first extension. Replacing a whole layer still rebinds the new art.
+export async function paintEdit(target: Layer, source: Layer, settings: Binding) {
+  const edit = await makeRedraw(target, source, settings, true, true);
+  if (supportsSide(settings.role) && (source.paintBase || target.w !== source.w || target.h !== source.h))
+    edit.keepGrid = true;
+  return edit;
+}
+
 export type Textures = Map<string, HTMLCanvasElement>;
 
 // A portable project carries just the chosen pixels from each redraw. Validate
@@ -174,8 +184,17 @@ export function redrawPage(original: Page, controls: Structure, textures: Textur
     layers: layers.map((layer) => {
       const patch = controls.redraws.get(layer.id);
       if (!patch || patch.insert) return layer;
-      const redrawn = { ...layer, ...material(patch, textures) };
-      return sameOutline(layer, redrawn) ? redrawn : { ...redrawn, sourceBounds: layer };
+      const use = (edit: Redraw) => {
+        const next = { ...layer, ...material(edit, textures) };
+        return sameOutline(layer, next) ? next : { ...next, sourceBounds: layer };
+      };
+      const redrawn: Layer = use(patch);
+      if (patch.keepGrid && supportsSide(controls.bindings.get(layer.id)!.role)) {
+        const { source, edges } = controls.paintBases.get(layer.id)!;
+        redrawn.paintBase = source ? use(source) : layer;
+        redrawn.paintEdges = edges;
+      }
+      return redrawn;
     }),
   };
 }

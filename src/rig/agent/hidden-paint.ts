@@ -1,7 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import { covered } from '../occlusion';
 import type { Active } from '../project';
-import { makeRedraw } from '../redraw';
+import { paintEdit } from '../redraw';
 import { restPose, poseMesh, type Redraw } from '../rig';
 import { rasterize } from '../seam';
 
@@ -186,5 +186,5 @@ export async function applyHiddenPaint(
   if (!changed) throw new Error('补画在所选遮挡区域内没有有效变化。');
   const texture = canvas(raw.width, raw.height);
   texture.getContext('2d')!.putImageData(raw, 0, 0);
-  return makeRedraw({ ...layer, texture }, layer, binding, true, true);
+  return paintEdit({ ...layer, texture }, layer, binding);
 }

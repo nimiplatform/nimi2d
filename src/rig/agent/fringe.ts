@@ -1,7 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
 import { revise, type Active } from '../project';
-import { makeRedraw } from '../redraw';
+import { paintEdit } from '../redraw';
 import { restPose, poseMesh, type Layer, type Redraw } from '../rig';
 import { rasterize, sleeveSeamRows } from '../seam';
 import { Stage, type Figure } from '../stage';
@@ -389,7 +389,7 @@ export async function previewFringe(work: Active, source: HTMLCanvasElement, lay
     const texture = canvas(image.width, image.height);
     texture.getContext('2d')!.putImageData(image, 0, 0);
     const binding = work.figure.structure.bindings.get(id)!;
-    edits.push(await makeRedraw({ ...layer, texture }, layer, binding, true, true));
+    edits.push(await paintEdit({ ...layer, texture }, layer, binding));
     ordered.push(selected);
   }
   const next = await revise(work, edits);

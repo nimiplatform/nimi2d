@@ -32,6 +32,9 @@ export type Layer = Box & {
   name: string;
   texture: HTMLCanvasElement;
   sourceBounds?: Box;
+  // Local paint may extend the texture past the authored limb.
+  paintBase?: Layer;
+  paintEdges?: Box[];
   jaw?: true;
 };
 export type Page = { w: number; h: number; layers: Layer[]; warnings: string[]; review?: string[] };
@@ -88,6 +91,7 @@ const redraw = z.strictObject({
   generated: z.boolean(),
   // Identifies the extraction that local brush edits were made against.
   fromSelection: z.literal(true).optional(),
+  keepGrid: z.literal(true).optional(),
   // The lower lip and the cavity of an already open smile share one jaw.
   jaw: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
@@ -333,6 +337,7 @@ export function structure(
   const order = page.layers.map((l) => l.id);
   const stains: Stain[] = [];
   const redraws = new Map<string, Redraw>();
+  const paintBases = new Map<string, { source?: Redraw; edges: Box[] }>();
   const jaw = new Set<string>();
   const additions = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
@@ -367,6 +372,16 @@ export function structure(
           order.splice(anchor + (edit.insert.position === 'front' ? 1 : 0), 0, edit.layer);
           additions.set(edit.layer, edit);
         } else if (!bindings.has(edit.layer)) throw new Error('重绘目标已不存在');
+        if (edit.keepGrid) {
+          if (edit.insert || edit.fromSelection || !supportsSide(edit.settings.role))
+            throw new Error('局部补笔需要已有的手臂、衣袖或腿部。');
+          const frame = paintBases.get(edit.layer);
+          const previous = redraws.get(edit.layer);
+          if (frame && previous) {
+            const [x, y, w, h] = previous.bounds;
+            frame.edges.push({ x, y, w, h });
+          } else paintBases.set(edit.layer, { source: previous, edges: [] });
+        } else paintBases.delete(edit.layer);
         redraws.set(edit.layer, edit);
         if (!edit.keepShade) {
           for (const [index, stain] of stains.entries()) {
@@ -405,7 +420,7 @@ export function structure(
       !['lips', 'mouth'].every((role) => [...jaw].some((id) => bindings.get(id)?.role === role)))
   )
     throw new Error('下颌绑定缺少相配的唇部或口腔。');
-  return { bindings, motion, stains, redraws, order, additions, jaw };
+  return { bindings, motion, stains, redraws, order, additions, jaw, paintBases };
 }
 export type Structure = ReturnType<typeof structure>;
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
@@ -623,16 +638,17 @@ export function mountAttachments(parts: Surface[], bindings: Map<string, Binding
     const parent = byId.get(joint.follow);
     if (!parent) throw new Error('跟随参照图层已不存在');
     mount(parent);
-    const target = parent.layer;
-    const left = Math.max(layer.x, target.x),
-      right = Math.min(layer.x + layer.w, target.x + target.w);
-    const top = Math.max(layer.y, target.y),
-      bottom = Math.min(layer.y + layer.h, target.y + target.h);
+    const target = parent.layer.paintBase ?? parent.layer;
+    const frame = layer.paintBase ?? layer;
+    const left = Math.max(frame.x, target.x),
+      right = Math.min(frame.x + frame.w, target.x + target.w);
+    const top = Math.max(frame.y, target.y),
+      bottom = Math.min(frame.y + frame.h, target.y + target.h);
     const point: Point = bindings.get(layer.id)?.pivot
       ? joint.pivot
       : right > left && bottom > top
         ? [(left + right) / 2, (top + bottom) / 2]
-        : center(layer);
+        : center(frame);
     // Once attached, a rigid part and all its accessories share one frame.
     joint.mount = {
       rest: poseMesh(mesh, layer, { ...joint, follow: undefined }, neutral, 0),
@@ -649,6 +665,9 @@ export function mountAttachments(parts: Surface[], bindings: Map<string, Binding
 export function restU(u: number, v: number, breadth: number) {
   return u + (u - 0.5) * (breadth - 1) * ease((v - 0.08) / 0.8);
 }
+export function gridStep(width: number, height: number, breadth: number) {
+  return Math.max(2, Math.ceil(Math.max(width, height) / (16 * breadth)));
+}
 export function triangulate(
   l: Box,
   alpha: Uint8ClampedArray,
@@ -658,7 +677,7 @@ export function triangulate(
 ): Mesh {
   const points: Point[] = [];
   const seen = new Set<number>();
-  const step = Math.max(2, Math.ceil(Math.max(width, height) / (16 * breadth)));
+  const step = gridStep(width, height, breadth);
   const add = (x: number, y: number) => {
     const key = y * (width + 1) + x;
     if (seen.has(key)) return;
@@ -787,7 +806,13 @@ function eyeProjection(j: Joint, turn: number, gaze: number) {
   if (follow || inset) return { follow, inset, skin };
 }
 
-export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
+export function poseMesh(
+  mesh: Mesh,
+  layer: Box & { paintBase?: Box },
+  j: Joint,
+  pose: Pose,
+  correction: number,
+): Float32Array {
   if (j.role === 'stationary') return new Float32Array(mesh.rest);
   // Consumers transform their result into render or inspection coordinates.
   // They must never mutate the shared two-hand solve for the same pose.
@@ -917,8 +942,9 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       if (role === 'skirt') x += pose.sway * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
     }
     if (role === 'sleeve') {
-      const v = mesh.uv[i + 1];
-      x += dir * pose.cloth * gain * layer.w * 0.095 * ease(v);
+      const base = layer.paintBase;
+      const v = base ? (mesh.rest[i + 1] - base.y) / base.h : mesh.uv[i + 1];
+      x += dir * pose.cloth * gain * (base ?? layer).w * 0.095 * ease(v);
       if (j.seam) {
         const lock = j.seam[i / 2] * (j.attachment ?? 1);
         const originalX = layer.x + mesh.uv[i] * layer.w;

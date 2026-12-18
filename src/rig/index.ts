@@ -191,7 +191,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let reviewing: Figure | undefined;
   const backdrop = button('backdrop');
   let withScene: Active | undefined;
-  const selectedTake = () => withScene && reviewing === withScene.figure ? withScene : candidate;
+  const selectedTake = () => (withScene && reviewing === withScene.figure ? withScene : candidate);
   function endMotionReview() {
     if (!reviewing) return;
     if (playing) seek(timeline.valueAsNumber);
@@ -1072,9 +1072,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         }
       }
       const [px, py] = part.joint.pivot;
+      const frame = l.paintBase ?? l;
       const pivot: [number, number] = binding.pivot ?? [
-        Math.max(0, Math.min(1, (px - l.x) / l.w)),
-        Math.max(0, Math.min(1, (py - l.y) / l.h)),
+        Math.max(0, Math.min(1, (px - frame.x) / frame.w)),
+        Math.max(0, Math.min(1, (py - frame.y) / frame.h)),
       ];
       for (const k of [0, 1])
         slider(host, k === 0 ? '支点 X' : '支点 Y', pivot[k], 0, 1, 0.01, (n) => {

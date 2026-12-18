@@ -5,6 +5,7 @@ import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, typ
 import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { cropBakedSurface } from './frame-clip';
+import { extendMesh } from './extend-mesh';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
@@ -120,26 +121,31 @@ function touchesInk(mesh: Mesh, image: ImageData) {
 }
 
 export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
-  const { bind, issues, face, body } = skeleton(page, structure);
+  // Texture bounds can grow without changing shoulder pivots or the
+  // inboard seam. Bind in the same coordinates the author approved.
+  const frames = page.layers.map((layer) => layer.paintBase ?? layer);
+  const { bind, issues, face, body } = skeleton({ ...page, layers: frames }, structure);
+  const extensions = new Map<Layer, { base: Mesh; uv: number[] }>();
   let changed = 0;
   const missedMasks = new Map<string, number>();
   const parts: Part[] = page.layers.map((layer, i) => {
-    const joint: Joint = bind(layer);
+    const frame = frames[i];
+    const joint: Joint = bind(frame);
     const { texture } = layer;
     const width = joint.width ?? 1;
     const saved =
-      source && !structure.additions.has(layer.id) && width === 1 && !layer.sourceBounds
+      source && !structure.additions.has(layer.id) && width === 1 && !frame.sourceBounds
         ? source.layers[i].mesh
         : undefined;
-    let shape = saved ? { width, mesh: saved } : topology.get(layer);
+    let shape = saved ? { width, mesh: saved } : topology.get(frame);
     if (shape?.width !== width) {
-      const { data } = pixels(texture);
-      shape = { width, mesh: triangulate(layer, data, texture.width, texture.height, width) };
-      topology.set(layer, shape);
+      const image = pixels(frame.texture);
+      shape = { width, mesh: triangulate(frame, image.data, image.width, image.height, width) };
+      topology.set(frame, shape);
     }
     let mesh = drawable.get(shape.mesh);
     if (!mesh) {
-      const image = pixels(texture);
+      const image = pixels(frame.texture);
       const triangles = paintedTriangles(shape.mesh, image);
       if (!triangles.length) throw new Error('网格未覆盖可见图层 · ' + layer.name);
       if (saved) {
@@ -154,6 +160,11 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       }
       drawable.set(shape.mesh, mesh);
       drawable.set(mesh, mesh);
+    }
+    if (layer.paintBase) {
+      const expanded = extendMesh(frame, mesh, layer, width);
+      extensions.set(layer, { base: mesh, uv: expanded.localUV });
+      mesh = expanded.mesh;
     }
     const stains = structure.stains.filter((s) => s.layers.includes(layer.id));
     let map = texture;
@@ -207,10 +218,23 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     for (const [i, { joint, layer, mesh }] of parts.entries()) {
       if (joint.role !== 'sleeve') continue;
       const saved = source?.layers[i];
-      joint.seam =
-        !contactsChanged && saved?.mesh === mesh && saved.binding.side === joint.side && saved.seam
-          ? Float32Array.from(saved.seam)
-          : sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
+      const extra = extensions.get(layer);
+      const retained =
+        !contactsChanged &&
+        saved?.mesh === (extra?.base ?? mesh) &&
+        saved.binding.side === joint.side &&
+        saved.seam;
+      if (retained && !extra) joint.seam = Float32Array.from(retained);
+      else {
+        const frame = frames[i];
+        joint.seam = sleeveWeights(
+          { layer: frame, image: pixels(frame.texture) },
+          torso,
+          extra ? { ...mesh, uv: extra.uv } : mesh,
+          joint.dir,
+        );
+        if (retained) joint.seam.set(retained);
+      }
     }
   }
   // Attach against final geometry, including shoulder contacts. Bind once

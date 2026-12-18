@@ -1,6 +1,6 @@
 import { canvas, pixels, svgLayerBounds } from '../artwork';
 import { revise, type Active } from '../project';
-import { makeRedraw, strokeFrame } from '../redraw';
+import { paintEdit, strokeFrame } from '../redraw';
 import type { Layer } from '../rig';
 import { hiddenSample } from './hidden-paint';
 import { blendTexture } from './blend';
@@ -82,6 +82,6 @@ export async function patch(work: Active, target: Layer, path: string, brush: Br
   if (before.data.every((v, i) => v === after.data[i]))
     throw new PatchIssue('这笔没有改变所选图层。请核对图层和笔触位置。');
   const settings = work.figure.structure.bindings.get(target.id)!;
-  const painted = await makeRedraw({ ...target, ...box, texture }, target, settings, true, true);
+  const painted = await paintEdit({ ...target, ...box, texture }, target, settings);
   return revise(work, [painted]);
 }
