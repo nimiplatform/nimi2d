@@ -712,8 +712,10 @@ function cover(f: Figure) {
   }
   const full = canvas(size, size),
     small = canvas(size / 2, size / 2);
-  full.getContext('2d')!.putImageData(result, 0, 0);
-  small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height);
+  // Keep both sides of the thumbnail downscale on the CPU. GPU rounding
+  // can change the exported GLB digest even when the artwork is identical.
+  full.getContext('2d', { willReadFrequently: true })!.putImageData(result, 0, 0);
+  small.getContext('2d', { willReadFrequently: true })!.drawImage(full, 0, 0, small.width, small.height);
   return Uint8Array.from(atob(small.toDataURL('image/png').split(',')[1]), (c) => c.charCodeAt(0));
 }
 
