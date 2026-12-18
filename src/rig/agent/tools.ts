@@ -16,6 +16,7 @@ import { makeRedraw } from '../redraw';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
+import { coverBase } from './cover-base';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
@@ -93,7 +94,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       remaining > afterDrawing.eyes &&
       r.drawings < r.maxDrawings
     );
-  if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && r.maxCalls - r.calls >= 3;
+  if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && !r.opening && remaining >= 3;
   if (r.eyesOnly) {
     if (r.needsFace) return name === 'finish_take' || (name === 'mark_features' && !!r.opening);
     return (
@@ -119,6 +120,8 @@ export function available(job: Production, name: string, choice?: Choice) {
       r.failedDrawing !== 'patch' &&
       !job.unbound.length
     );
+  if (r.needsFace && name === 'complete_underlap')
+    return job.canStudyCover && !!r.candidate?.fitted && !r.undoable && !r.painting && !r.opening && remaining >= 5;
   if (r.needsFace && r.originalEyes && r.originalEyes !== 'open')
     return name === 'finish_take' || (name === 'mark_features' && (!!r.opening || job.canStudyCover));
   if (name === 'complete_underlap' && !job.repairable) return false;
@@ -1408,11 +1411,35 @@ export function productionTools(
   const fill = defineTool({
     name: 'complete_underlap',
     description:
-      'Repaint an actual interior gap from the repairableGaps report. Supply one base and exactly the reported cover IDs. Extends adjacent paint from the same layer under moving parts without changing existing ink. For a gap open to the outer edge use patch_layer behind, not this tool.',
+      'Local fill using adjacent paint on the same layer. Before cutting facial features, supply the face base and ONE verified foreground ID to extend missing skin behind an obscured eye. Never paint an eye there. After assembly, supply one base and exactly its covers from repairableGaps for an interior gap. Use patch_layer behind for a visible outer edge.',
     parameters: obj({ base: id, covers: arr(id, { minItems: 1, maxItems: 64 }), reason }),
     execute: ({ base, covers, reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
+        const r = job.current;
+        if (r.needsFace) {
+          if (
+            covers.length !== 1 ||
+            !job.matchesEyeCover({ layer: covers[0] }) ||
+            r.painting ||
+            r.opening ||
+            r.undoable ||
+            !r.candidate?.fitted
+          )
+            throw new ToolProblem('请在眼口拆分前选择脸部和挡住眼睛的一层前景。');
+          let change;
+          try {
+            change = await coverBase(work, base, covers[0]);
+          } catch (error) {
+            throw new ToolProblem(
+              error instanceof Error ? error.message : '未找到可在遮挡下补齐的脸部底色。',
+            );
+          }
+          const next = await revise(work, [change]);
+          await job.checkpoint(next, true, { needsFace: true, originalEyes: r.originalEyes, undoable: true });
+          take = next;
+          return { ...(await portrait()), step: '在遮挡物下延伸脸部底色，等待眼口定位' };
+        }
         const change = await completeUnderlap(work.figure, base, covers);
         return save(await revise(work, [change]));
       }),
@@ -1425,13 +1452,15 @@ export function productionTools(
     execute: ({ take: expected, reason }, api) =>
       act(api.taskId, reason, async () => {
         const { candidate, undoable, painting } = job.current;
-        if (!undoable || !candidate || candidate.number !== expected || painting)
+        if (!undoable || !candidate || candidate.number !== expected || painting || job.current.opening)
           throw new ToolProblem('This take is not available for undo. Inspect the latest saved result.');
         const work = await current();
         if (!work.doc.past.length) throw new ToolProblem('No reversible edit on this take.');
         const next = await prepare({ ...work, doc: edit(work.doc, 'undo') });
-        await job.checkpoint(next, candidate.fitted);
+        const { needsFace, originalEyes } = job.current;
+        await job.checkpoint(next, candidate.fitted, { needsFace, originalEyes });
         take = next;
+        if (needsFace) return portrait();
         return summary('first');
       }),
   });

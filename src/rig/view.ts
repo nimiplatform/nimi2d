@@ -204,8 +204,8 @@ export const layout = `
     <button id="resume" hidden>继续制作</button>
     <button id="underpaint" hidden>检查并补画遮挡处</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary>
-      <ul id="jobFindings" aria-label="需要核对的细节"></ul>
       <p id="jobReason"></p>
+      <ul id="jobFindings" aria-label="需要核对的细节"></ul>
     </details>
     <details id="steps" hidden><summary>查看制作过程</summary>
       <ol id="timeline"></ol>

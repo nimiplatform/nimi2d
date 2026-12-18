@@ -1934,23 +1934,22 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
     } else if (r.status === 'review') {
       const findings = r.findings ?? [];
-      job(
-        r.needsFace && r.originalEyes === 'closed'
-          ? r.opening
-            ? '已保留睁眼试稿。眼口尚未绑定，当前只能保存分层工程。'
-            : '分层已保留。原画中的双眼闭着，还需要睁眼时的画面才能制作注视动作。'
-          : r.needsFace
-            ? '已保留分层。眼睛和嘴唇还没分开，暂时无法导出动画。可以打开工程自己改，或让助手继续。'
-            : findings.length
-              ? '请先核对候选。' + findings[0]
-              : '请先核对候选，再决定是否保存。',
-        undefined,
-        r.result,
-      );
+      let lead = findings.length ? '请先核对候选。' + findings[0] : '请先核对候选，再决定是否保存。';
+      if (r.needsFace) {
+        if (r.opening) lead = '已保留睁眼试稿。眼口尚未绑定，当前只能保存分层工程。';
+        else if (r.originalEyes === 'closed')
+          lead = '分层已保留。原画中的双眼闭着，还需要睁眼时的画面才能制作注视动作。';
+        else if (r.originalEyes === 'obscured')
+          lead = '眼睛被挡住或看不清，请核对眼位和前景遮挡。分层已保留，暂时无法导出动画。';
+        else lead = '眼睛和嘴唇还没分开。分层已保留，暂时无法导出动画。';
+      }
+      job(lead, undefined, r.result);
       const details = el<HTMLDetailsElement>('jobDetails');
       details.hidden = !findings.length && !r.result;
       details.querySelector('summary')!.textContent = findings.length
-        ? '查看检查结果' + (r.result ? '和助手的说明' : '')
+        ? r.result
+          ? '助手说明与检查结果'
+          : '查看检查结果'
         : '制作助手的观察';
       details.open = !findings.length;
       showList('jobFindings', findings);

@@ -105,7 +105,9 @@ export async function portraitPreview(
     if (job.current.originalEyes === 'obscured' && job.current.needsFace)
       view.text.focus =
         'ORIGINAL face. Only if one eye is entirely hidden by an independent foreground object, give covered={side:"viewerLeft" or "viewerRight",layer:its ID}. Give both viewerLeft and viewerRight boxes [top,left,bottom,right] in 0–1000. Centre the hidden box on the expected eye behind the object. Never mark its iris. If the visible eye has iris ink, use mark_features. Use paint_open_eyes only for a clearly closed visible lid. If uncertain, partly visible or no independent cover, finish for review. Possible foreground layers: ' +
-        JSON.stringify(job.eyeCovers);
+        JSON.stringify(job.eyeCovers) +
+        '. Face base: ' + faceOf(work).id +
+        '. If the hidden eye lacks skin underneath, run complete_underlap on the face and its actual cover before marking features. Do not move the eye to avoid an empty patch.';
     return view;
   }
   const { eyes } = job.current.opening;

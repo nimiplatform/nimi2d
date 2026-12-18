@@ -750,7 +750,7 @@
 }
 .rig-workspace #rig-issues { color: #efbb91; }
 .rig-workspace #rig-review { color: #ead9c8; }
-.rig-workspace #rig-jobFindings:not(:empty) + #rig-jobReason { margin-top: 12px; }
+.rig-workspace #rig-jobReason:not(:empty) + #rig-jobFindings { margin-top: 12px; }
 .rig-workspace :is(#rig-job, #rig-jobFindings, #rig-issues, #rig-review):empty {
   display: none;
 }
