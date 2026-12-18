@@ -2,6 +2,7 @@ import { canvas } from '../artwork';
 import { restPose, sample, type Box } from '../rig';
 import type { Exposure } from './exposure';
 import { Stage, type Figure } from '../stage';
+import { showPaintOwners } from './paint-owners';
 
 type Raster = Pick<ImageData, 'width' | 'height' | 'data'>;
 type Bounds = [number, number, number, number];
@@ -45,17 +46,23 @@ export function paintChanges(before: Raster, after: Raster, focus?: Box) {
   return { pixels, bounds, maxDelta, changed, outside };
 }
 
-const cell = 296, header = 32, row = 200;
+const cell = 296,
+  header = 32,
+  row = 200;
 
 // Match the brush in artwork coordinates. Keep the same framing across
 // rows, including the estimated travel of the selected exposure.
 export function paintFocus(w: number, h: number, layer: string, brush: Bounds, revealed: readonly Site[]) {
   const [x, y, width, height] = brush;
-  let best = 0, dx = 0, dy = 0, ms = 1460;
+  let best = 0,
+    dx = 0,
+    dy = 0,
+    ms = 1460;
   for (const site of revealed) {
     if (site.base !== layer) continue;
     const [u, v, r, s] = site.restBounds;
-    const overlap = Math.max(0, Math.min(u + r, x + width) - Math.max(u, x)) *
+    const overlap =
+      Math.max(0, Math.min(u + r, x + width) - Math.max(u, x)) *
       Math.max(0, Math.min(v + s, y + height) - Math.max(v, y));
     if (overlap <= best) continue;
     best = overlap;
@@ -64,7 +71,8 @@ export function paintFocus(w: number, h: number, layer: string, brush: Bounds, r
     dy = site.bounds[1] - v + (site.bounds[3] - s) / 2;
   }
   const scale = Math.min(2.5, 190 / (width + Math.abs(dx)), 140 / (height + Math.abs(dy)));
-  const sw = Math.min(w, Math.floor((cell - 4) / scale)), sh = Math.min(h, Math.floor(row / scale));
+  const sw = Math.min(w, Math.floor((cell - 4) / scale)),
+    sh = Math.min(h, Math.floor(row / scale));
   return {
     ms,
     scale,
@@ -77,7 +85,12 @@ export function paintFocus(w: number, h: number, layer: string, brush: Bounds, r
 
 // A small erase can expose a hole only when its cover moves. Conversely,
 // re-triangulation can change distant pixels outside the brush's window.
-export async function previewPaint(current: Figure, candidate: Figure, layer: string, revealed: readonly Site[] = []) {
+export async function previewPaint(
+  current: Figure,
+  candidate: Figure,
+  layer: string,
+  revealed: readonly Site[] = [],
+) {
   const { w, h } = current.page;
   if (candidate.page.w !== w || candidate.page.h !== h) throw new Error('无法对照不同尺寸的画布。');
   const plate = canvas(w, h);
@@ -93,7 +106,8 @@ export async function previewPaint(current: Figure, candidate: Figure, layer: st
   const brush = paintChanges(texture(current), texture(candidate))?.bounds;
   const focus = paintFocus(w, h, layer, brush ?? [0, 0, w, h], brush ? revealed : []);
   const { ms } = focus;
-  const sheet = canvas(cell * 3, (header + row) * 2);
+  const sheet = canvas(cell * 3, (header + row) * 3);
+  const crops: (Box & { scale: number })[] = [];
   const g = sheet.getContext('2d')!;
   g.fillStyle = '#263442';
   g.fillRect(0, 0, sheet.width, sheet.height);
@@ -106,10 +120,18 @@ export async function previewPaint(current: Figure, candidate: Figure, layer: st
     // A moving hand can travel entirely out of the estimated window.
     const moved = diff && diff.outside === diff.pixels;
     const { scale, x, y, w: sw, h: sh } = moved ? paintFocus(w, h, layer, diff.bounds, []) : focus;
-    const dw = sw * scale, dh = sh * scale;
-    const left = (cell - dw) / 2, top = (row - dh) / 2;
-    const hint = !diff ? '此时无可见变化' : moved ? '变化位置 · 已移至新位置' :
-      diff.outside ? '变化位置 · 框外也有变化' : '变化位置';
+    crops.push({ x, y, w: sw, h: sh, scale });
+    const dw = sw * scale,
+      dh = sh * scale;
+    const left = (cell - dw) / 2,
+      top = (row - dh) / 2;
+    const hint = !diff
+      ? '此时无可见变化'
+      : moved
+        ? '变化位置 · 已移至新位置'
+        : diff.outside
+          ? '变化位置 · 框外也有变化'
+          : '变化位置';
     for (const [i, title] of ['修改前', '修改后', hint].entries()) {
       g.fillStyle = '#f5f5f7';
       g.fillText(label + ' · ' + title, (i + 0.5) * cell, offset + 22);
@@ -142,7 +164,12 @@ export async function previewPaint(current: Figure, candidate: Figure, layer: st
     for (let p = 0; p < marks.length; p++) {
       if (!marks[p]) continue;
       g.globalAlpha = time ? Math.sqrt(marks[p] / 255) : 1;
-      g.fillRect(2 * cell + Math.round(left) + (p % cell), offset + header + Math.round(top) + Math.floor(p / cell), 1, 1);
+      g.fillRect(
+        2 * cell + Math.round(left) + (p % cell),
+        offset + header + Math.round(top) + Math.floor(p / cell),
+        1,
+        1,
+      );
     }
     g.globalAlpha = 1;
     return stats;
@@ -168,7 +195,8 @@ export async function previewPaint(current: Figure, candidate: Figure, layer: st
     stage.dispose();
   }
   if (!rest.pixels && !motion.pixels) return;
+  const owners = showPaintOwners(g, current, ms, crops, cell, row, header);
   const blob = await new Promise<Blob | null>((resolve) => sheet.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('无法生成修补对照图。');
-  return { rest, motion, ms, sample: new Uint8Array(await blob.arrayBuffer()) };
+  return { rest, motion, ms, owners, sample: new Uint8Array(await blob.arrayBuffer()) };
 }

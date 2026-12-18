@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectExposure } from '../../src/rig/agent/exposure';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
+import { paintOwners } from '../../src/rig/agent/paint-owners';
 import { start } from '../../src/rig/document';
 import { defaultMotion, neutral, poseMesh, structure, type Layer } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
@@ -40,6 +41,35 @@ function slide(figure: ReturnType<typeof buildFigure>, distances: number[]) {
     return { rest, away };
   });
 }
+
+test('the same spot may show another layer after the arm moves; map to paint coordinates, not screen coordinates', async () => {
+  const { figure } = await drawing([
+    sheet('p0', 8, 15, 60, 40),
+    sheet('p1', 15, 20, 20, 20),
+    sheet('p2', 35, 20, 20, 20),
+  ]);
+  const vertices = slide(figure, [6, 70, 70]);
+  const crop = { x: 16, y: 22, w: 24, h: 12 };
+  const rest = paintOwners(figure, 0, crop, 24, 12);
+  assert.equal(rest.labels[0], 2);
+  assert.equal(rest.labels[22], 3);
+  assert.deepEqual(Array.from(rest.source.keys()), [2, 3]);
+  const after = paintOwners(figure, 1460, crop, 48, 24);
+  assert.ok(after.labels.every((k) => k === 1));
+  assert.deepEqual(after.source.get(1), { count: 48 * 24, left: 10, top: 22, right: 34, bottom: 34 });
+  assert.deepEqual(paintOwners(figure, 0, crop, 24, 12), rest);
+  assert.notDeepEqual(vertices[0].rest, vertices[0].away);
+});
+
+test('a translucent overlap is not attributed to either opaque layer, even at identical colour', async () => {
+  const { figure } = await drawing([sheet('p0', 8, 15, 60, 40), sheet('p1', 15, 20, 20, 20, () => 180)]);
+  const crop = { x: 10, y: 22, w: 30, h: 12 };
+  const owners = paintOwners(figure, 0, crop, 30, 12);
+  assert.equal(owners.labels[0], 1);
+  assert.equal(owners.labels[13], 0);
+  assert.equal(owners.labels[27], 1);
+  assert.equal(owners.source.has(2), false);
+});
 
 test('tracks a moving base under two adjacent covers and uses the real mask, not the bounding box', async () => {
   const work = await drawing([

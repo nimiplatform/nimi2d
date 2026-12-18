@@ -1,3 +1,4 @@
+import { regionCenters } from './region-centers';
 import { writePsd } from 'ag-psd';
 import { regionTexture } from '../occlusion';
 import { z } from 'zod';
@@ -487,27 +488,7 @@ export async function partition(
 export function numberedMap(plate: Awaited<ReturnType<typeof readMap>>) {
   const { map, image, regions, labels, boxes } = plate;
   const { width: w, height: h } = map;
-  const distance = new Uint16Array(w * h);
-  for (let i = 0; i < labels.length; i++) {
-    const id = labels[i];
-    if (!id) continue;
-    const x = i % w;
-    distance[i] =
-      !x || i < w || labels[i - 1] !== id || labels[i - w] !== id
-        ? 1
-        : Math.min(distance[i - 1], distance[i - w]) + 1;
-  }
-  const centers = new Uint32Array(regions.length + 1);
-  for (let i = labels.length - 1; i >= 0; i--) {
-    const id = labels[i];
-    if (!id) continue;
-    const x = i % w;
-    distance[i] =
-      x === w - 1 || i >= w * (h - 1) || labels[i + 1] !== id || labels[i + w] !== id
-        ? 1
-        : Math.min(distance[i], distance[i + 1] + 1, distance[i + w] + 1);
-    if (labels[centers[id]] !== id || distance[i] > distance[centers[id]]) centers[id] = i;
-  }
+  const { distance, centers } = regionCenters(labels, w, h, regions.length);
   const ctx = image.getContext('2d')!;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

@@ -1141,7 +1141,10 @@ export function productionTools(
             rest,
             motionChanges: motion,
             ms,
-            rows: ['at rest', ms + ' ms'],
+            rows: ['at rest', ms + ' ms', 'visible layers BEFORE editing: rest, motion, key'],
+            owners: change.owners,
+            source:
+              'sourceXYWH gives the unposed paint bounds sampled from each visible layer in those two crops. Grey has no certain attribution. Never erase a whole box. If the unwanted mark belongs to another layer, discard this edit.',
             columns: ['current', 'proposed', 'changed pixels'],
             outside: 'Number of changes outside this crop. Inspect the full take after applying.',
             previewId,
