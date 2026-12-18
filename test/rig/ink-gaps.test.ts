@@ -95,6 +95,42 @@ test('a line between two different owners cannot be restored to either by a regi
   assert.deepEqual(review.options, []);
 });
 
+test('mixed ink can borrow evidence from another enclosed mark only within the same owner', () => {
+  const stroke = [16, 19, 21, 255];
+  const shadow = [42, 33, 27, 255];
+  for (const setup of ['matched', 'other', 'no mark', 'transparent', 'open', 'wide', 'matte']) {
+    const { data, labels, ink, cut } = plate(stroke);
+    // A hatch colour also occurs on the backdrop. It is absent from the
+    // intact paint, but repeats in a separate mark supported by that paint.
+    for (let i = 0; i < labels.length; i++) if (!labels[i] && !(i % 10)) data.set(shadow, 4 * i);
+    if (setup === 'other')
+      for (let i = 0; i < labels.length; i++) if (i % w >= 80 && labels[i]) labels[i] = 1;
+    if (setup !== 'no mark') {
+      cut(38, 42, 10, 5, stroke);
+      cut(44, 42, 4, 5, shadow);
+    }
+    const n = setup === 'wide' ? 9 : 3;
+    const y = setup === 'open' ? 20 : 48;
+    cut(101, y, n, n, shadow);
+    cut(101, y, n, 1, stroke);
+    cut(80, 64, 3, 3, shadow);
+    cut(55, 42, 3, 3, paper);
+    if (setup === 'transparent') data[at(102, 49) * 4 + 3] = 128;
+    const src = { width: w, height: h, data };
+    const before = ink.slice();
+    const review = inkOptions(src, labels, ink, setup !== 'matte');
+    assert.deepEqual(ink, before);
+    assert.equal(review.pixels[at(102, y + 1)], setup === 'matched' ? 16 : 0, setup);
+    assert.equal(review.pixels[at(81, 65)], 0);
+    assert.equal(review.pixels[at(56, 43)], 0);
+    if (setup === 'matched') {
+      restoreInk(src, labels, ink, review, [16]);
+      const index = 4 * at(102, y + 1);
+      assert.deepEqual([...ink.slice(index, index + 4)], shadow);
+    }
+  }
+});
+
 test('the omitted brush colour can be dark or bright and the slit can open onto the backdrop', () => {
   for (const stroke of [
     [21, 28, 30, 255],

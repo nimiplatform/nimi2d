@@ -122,7 +122,7 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
     regions.push({ hex, area: n, background, center: [Math.round(x / n), Math.round(y / n)] });
     if (regions.length > colours.length) break;
   }
-  if (regions.length < 3) throw new Error('分区图中可辨别的部位不足。');
+  if (regions.length < 3) throw new MapIssue('分区图中可辨别的部位不足。');
   const outside = (r: Colour) => {
     const [red, green, blue] = RGB(r.hex).map((c) => Math.round(c / 51));
     return r.background || (border.get(red * 36 + green * 6 + blue) ?? 0);
@@ -132,13 +132,14 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
 }
 const RGB = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
-class ShapeMismatch extends Error {}
+export class MapIssue extends Error {}
+class ShapeMismatch extends MapIssue {}
 
 export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<ArrayBuffer>) {
   const { width: w, height: h } = source;
   const original = pixels(source);
   const raw = await decodeCanvas(new Blob([mapBytes], { type: 'image/png' }));
-  if (Math.abs((raw.width * h) / (raw.height * w) - 1) > 0.02) throw new Error('生成的分区图改变了画幅。');
+  if (Math.abs((raw.width * h) / (raw.height * w) - 1) > 0.02) throw new MapIssue('生成的分区图改变了画幅。');
   const image = canvas(w, h);
   image.getContext('2d')!.drawImage(raw, 0, 0, w, h);
   const map = pixels(image);
@@ -150,7 +151,7 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
     if (!(error instanceof ShapeMismatch)) throw error;
     // The background extraction and colour guide disagree. Only an
     // independently aligned cut can be reviewed. Never accept it silently.
-    resolved = resolveMap(map, original.data, original, registeredScene);
+    resolved = resolveMap(map, original.data, original, (src, guide) => registeredScene(src, guide, true));
     crop = true;
   }
   return { image, map, original, crop, ...resolved };
@@ -248,7 +249,7 @@ export function mapLabels(
   const subject = original
     ? subjectFrom(original, { regions: nearest })
     : { ink: outline, strong: () => true };
-  if (!subject) throw new Error('无法核对原画和分区图中的背景。');
+  if (!subject) throw new ShapeMismatch('无法核对原画和分区图中的背景。');
   const raw = ('aligned' in subject && subject.aligned) || nearest;
   const { ink, strong } = subject;
   for (let i = 0; i < raw.length; i++) {
@@ -312,7 +313,7 @@ export function mapLabels(
     b.bottom = Math.max(b.bottom, y + 1);
     if (ink[i * 4 + 3] >= 128) b.visible++;
   }
-  if (missed > common / 100) throw new Error('分区图漏掉了原画的独立部件。');
+  if (missed > common / 100) throw new MapIssue('分区图漏掉了原画的独立部件。');
   return {
     ink,
     labels,
@@ -343,9 +344,9 @@ export function resolveMap(
     );
   let layout = resolve(regions);
   const visible = regions.filter((_, i) => layout.boxes[i].visible > 0);
-  if (visible.length < 3) throw new Error('分区图缺少可独立绑定的脸部、躯干或其他部件。');
+  if (visible.length < 3) throw new MapIssue('分区图缺少可独立绑定的脸部、躯干或其他部件。');
   if (visible.length !== regions.length) layout = resolve(visible);
-  if (layout.boxes.some((b) => !b.visible)) throw new Error('分区图中有无法对应到原画的颜色。');
+  if (layout.boxes.some((b) => !b.visible)) throw new MapIssue('分区图中有无法对应到原画的颜色。');
   return { background, regions: visible, ...layout };
 }
 

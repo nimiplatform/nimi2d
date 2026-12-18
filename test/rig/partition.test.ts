@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { subjectPixels } from '../../src/rig/foreground';
 import {
   faceDetails,
+  MapIssue,
   mapLabels,
   maskBrief,
   numberedMap,
@@ -311,7 +312,7 @@ test('each printed number falls inside its own region, even around a cutout', ()
       },
     }),
   } as unknown as HTMLCanvasElement;
-  const { indices } = numberedMap({ image, map, ...layout });
+  const { indices } = numberedMap({ image, map, original: { ...map, data: ink }, crop: false, ...layout });
   assert.equal(printed.size, 3);
   for (const { region, colour } of indices) {
     const p = printed.get(region)!;
@@ -369,5 +370,13 @@ test('a decoded map with a different aspect ratio is rejected before resampling'
       else Reflect.deleteProperty(globalThis, key);
     });
   }
-  await assert.rejects(readMap(source, new Uint8Array()), /画幅/);
+  await assert.rejects(
+    readMap(source, new Uint8Array()),
+    (error) => error instanceof MapIssue && /画幅/.test(error.message),
+  );
+  const error = new Error('unexpected decoder failure');
+  decoded.prototype.decode = async () => {
+    throw error;
+  };
+  await assert.rejects(readMap(source, new Uint8Array()), (e) => e === error);
 });

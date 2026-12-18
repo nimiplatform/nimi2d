@@ -12,7 +12,7 @@ export function mappedSubject(src: Source, guide: Guide) {
 // When a flat-matte extraction disagrees with a plate, callers can preview
 // this cut separately. Edge registration cannot tell whether omitted paint
 // belongs to the subject. Never let that preview replace the default cut.
-export function registeredScene(src: Source, guide: Guide) {
+export function registeredScene(src: Source, guide: Guide, preview = false) {
   const { width, height, data } = src;
   const n = width * height;
   if (width < 3 || height < 3 || data.length !== 4 * n || !Number.isSafeInteger(n)) return null;
@@ -25,7 +25,7 @@ export function registeredScene(src: Source, guide: Guide) {
     if (guide.length !== 4 * n) return null;
     for (let p = 0; p < n; p++) mask[p] = Number(guide[p * 4 + 3] >= 128);
   }
-  const offset = align(src, mask);
+  const offset = align(src, mask, preview);
   if (!offset) return null;
   const shift = (mask: Uint8Array) => {
     const { dx, dy } = offset,
@@ -58,7 +58,7 @@ function gradient(data: Uint8ClampedArray, pixel: number, step: number) {
 
 // Allow raster rounding in a common translation. Only translate the guide,
 // never resample or move the source. The same offset applies to every part.
-function align(src: Source, mask: Uint8Array) {
+function align(src: Source, mask: Uint8Array, preview: boolean) {
   const { width: w, height: h, data } = src;
   const r = Math.min(6, Math.ceil(Math.min(w, h) / 384));
   const edgeX: number[] = [],
@@ -103,13 +103,23 @@ function align(src: Source, mask: Uint8Array) {
   // A nearby stroke is not sufficient. Compare the central band with
   // equally wide flanks. Unrelated edges should win one in three at random.
   let hits = 0;
+  let exact = preview;
   for (const [points, stride] of [
     [xs, 1],
     [ys, w],
   ] as const) {
-    let wins = 0;
+    let wins = 0,
+      centered = 0;
     for (const q of points) {
       const at = q + dy * w + dx;
+      // Dense hatching can put a stronger edge elsewhere in either flank.
+      // Compare the same three locations without searching along the line.
+      if (
+        exact &&
+        gradient(data, at, stride) >
+          Math.max(gradient(data, at - flank * stride, stride), gradient(data, at + flank * stride, stride))
+      )
+        centered++;
       let near = 0,
         far = 0;
       for (let j = -flank - r; j <= flank + r; j++) {
@@ -120,10 +130,14 @@ function align(src: Source, mask: Uint8Array) {
       if (near > far) wins++;
     }
     // Require support on both axes above chance by three standard deviations.
-    if (wins <= points.length / 3 + Math.sqrt(2 * points.length)) return;
+    const chance = points.length / 3 + Math.sqrt(2 * points.length);
+    if (wins <= chance) return;
+    // The broader test still has to beat chance on both axes. Only an
+    // explicit review can rely on an exact majority on each axis.
+    exact &&= centered > Math.max(chance, points.length / 2);
     hits += wins;
   }
-  if (2 * hits <= xs.length + ys.length) return;
+  if (!exact && 2 * hits <= xs.length + ys.length) return;
   return { dx, dy };
 }
 

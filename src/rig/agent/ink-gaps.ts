@@ -1,6 +1,7 @@
 import { tolerance } from '../foreground';
 
 type Source = Pick<ImageData, 'width' | 'height' | 'data'>;
+type Pockets = { pixels: Uint8Array; registered: boolean };
 
 export type InkGap = {
   bounds: [number, number, number, number];
@@ -85,13 +86,13 @@ function strokes(src: Source, solid: Uint8Array, outside: Uint8Array, span: numb
     const k = cell(p);
     evidence[p] = Number(paint[k] * open > backdrop[k] * inside);
   }
-  return evidence;
+  return { evidence, cell, backdrop, open, span };
 }
 
 // Input is the registered region map (at most sixteen labels). The mask
 // indexes areas from one. Owners report agreement within this map only.
 // Two sides on one garment may bound a real opening. Preview before use.
-export function inkGaps(source: Source, labels: Uint8Array, ink: Uint8ClampedArray, pockets?: Uint8Array) {
+export function inkGaps(source: Source, labels: Uint8Array, ink: Uint8ClampedArray, pockets?: Pockets) {
   const { width: w, height: h } = source;
   const n = w * h;
   const mask = new Uint8Array(n),
@@ -102,9 +103,10 @@ export function inkGaps(source: Source, labels: Uint8Array, ink: Uint8ClampedArr
   const queue = new Uint32Array(n);
   const outside = spaces(solid, w, queue);
   const span = Math.ceil(Math.min(w, h) / 64);
-  const evidence = strokes(source, solid, outside, span);
-  if (!evidence) return { areas, mask, owners };
-  if (pockets) enclosedInk(source, labels, ink, evidence, outside, queue, pockets);
+  const colours = strokes(source, solid, outside, span);
+  if (!colours) return { areas, mask, owners };
+  if (pockets) enclosedInk(source, labels, ink, colours, outside, queue, pockets);
+  const { evidence } = colours;
 
   // Vote along each cross-section. Two solid banks must bound the run.
   // An outline open to the exterior is just as important as an internal hole.
@@ -214,12 +216,14 @@ function enclosedInk(
   source: Source,
   labels: Uint8Array,
   ink: Uint8ClampedArray,
-  evidence: Uint8Array,
+  { evidence, cell, backdrop, open, span }: NonNullable<ReturnType<typeof strokes>>,
   outside: Uint8Array,
   queue: Uint32Array,
-  result: Uint8Array,
+  { pixels: result, registered }: Pockets,
 ) {
   const w = source.width;
+  const marks = new Map<number, { bins: Map<number, number>; size: number }>();
+  const mixed: { owner: number; points: Uint32Array }[] = [];
   for (let p = 0; p < labels.length; p++) {
     if (labels[p] || outside[p]) continue;
     let end = 1,
@@ -241,11 +245,37 @@ function enclosedInk(
         }
       }
     }
-    if (owner <= 0 || hits * 2 <= end) continue;
+    if (owner <= 0 || !hits) continue;
+    if (hits * 2 <= end) {
+      if (registered && end <= span * span) mixed.push({ owner, points: queue.slice(0, end) });
+      continue;
+    }
+    if (registered) {
+      const local = marks.get(owner) ?? { bins: new Map<number, number>(), size: 0 };
+      marks.set(owner, local);
+      local.size += end;
+      for (let i = 0; i < end; i++) {
+        const k = cell(queue[i]);
+        local.bins.set(k, (local.bins.get(k) ?? 0) + 1);
+      }
+    }
     for (let i = 0; i < end; i++) {
       const q = queue[i];
       if (ink[q * 4 + 3] === 0) result[q] = owner;
     }
+  }
+  // Line art may use one ink for the scenery and for fine marks such
+  // as pupils. Compare ambiguous, enclosed details against independent
+  // marks in the same region. Proposals never vote for one another.
+  for (const { owner, points } of mixed) {
+    const local = marks.get(owner);
+    if (!local) continue;
+    let hits = 0;
+    for (const p of points) {
+      const k = cell(p);
+      if ((local.bins.get(k) ?? 0) * open > backdrop[k] * local.size) hits++;
+    }
+    if (hits * 2 > points.length) for (const p of points) if (ink[p * 4 + 3] === 0) result[p] = owner;
   }
   for (let p = 0; p < outside.length; p++) if (outside[p] === 2) outside[p] = 0;
 }
@@ -287,7 +317,7 @@ function includeFringe(source: Source, labels: Uint8Array, ink: Uint8ClampedArra
 
 export function inkOptions(source: Source, labels: Uint8Array, ink: Uint8ClampedArray, registered = false) {
   const pixels = new Uint8Array(labels.length);
-  const { areas, owners, mask } = inkGaps(source, labels, ink, pixels);
+  const { areas, owners, mask } = inkGaps(source, labels, ink, { pixels, registered });
   const w = source.width;
   const byRegion = new Map<
     number,

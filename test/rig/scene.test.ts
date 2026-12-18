@@ -137,7 +137,11 @@ test('an explicit scene preview still needs opaque artwork and a matching contou
   const { src, regions } = scene();
   // A two-pixel shift is outside this canvas's one-pixel registration
   // range, even though its strongest edges still reach the inner band.
-  for (const [x, y] of [[2, 0], [0, -2], [17, -12]]) {
+  for (const [x, y] of [
+    [2, 0],
+    [0, -2],
+    [17, -12],
+  ]) {
     assert.ok(!registeredScene(src, { regions: scene(x, y).regions }));
   }
   assert.ok(!registeredScene(src, { regions: regions.subarray(1) }));
@@ -145,4 +149,41 @@ test('an explicit scene preview still needs opaque artwork and a matching contou
   src.data[3] = 254;
   assert.ok(!registeredScene(src, { regions }));
   assert.equal(mappedSubject(src, { regions })?.ink[3], 254);
+});
+
+test('an exact outline inside stronger hatching is reviewable only with support on both axes', () => {
+  const data = new Uint8ClampedArray(width * height * 4);
+  const regions = new Uint8Array(width * height);
+  const box = (x: number, y: number) => x >= 14 && y >= 14 && x < width - 14 && y < height - 14;
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const p = pixel(x, y);
+      regions[p] = Number(box(x, y));
+      const hatch = ((x < 10 || x >= width - 10) && !(y % 2)) || ((y < 10 || y >= height - 10) && !(x % 2));
+      const grey = regions[p] ? 58 : hatch ? 8 : 180;
+      data.set([grey, grey, grey, 255], p * 4);
+    }
+  const src = { width, height, data };
+  assert.equal(registeredScene(src, { regions }), null);
+  const preview = (dx: number, dy: number) =>
+    registeredScene(
+      src,
+      {
+        regions: regions.map((_, i) => regions[i - dx - dy * width] ?? 0),
+      },
+      true,
+    );
+  const original = preview(0, 0);
+  assert.ok(original);
+  assert.equal(original.ink[4 * pixel(50, 50) + 3], 255);
+  assert.equal(original.ink[4 * pixel(3, 3) + 3], 0);
+  assert.deepEqual(preview(1, 0)?.aligned, original.aligned);
+  for (const [x, y] of [
+    [2, 0],
+    [0, -2],
+    [-12, 8],
+  ])
+    assert.equal(preview(x, y), null);
+  for (let y = 0; y < height; y++) data.copyWithin(y * width * 4, 50 * width * 4, 51 * width * 4);
+  assert.equal(preview(0, 0), null);
 });

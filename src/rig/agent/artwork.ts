@@ -4,7 +4,7 @@ import * as drawing from '../illustrate';
 import { matchArtwork, prepare, revise, type Active } from '../project';
 import { hiddenMask, applyHiddenPaint } from './hidden-paint';
 import type { Production } from './record';
-import { maskBrief, readMap, numberedMap, type Plan } from './partition';
+import { MapIssue, maskBrief, readMap, numberedMap, type Plan } from './partition';
 import { sha256 } from '../../glb';
 import { mapReview } from './map-review';
 import { encodePNG, eyeInputs, openView } from './eye-art';
@@ -248,13 +248,19 @@ export async function completeDrawing(
       return;
     }
     take = await assemble(receipt.bytes, source, job.current.name);
-  } catch {
+  } catch (error) {
     if (job.halted) throw new Error(job.halted);
     await job.update({
       painting: undefined,
       failedDrawing: edit ? 'patch' : parts ? 'png' : 'svg',
       steps: steps(
-        edit ? '没有可合入的局部补画，保留上个候选。' : parts ? '分区图无法对应原画' : '分层稿无法导入',
+        edit
+          ? '没有可合入的局部补画，保留上个候选。'
+          : parts
+            ? error instanceof MapIssue
+              ? error.message
+              : '分区图无法对应原画'
+            : '分层稿无法导入',
       ),
     });
     return;
