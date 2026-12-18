@@ -1108,6 +1108,7 @@ export function productionTools(
     base: Active,
     proposed: Active,
     requireVisible: boolean,
+    action: string,
   ): Promise<Result> {
     const revealed = job.revealed;
     const change = await previewPaint(
@@ -1124,7 +1125,7 @@ export function productionTools(
     const previewId = offerPatch(task, id, base, proposed);
     show?.(sample, '原画笔触对照');
     return {
-      step: '试放 · ' + layer + (rest.pixels ? '（静止画面也有变化）' : ''),
+      step: '试放 · ' + layer + ' · ' + action + (rest.pixels ? '（静止画面也有变化）' : ''),
       text: {
         take: job.current.candidate!.number,
         layer: id,
@@ -1180,7 +1181,7 @@ export function productionTools(
         const base = await current();
         job.paintReview = undefined;
         const proposed = await recoverOpenings(base, source, part(base, id), cuts);
-        return comparePatch(api.taskId, id, base, proposed, true);
+        return comparePatch(api.taskId, id, base, proposed, true, '补回原画细节');
       }),
   });
   const paint = defineTool({
@@ -1232,7 +1233,7 @@ export function productionTools(
           if (!job.current.candidate?.fitted || color || sampleOffset || preserveTone !== undefined)
             throw new ToolProblem('请在已对齐的分区稿上选择原画范围，不要指定颜色、取样或阴影。');
           const proposed = await sourceStroke(base, target, source, path, covers ?? []);
-          return comparePatch(api.taskId, id, base, proposed, true);
+          return comparePatch(api.taskId, id, base, proposed, true, '补回原画笔触');
         }
         const proposed = await patch(base, target, path, {
           color,
@@ -1241,7 +1242,15 @@ export function productionTools(
           covers,
           preserveTone,
         });
-        return comparePatch(api.taskId, id, base, proposed, mode === 'restore' || !!sampleOffset);
+        const action = { erase: '擦除', restore: '找回误擦的笔触', behind: '补画底色', over: '覆盖重画' };
+        return comparePatch(
+          api.taskId,
+          id,
+          base,
+          proposed,
+          mode === 'restore' || !!sampleOffset,
+          action[mode],
+        );
       }),
   });
   const keep = defineTool({
@@ -1264,8 +1273,10 @@ export function productionTools(
           throw new ToolProblem(
             'This preview no longer matches the current layer or take. No paint changed.',
           );
+        const saved = await save(review.proposed);
         return {
-          ...(await save(review.proposed)),
+          ...saved,
+          text: { ...saved.text, layer: id, applied: true },
           step: '已将「' + part(review.proposed, id).name.slice(0, 64) + '」的修改存入候选',
         };
       }),

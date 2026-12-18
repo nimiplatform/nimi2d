@@ -287,9 +287,24 @@ function observation(call: ToolCall, text: string, failed: boolean, needsParts: 
           Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string' ? [[p[0], p[1]]] : [],
         )
       : undefined;
+  // The reason describes the proposed edit. A later tool turn needs to
+  // know what really changed, without replaying a spent approval handle.
+  const stroke =
+    !failed && typeof data?.applied === 'boolean' && typeof data.layer === 'string' && /^p\d+$/.test(data.layer)
+      ? data
+      : undefined;
+  const bounds = stroke?.motionChanges?.bounds;
   return JSON.stringify({
     tool: call.name,
-    reason: typeof reason === 'string' ? reason.slice(0, 160) : undefined,
+    reason: !stroke && typeof reason === 'string' ? reason.slice(0, 160) : undefined,
+    layer: stroke?.layer,
+    applied: stroke?.applied,
+    restPixels: Number.isSafeInteger(stroke?.rest?.pixels) ? stroke.rest.pixels : undefined,
+    motionPixels: Number.isSafeInteger(stroke?.motionChanges?.pixels)
+      ? stroke.motionChanges.pixels
+      : undefined,
+    motionBounds:
+      Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isSafeInteger) ? bounds : undefined,
     take: Number.isSafeInteger(data?.take) ? data.take : undefined,
     fitted: typeof data?.fitted === 'boolean' ? data.fitted : undefined,
     focus: typeof data?.focus === 'string' ? data.focus : undefined,

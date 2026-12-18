@@ -541,6 +541,51 @@ test('multi-tool turns avoid a forced union but still require exactly one valid 
   assert.equal(onlyRequired.requests[0].toolChoice, 'required');
 });
 
+test('a compacted brush trial keeps its measured effect apart from a committed change', async () => {
+  const f = fixture((step) => [call('pose-' + step, 650)]);
+  const { models } = await f.adapter();
+  const messages: Message[] = [...context.messages];
+  for (const [i, data] of [
+    {
+      take: 2,
+      layer: 'p4',
+      applied: false,
+      previewId: 46732,
+      rest: { pixels: 0 },
+      motionChanges: { pixels: 80, bounds: [1, 2, 8, 10] },
+    },
+    { take: 3, layer: 'p4', applied: true },
+    { take: 3, focus: 'face' },
+    undefined,
+  ].entries()) {
+    const reply = await models.completeSimple(models.getModels()[0], { ...context, messages });
+    assert.equal(reply.stopReason, 'toolUse', reply.errorMessage);
+    if (data)
+      messages.push(reply, {
+        role: 'toolResult',
+        toolCallId: 'pose-' + (i + 1),
+        toolName: 'pose',
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(data) }],
+        timestamp: i + 1,
+      });
+  }
+  const records = f.requests[3].messages.find((m) => m.text?.includes('此前的制作记录'))!.text;
+  assert.doesNotMatch(records, /46732|previewId/);
+  const [trial, saved] = records
+    .split('\n')
+    .slice(1)
+    .map((t) => JSON.parse(t));
+  assert.equal(trial.applied, false);
+  assert.equal(trial.layer, 'p4');
+  assert.equal(trial.restPixels, 0);
+  assert.equal(trial.motionPixels, 80);
+  assert.deepEqual(trial.motionBounds, [1, 2, 8, 10]);
+  assert.equal(saved.applied, true);
+  assert.equal(saved.take, 3);
+  assert.equal(saved.layer, 'p4');
+});
+
 test('a new inspection sends the source and latest sheet without replaying the initial motion sheet', async () => {
   const f = fixture(() => [call('step', 650)]);
   const { models } = await f.adapter();
