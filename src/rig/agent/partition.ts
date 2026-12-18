@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
 import { edit, start } from '../document';
-import { prepare } from '../project';
+import { prepare, revise } from '../project';
+import { bottomCrop } from '../crop';
 import type { Layer } from '../rig';
 
 // False colour is only an intermediate selection. The artist's PNG
@@ -368,7 +369,19 @@ export async function partition(
       settings: { role: item.role },
     })),
   });
-  return prepare(work);
+  // Only a new separation acquires the constraint. Its own edit lets an
+  // author remove it without undoing the original semantic assignments.
+  const ready = await prepare(work);
+  const cut = bottomCrop(ready.figure);
+  if (!cut.length) return ready;
+  return revise(
+    ready,
+    cut.map((layer) => ({
+      kind: 'bind',
+      layer,
+      settings: { ...ready.figure.structure.bindings.get(layer)!, cut: 'bottom' },
+    })),
+  );
 }
 
 // Use the largest inscribed point of a region, not a centroid that can

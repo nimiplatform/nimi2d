@@ -33,6 +33,7 @@ const identifier = z.string().regex(/^p\d+$/);
 export const slot = z.strictObject({
   role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
   follow: identifier.optional(),
+  cut: z.literal('bottom').optional(),
   pivot: z.tuple([value, value]).optional(),
   width: z.number().min(0.7).max(1.5).optional(),
   gain: z.number().min(0).max(1.5).optional(),
@@ -294,6 +295,8 @@ export function structure(
     }
   }
   for (const [id, binding] of bindings) {
+    if (binding.cut && (binding.follow || !['arm', 'sleeve'].includes(binding.role)))
+      throw new Error('只有独立绑定的手臂和衣袖能保持画面下缘平齐。');
     if (binding.follow && (!canFollow(binding.role) || !validFollow(bindings, id, binding.follow)))
       throw new Error('跟随目标不可用。请选择同一工程里的可动部件，避免跟随自身或形成循环。');
   }
@@ -397,6 +400,7 @@ export function skeleton(page: Page, structure: Structure) {
   return { bind, issues, face, body };
 }
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
+  hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;
   lipLine?: Float32Array;
@@ -460,7 +464,11 @@ function surfaceFrame({ layer, mesh, joint }: Surface, point: Point) {
   const x = anchor(original, 0),
     y = anchor(original, 1);
   return (pose: Pose, correction: number) => {
-    const xy = poseMesh(triangle, layer, driver, pose, correction);
+    // A shared cut uses the reach of the entire edge, including vertices
+    // outside the triangle carrying this attachment.
+    const xy = joint.hem
+      ? select(poseMesh(mesh, layer, joint, pose, correction))
+      : poseMesh(triangle, layer, driver, pose, correction);
     const px = anchor(xy, 0),
       py = anchor(xy, 1);
     // Best rigid rotation around the moving point. A fan should turn
@@ -745,6 +753,29 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     if (bend) [x, y] = bend(x, y);
     result[i] = x;
     result[i + 1] = y;
+  }
+  if (j.hem) {
+    // The illustration ends here, not the arm. Slide along the cut until
+    // the next surface would lose its overlap, leaving the hand free.
+    // Use the neutral fitted sleeve (including the artist's width and
+    // shoulder binding), not its unsewn rest coordinates.
+    const { bottom, origin, step, min, max } = j.hem;
+    let reach = step;
+    for (let i = 0; i < origin.length; i += 2) {
+      if (origin[i + 1] !== bottom) continue;
+      const dx = result[i] - origin[i];
+      reach = Math.max(reach, Math.abs(result[i + 1] - bottom), min - dx, dx - max);
+    }
+    // Spread the correction over at least two mesh rows, more on a large
+    // swing. A single pinned row puts a sharp kink into the printed fabric.
+    for (let i = 0; i < origin.length; i += 2) {
+      const y = origin[i + 1];
+      if (bottom - y >= 2 * reach) continue;
+      const lock = 1 - ease((bottom - y) / (2 * reach));
+      const dx = result[i] - origin[i];
+      result[i] += lock * (Math.max(min, Math.min(max, dx)) - dx);
+      result[i + 1] += lock * (y - result[i + 1]);
+    }
   }
   return result;
 }

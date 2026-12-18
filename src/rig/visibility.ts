@@ -1,7 +1,8 @@
 import { canvas, pixels } from './artwork';
 import { subjectPixels } from './foreground';
 import { center, classify, poseMesh, sample, type Box, type Page, type Role } from './rig';
-import { rasterize, type Raster } from './seam';
+import { rasterize } from './seam';
+import { bottomContact, brokenCut } from './crop';
 import type { Figure } from './stage';
 
 type Part = Figure['parts'][number];
@@ -19,64 +20,6 @@ function contact(part: Part) {
   if (role === 'face') return face;
   if (role === 'body' && !/shadow/i.test(part.layer.name)) return body;
   return 0;
-}
-
-// The reduced preview can skip the final transparent row. Trace the torso
-// at rest from its middle down to the frame, preserving every source row.
-function cutsTorso(page: Page, posed: (Raster & { part: Part })[]) {
-  const trunks = posed.filter((p) => p.part.joint.role === 'body');
-  if (!trunks.length) return false;
-  const main = trunks.map((p) => p.part.layer).reduce((a, b) => (a.w * a.h > b.w * b.h ? a : b));
-  const w = Math.min(288, Math.ceil(page.w)),
-    h = Math.ceil(page.h - center(main)[1]);
-  if (h < 2 || h > Math.ceil(page.h)) return false;
-  const lower = { x: 0, y: page.h - h, w: page.w, h };
-  const edge = { x: 0, y: page.h - 1, w: page.w, h: 1 };
-  const ink = new Uint8Array(w * h);
-  for (const p of posed) {
-    // A belt can cover the middle. At the cut itself the torso must
-    // actually be visible in the final drawing order.
-    if (p.part.joint.role === 'body')
-      rasterize(
-        p,
-        lower,
-        w,
-        h,
-        (i) => {
-          ink[i] = 1;
-        },
-        128,
-      );
-    else
-      rasterize(
-        p,
-        edge,
-        w,
-        1,
-        (i) => {
-          ink[ink.length - w + i] = 0;
-        },
-        128,
-      );
-  }
-  let widest = 0,
-    connected = 0;
-  for (let row = 0; row < ink.length; row += w) {
-    let width = 0;
-    connected = 0;
-    for (let x = 0; x < w; x++) {
-      const i = row + x,
-        above = i - w;
-      if (!ink[i]) continue;
-      width++;
-      if (!row || ink[above] || (x && ink[above - 1]) || (x < w - 1 && ink[above + 1])) connected++;
-      else ink[i] = 0;
-    }
-    if (!connected) return false;
-    widest = Math.max(widest, width);
-  }
-  // A narrow tip or isolated trim does not establish a waist crop.
-  return connected >= Math.max(2, widest / 2);
 }
 
 // The iris and glints are composited into the sclera before deformation.
@@ -159,14 +102,15 @@ export function reviewFigure(
   }
 
   const rest = new Map<number, number>();
-  let checkLegs = parts.some((p) => p.joint.role === 'leg');
+  const crop = bottomContact(figure);
   for (const ms of [0, 650, 807, 890, 1460, 2200]) {
     const pose = sample(motion, ms);
     const posed = inputs.map((p) => ({
       ...p,
       xy: poseMesh(p.mesh, p.part.layer, p.part.joint, pose, motion.leftCorrection),
     }));
-    if (!ms && !checkLegs) checkLegs = !cutsTorso(page, posed);
+    if (ms && crop?.targets.size && brokenCut(page, posed, crop.runs))
+      warn('cut', '动作在 ' + ms + ' ms 时露出画面下缘的空隙，请检查衣袖与躯干的搭接。');
     const visible = (area: Box, w: number, h: number, detail: boolean) => {
       const front = new Uint16Array(w * h),
         occupied = new Uint8Array(w * h);
@@ -247,7 +191,7 @@ export function reviewFigure(
     const figureView = visible(full, 288, 384, false);
     const close = visible(region, 288, 256, true);
     const label = '在 ' + ms + ' ms ';
-    if (checkLegs) {
+    if (!crop) {
       for (const dir of sides) {
         if (!any('leg', dir)) warn('leg' + dir, '未识别角色' + name(dir) + '腿，请核对全身范围与遮挡');
         else if (!figureView.seen('leg', dir))

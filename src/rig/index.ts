@@ -43,6 +43,7 @@ import { projects } from './shelf';
 import { reviewFigure } from './visibility';
 import { prepare, matchArtwork, buildRevision, revise, type Active } from './project';
 import { cutPart } from './cut';
+import { bottomCrop } from './crop';
 import './style.css';
 
 function download(data: Uint8Array<ArrayBuffer>, name: string) {
@@ -727,6 +728,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       binding.follow && binding.role === 'fixed' ? '配件' : roles.fixed;
     role.value = binding.role;
     role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
+    const keepBottom = input('keepBottom');
+    el('cutRow').hidden =
+      !binding.cut &&
+      (!!binding.follow ||
+        !['arm', 'sleeve'].includes(binding.role) ||
+        l.y + l.h < current.page.h ||
+        !bottomCrop(current.figure).includes(l.id));
+    keepBottom.checked = binding.cut === 'bottom';
+    keepBottom.onchange = () => {
+      const settings = { ...binding };
+      if (keepBottom.checked) settings.cut = 'bottom';
+      else delete settings.cut;
+      commit({ kind: 'bind', layer: l.id, settings });
+    };
     const targets = followTargets(current.figure.structure, l.id);
     const follow = select('follow');
     el('followRow').hidden = !targets.length;
@@ -742,8 +757,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     follow.value = binding.follow ?? '';
     follow.onchange = () => {
       const settings = { ...binding };
-      if (follow.value) settings.follow = follow.value;
-      else delete settings.follow;
+      if (follow.value) {
+        settings.follow = follow.value;
+        delete settings.cut;
+      } else delete settings.follow;
       commit({ kind: 'bind', layer: l.id, settings });
     };
     if (binding.follow) {
@@ -1444,6 +1461,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     details.open = false;
     el('jobReason').textContent = compact ? warnings.map((w) => '· ' + w).join('\n') : (diagnostic ?? '');
   }
+  function outcome(r: Receipt) {
+    if (r.waiting) {
+      job('上一步还没有收到回执，未重复提交。请先核对费用。', undefined, r.result);
+    } else if (r.status === 'ready') {
+      job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
+      el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
+    } else job(r.result || '已保留当前进度。');
+  }
   function updateGenerationMode() {
     const mode = ai.generationMode(
       current ? { id: current.doc.id, name: projectTitle(current.doc.name) } : undefined,
@@ -1520,6 +1545,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearFilm();
     previousRun = '';
     production = undefined;
+    el('makingTitle').textContent = '让原画动起来';
     el('allowance').hidden = false;
     el<HTMLTextAreaElement>('intent').readOnly = false;
     button('verify').hidden = false;
@@ -1735,11 +1761,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     input('auto').checked = false;
     el('autoChoice').hidden = true;
     resumeOption(r);
-    job(
-      r.waiting
-        ? '原模型请求仍待核对，未重复提交。可检查已保留的候选。'
-        : r.result || '已找回这次制作。继续前请核对剩余次数与费用。',
-    );
+    el('makingTitle').textContent = r.name;
+    outcome(r);
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
       // Opening a saved result is local. Never require another model call
       // to see a sleeve or prop moving against the source illustration.
@@ -1911,8 +1934,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           status('已保存「' + saved.doc.name + '」。播放看看效果。');
         }
       }
-      const r = active.current;
-      job(r.result || '已保留当前进度。');
+      outcome(active.current);
     } catch (error) {
       if (lifetime.signal.aborted) return;
       if (signal.aborted) {

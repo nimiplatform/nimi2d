@@ -87,6 +87,7 @@ export const layout = `
       <div class="tool" id="bind">
         <small>绑定部位</small>
       <select id="role" aria-label="绑定部位"></select>
+      <label id="cutRow" hidden><input type="checkbox" id="keepBottom"/> 保持画面下缘平齐</label>
       <label id="followRow" hidden>跟随图层<select id="follow" aria-label="跟随图层"></select></label>
       <small id="linkedHint" hidden>将随所选图层移动。选「独立运动」可恢复本层控制。</small>
       <div id="joint"></div>

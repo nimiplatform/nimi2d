@@ -21,6 +21,7 @@ import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portra
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import { filmstrip, inspectLayers, armResponse, playback, reviewMotion, type Preview } from './frames';
 import { inspectSeams } from './seams';
+import { bottomCrop } from '../crop';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
 
@@ -97,6 +98,8 @@ export function plots(figure: Active['figure']) {
   return {
     canvas: [figure.page.w, figure.page.h],
     unbound,
+    bottomCrop: bottomCrop(figure),
+    heldAtBottom: parts.filter((p) => figure.structure.bindings.get(p.id)?.cut).map((p) => p.id),
     follow: parts.flatMap((p) => {
       const target = figure.structure.bindings.get(p.id)?.follow;
       return target ? [[p.id, target]] : [];
@@ -590,6 +593,12 @@ export function productionTools(
           scaleY: opt(num({ minimum: 0.25, maximum: 3 })),
           gain: opt(num({ minimum: 0, maximum: 1.5 })),
           widthScale: opt(num({ minimum: 0.7, maximum: 1.5 })),
+          keepBottom: opt(
+            bool({
+              description:
+                'Only for an arm or sleeve listed in bottomCrop. Keep its lower edge aligned with the cropped frame. Use false to release this constraint.',
+            }),
+          ),
           follow: opt(
             str({
               pattern: '^(p[0-9]+|none)$',
@@ -617,6 +626,23 @@ export function productionTools(
           if (c.role) settings.role = c.role;
           if (c.follow === 'none') delete settings.follow;
           else if (c.follow) settings.follow = c.follow;
+          if (c.keepBottom) {
+            if (
+              settings.follow ||
+              !['arm', 'sleeve'].includes(settings.role) ||
+              !bottomCrop(w.figure).includes(c.id)
+            )
+              throw new ToolProblem(
+                'Use keepBottom only on independent layers at the shared lower cut of the artwork.',
+              );
+            settings.cut = 'bottom';
+          } else if (
+            c.keepBottom === false ||
+            settings.follow ||
+            !['arm', 'sleeve'].includes(settings.role)
+          ) {
+            delete settings.cut;
+          }
           if (c.gain !== undefined) settings.gain = c.gain;
           if (c.widthScale !== undefined) settings.width = c.widthScale;
           if (c.x || c.y || c.scaleX || c.scaleY) {
@@ -630,7 +656,13 @@ export function productionTools(
               y: layer.y + (c.y ?? 0) + (layer.h - height) / 2,
             };
             edits.push(await makeRedraw(target, layer, settings, true, true));
-          } else if (c.role || c.follow || c.gain !== undefined || c.widthScale !== undefined)
+          } else if (
+            c.role ||
+            c.follow ||
+            c.keepBottom !== undefined ||
+            c.gain !== undefined ||
+            c.widthScale !== undefined
+          )
             edits.push({ kind: 'bind', layer: c.id, settings });
           if (c.inFrontOf) edits.push({ kind: 'stack', layer: c.id, inFrontOf: c.inFrontOf });
           if (c.shade) edits.push({ kind: 'shade', stain: { layers: [c.id], shade: c.shade } });

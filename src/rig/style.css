@@ -521,6 +521,22 @@
 .rig-workspace #rig-generate :is(p,ol) { margin: 0; line-height: 1.5; }
 .rig-workspace #rig-generate ol { padding-inline-start: 19px; }
 .rig-workspace #rig-job { color: var(--accent); }
+.rig-workspace #rig-generate:has(#rig-intent[readonly]) {
+  #rig-makingTitle { order: -3; font-size: 17px; }
+  #rig-intent {
+    order: -2;
+    background: none;
+    color: var(--muted);
+    border: 0;
+    padding: 0;
+    resize: none;
+    line-height: 1.6;
+  }
+  #rig-choosePNG { order: 2; }
+  .models { order: 1; }
+  &:has(#rig-send[hidden]) #rig-choice { display: none; }
+  &:has(#rig-making[hidden]) :is(#rig-job, #rig-adopt, #rig-jobDetails, #rig-usage) { order: -1; }
+}
 .rig-workspace #rig-generate:has(#rig-making:not([hidden])) > :is(#rig-makingTitle, #rig-choosePNG, .models, #rig-allowance, #rig-autoChoice, #rig-choice, #rig-intent, #rig-verify) {
   display: none;
 }

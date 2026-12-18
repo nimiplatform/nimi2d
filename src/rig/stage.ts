@@ -3,6 +3,7 @@ import { parseGLB } from '../glb';
 import * as THREE from 'three';
 import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
+import { bottomContact, folded } from './crop';
 import {
   type Layer,
   type Page,
@@ -148,6 +149,31 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   // Attach against final geometry, including shoulder contacts. Bind once
   // here so playback, picking, review and GLB all use the same movement.
   if (parts.some((part) => part.joint.follow)) mountAttachments(parts, structure.bindings);
+  const constrained = parts.filter((p) => p.joint.cut === 'bottom');
+  if (constrained.length) {
+    const contact = bottomContact({ page, parts });
+    const motion = structure.motion;
+    for (const part of constrained) {
+      const { joint, mesh, layer } = part;
+      joint.hem = contact?.targets.get(layer.id);
+      if (!joint.hem) {
+        issues.push('「' + layer.name + '」已离开画面下缘。请检查画序或取消这层的下缘约束。');
+        continue;
+      }
+      // Never splice between two competing trajectories during playback.
+      // Preserve the original movement throughout a conflicting take.
+      if (
+        bakePart(part, motion).some((ms) =>
+          folded(mesh, poseMesh(mesh, layer, joint, sample(motion, ms), motion.leftCorrection)),
+        )
+      ) {
+        delete joint.hem;
+        issues.push(
+          '「' + layer.name + '」贴齐下缘会翻折，已保留原动作。请减小摆臂或内收，或取消这层的下缘约束。',
+        );
+      }
+    }
+  }
   if (face && body) {
     for (const [label, pose] of [
       ['中性', neutral],
