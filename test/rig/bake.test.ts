@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bakePart, finishTextures } from '../../src/rig/stage';
+import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
+import { bakePart, bakeSurface, finishTextures } from '../../src/rig/stage';
 import { parseGLB } from '../../src/glb';
-import { poseMesh, sample, skeleton, structure, triangulate, type Layer, type Page } from '../../src/rig/rig';
+import {
+  mouthReviewTime,
+  mouthWeight,
+  neutral,
+  poseMesh,
+  sample,
+  skeleton,
+  structure,
+  triangulate,
+  type Layer,
+  type Page,
+} from '../../src/rig/rig';
 
 function layer(name: string, x: number, y: number, w: number, h: number): Layer {
   return { id: name, name, x, y, w, h, texture: {} as HTMLCanvasElement };
@@ -76,6 +88,95 @@ test('LINEAR playback follows each part through long and short holds and limb ex
       }
     }
   }
+});
+
+test('speech shapes follow assigned roles, preserve the take and restore the exact neutral pose', () => {
+  const xyz = new Vector3();
+  for (const role of ['mouth', 'lips', 'sleeve'] as const) {
+    const part = parts.find((p) => p.joint.role === role)!;
+    const layer = { ...part.layer, name: role === 'sleeve' ? 'mouth' : 'not labelled', id: 'p3' };
+    const { mesh, track } = bakeSurface(
+      { ...part, layer, map: layer.texture },
+      { page, structure: settings },
+      0,
+    );
+    const dictionary = mesh.morphTargetDictionary!;
+    const weights = mesh.morphTargetInfluences!;
+    assert.equal(mesh.geometry.morphTargetsRelative, true);
+    assert.equal('jawOpen' in dictionary, role === 'mouth');
+    assert.equal('mouthClose' in dictionary, role === 'lips');
+    const key = role === 'mouth' ? dictionary.jawOpen : dictionary.mouthClose;
+    if (role !== 'sleeve') assert.equal(weights[key], role === 'mouth' ? 0 : 1);
+    function positions() {
+      const xy: number[] = [];
+      for (let i = 0; i < mesh.geometry.getAttribute('position').count; i++) {
+        mesh.getVertexPosition(i, xyz);
+        xy.push((xyz.x * page.h + page.w) / 2, ((1 - xyz.y) * page.h) / 2);
+      }
+      return xy;
+    }
+    const rest = positions();
+    const group = new Group();
+    group.add(mesh);
+    const mixer = new AnimationMixer(group);
+    mixer.clipAction(new AnimationClip('Listening', 3.2, [track])).play();
+    for (const t of [0, 614, 775, 890, 1100, 1460, 1800, 2380]) {
+      mixer.setTime(t / 1000);
+      const authored = positions();
+      const desired = poseMesh(part.mesh, layer, part.joint, sample(settings.motion, t), 0);
+      assert.ok(
+        authored.every((v, i) => Math.abs(v - desired[i]) < 0.2),
+        role + ' at ' + t,
+      );
+      if (role === 'sleeve') continue;
+      const amount = weights[key];
+      for (const opening of [0, 0.05, 0.08, 0.15, 0.5, 1]) {
+        weights[key] = mouthWeight(role, { ...neutral, mouth: opening, reduceLipOverlap: true });
+        const ys = positions().filter((_, i) => i % 2 === 1);
+        assert.ok(Math.abs(Math.max(...ys) - Math.min(...ys) - layer.h * weights[key]) < 2);
+      }
+      weights[key] = amount;
+      assert.deepEqual(positions(), authored);
+    }
+    mixer.stopAllAction();
+    assert.deepEqual(positions(), rest);
+    mesh.geometry.dispose();
+    mesh.material.map?.dispose();
+    mesh.material.dispose();
+  }
+});
+
+test('small-opening correction keeps the transition visible and cannot leak a hidden layer between baked keys', () => {
+  assert.equal(mouthReviewTime(settings.motion), 627);
+  const tiny = { ...clip, mouth: 0.5, reduceLipOverlap: true };
+  for (const role of ['mouth', 'lips'] as const) {
+    const part = parts.find((p) => p.joint.role === role)!;
+    const keys = bakePart(part, tiny);
+    for (let i = 1; i < keys.length; i++) {
+      const t0 = keys[i - 1],
+        t1 = keys[i];
+      if (t1 < 565 || t0 > 1790) continue;
+      const lo = mouthWeight(role, sample(tiny, t0)),
+        hi = mouthWeight(role, sample(tiny, t1));
+      const a = vertices(part, t0, tiny),
+        b = vertices(part, t1, tiny);
+      for (let ms = t0; ms <= t1; ms++) {
+        const pose = sample(tiny, ms);
+        const u = (ms - t0) / (t1 - t0);
+        const exact = poseMesh(part.mesh, part.layer, part.joint, pose, tiny.leftCorrection);
+        assert.ok(
+          exact.every((v, k) => Math.abs(v - a[k] - (b[k] - a[k]) * u) < 0.2),
+          role + ' at ' + ms,
+        );
+        if (mouthWeight(role, pose) === 0) assert.equal(lo + (hi - lo) * u, 0);
+        assert.ok(mouthWeight('mouth', pose) > 0 || mouthWeight('lips', pose) > 0);
+      }
+    }
+  }
+  const opening = { ...neutral, mouth: 0.15 };
+  assert.ok(mouthWeight('lips', opening) > 0.5);
+  assert.equal(mouthWeight('lips', { ...opening, reduceLipOverlap: true }), 0);
+  assert.equal(mouthWeight('mouth', { ...opening, reduceLipOverlap: true }), opening.mouth);
 });
 
 test('async texture completion order cannot change the work digest or attach a PNG to the wrong mesh', () => {

@@ -11,6 +11,8 @@ import {
   type Joint,
   type Structure,
   neutral,
+  lipTransitionKeys,
+  mouthWeight,
   duration,
   poseMesh,
   sample,
@@ -157,7 +159,9 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed, missedMasks };
 }
 
-function positions({ mesh, layer, joint }: Part, figure: Figure, pose: Pose, z: number) {
+type SurfaceSource = Pick<Figure, 'page' | 'structure'>;
+
+function positions({ mesh, layer, joint }: Part, figure: SurfaceSource, pose: Pose, z: number) {
   const xy = poseMesh(mesh, layer, joint, pose, figure.structure.motion.leftCorrection);
   const result = new Float32Array((xy.length / 2) * 3);
   const { w, h } = figure.page;
@@ -169,7 +173,7 @@ function positions({ mesh, layer, joint }: Part, figure: Figure, pose: Pose, z: 
   return result;
 }
 
-function makeMesh(part: Part, figure: Figure, z: number) {
+function makeMesh(part: Part, figure: SurfaceSource, z: number) {
   const geometry = new THREE.BufferGeometry();
   geometry.setIndex(part.mesh.triangles);
   geometry.setAttribute('position', new THREE.BufferAttribute(positions(part, figure, neutral, z), 3));
@@ -361,6 +365,10 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   const at = (ms: number) =>
     poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
   const times = poseTimes(motion);
+  if (motion.reduceLipOverlap && (part.joint.role === 'mouth' || part.joint.role === 'lips')) {
+    for (const key of lipTransitionKeys(motion)) if (!times.includes(key)) times.push(key);
+    times.sort((a, b) => a - b);
+  }
   const result = [times[0]];
   function visit(start: number, end: number, a: Float32Array, b: Float32Array) {
     if (end - start > 1) {
@@ -388,37 +396,71 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   return result;
 }
 
+// Keep the named speech shape independent of the authored performance.
+// Closed lips are present at rest, so their reference geometry is the
+// flattened surface and the default mouthClose weight must be one.
+export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
+  const motion = f.structure.motion;
+  const times = bakePart(part, motion);
+  const mesh = makeMesh(part, f, z);
+  const geometry = mesh.geometry;
+  geometry.morphTargetsRelative = true;
+  const base = geometry.getAttribute('position').array;
+  const role = part.joint.role;
+  const speech = role === 'lips' || role === 'mouth' ? role : null;
+  let delta: Float32Array | undefined;
+  if (speech) {
+    const open = positions(part, f, { ...neutral, mouth: 1 }, z);
+    delta = new Float32Array(base.length);
+    for (let i = 0; i < base.length; i++) {
+      delta[i] = speech === 'lips' ? base[i] - open[i] : open[i] - base[i];
+      if (speech === 'lips') base[i] = open[i];
+    }
+  }
+  const count = times.length - 2;
+  const stride = count + Number(!!speech);
+  const weights = new Float32Array(times.length * stride);
+  const targets: THREE.BufferAttribute[] = [];
+  for (const [frame, ms] of times.entries()) {
+    const pose = sample(motion, ms);
+    const amount = speech ? mouthWeight(speech, pose) : 0;
+    if (speech) weights[frame * stride + count] = amount;
+    if (frame === 0 || frame === times.length - 1) continue;
+    weights[frame * stride + frame - 1] = 1;
+    const p = positions(part, f, pose, z);
+    // Listening adds the exact per-layer aperture back during interpolation.
+    for (let k = 0; k < p.length; k++) p[k] -= base[k] + (delta ? delta[k] * amount : 0);
+    const attr = new THREE.BufferAttribute(p, 3);
+    attr.name = 't' + ms;
+    targets.push(attr);
+  }
+  if (delta) {
+    const attr = new THREE.BufferAttribute(delta, 3);
+    attr.name = speech === 'lips' ? 'mouthClose' : 'jawOpen';
+    targets.push(attr);
+  }
+  geometry.morphAttributes.position = targets;
+  mesh.updateMorphTargets();
+  if (speech) mesh.morphTargetInfluences![count] = mouthWeight(speech, neutral);
+  const track = new THREE.NumberKeyframeTrack(
+    mesh.name + '.morphTargetInfluences',
+    times.map((t) => t / 1000),
+    weights,
+  );
+  return { mesh, track };
+}
+
 export async function exportGLB(f: Figure) {
   if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
-  const clip = f.structure.motion;
   const scene = new THREE.Scene();
   const surfaces: Surface[] = [];
   try {
     const tracks = f.parts.map((part, i) => {
-      const times = bakePart(part, clip);
-      const poses = times.slice(1, -1).map((t) => sample(clip, t));
-      const weights = times.flatMap((_, index) => poses.map((_, j) => Number(index === j + 1)));
-      const z = depth(i, f.parts.length);
-      const mesh = makeMesh(part, f, z);
+      const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length));
       surfaces.push(mesh);
-      const g = mesh.geometry;
-      g.morphTargetsRelative = true;
-      const base = g.getAttribute('position').array;
-      g.morphAttributes.position = poses.map((pose, idx) => {
-        const p = positions(part, f, pose, z);
-        for (let k = 0; k < p.length; k++) p[k] -= base[k];
-        const attr = new THREE.BufferAttribute(p, 3);
-        attr.name = 't' + times[idx + 1];
-        return attr;
-      });
-      mesh.updateMorphTargets();
       scene.add(mesh);
-      return new THREE.NumberKeyframeTrack(
-        mesh.name + '.morphTargetInfluences',
-        times.map((t) => t / 1000),
-        weights,
-      );
+      return track;
     });
     const motion = new THREE.AnimationClip('Listening', duration / 1000, tracks);
     const result = await new GLTFExporter().parseAsync(scene, { binary: true, animations: [motion] });

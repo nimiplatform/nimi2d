@@ -133,7 +133,7 @@ test('alpha contact check detects a hole hidden inside geometrically overlapping
 
 test('a portable work resumes corrections, redo and hand timing, rejects damaged source', async () => {
   const work = await start(Uint8Array.of(1, 2, 3, 4), 'artwork.svg', 'svg');
-  let doc = edit(work.doc, { kind: 'motion', motion: { ...defaultMotion, blinkMs: 180 } });
+  let doc = edit(work.doc, { kind: 'motion', motion: { ...defaultMotion, blinkMs: 180, reduceLipOverlap: true } });
   doc = edit(doc, { kind: 'shade', stain: { layers: ['p0', 'p2'], shade: 0.6, rect: [0.5, 0.1, 0.8, 0.6] } });
   const basis: Basis = {
     motion: defaultMotion,
@@ -150,6 +150,12 @@ test('a portable work resumes corrections, redo and hand timing, rejects damaged
   assert.equal(reopened.doc.id, doc.id);
   assert.deepEqual(reopened.basis.layers[0].mesh, basis.layers[0].mesh);
   const rig = matchBasis(page, reopened.basis);
+  const active = structure(page, reopened.doc.past, rig);
+  assert.equal(active.motion.reduceLipOverlap, true);
+  assert.equal(active.motion.blinkMs, 180);
+  const previous = edit(reopened.doc, 'undo');
+  assert.deepEqual(structure(page, previous.past, rig).motion, defaultMotion);
+  assert.deepEqual(structure(page, edit(previous, 'redo').past, rig).motion, active.motion);
   assert.equal(rig.bindings.get('p0')!.role, 'sleeve');
   assert.throws(() => matchBasis({ ...page, layers: [...page.layers].reverse() }, reopened.basis), /错位/);
   reopened.basis.layers[0].mesh.triangles[0] = 2 ** 20;

@@ -47,6 +47,7 @@ export const motion = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
   mouth: value,
+  reduceLipOverlap: z.boolean().optional(),
   blink: value,
   arm: value,
   drag: value,
@@ -98,8 +99,41 @@ function ease(n: number) {
   const f = clamp(n);
   return f * f * (3 - 2 * f);
 }
+const openStart = 0.07;
+const openFull = 0.09;
+const lipsEnd = 0.1;
+
+// Keep the authored amplitude and timing. At a small opening the closed
+// stroke thins first, then the mouth picks up before the stroke disappears.
+export function mouthWeight(role: 'lips' | 'mouth', { mouth, reduceLipOverlap }: Pose) {
+  if (role === 'lips') return 1 - ease(mouth / (reduceLipOverlap ? lipsEnd : 0.32));
+  return reduceLipOverlap ? mouth * ease((mouth - openStart) / (openFull - openStart)) : mouth;
+}
 function windowed(t: number, start: number, rise: number, hold: number, fall: number) {
   return ease((t - start) / rise) - ease((t - start - rise - hold) / fall);
+}
+function aperture(m: Motion, ms: number) {
+  return m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290));
+}
+export function mouthReviewTime(m: Motion) {
+  const desired = Math.min(0.15, m.mouth);
+  let t = 565;
+  while (t < 775 && aperture(m, t) < desired) t++;
+  return t;
+}
+
+// A short transition can fit between all three adaptive probes. Include
+// both sides so LINEAR playback cannot expose the hidden surface early.
+export function lipTransitionKeys(m: Motion) {
+  const keys: number[] = [];
+  let previous = 0;
+  for (let t = 1; t <= duration; t++) {
+    const a = aperture(m, t);
+    const phase = a <= openStart ? 0 : a < openFull ? 1 : a < lipsEnd ? 2 : 3;
+    if (phase !== previous) keys.push(t - 1, t);
+    previous = phase;
+  }
+  return keys;
 }
 
 // A spring follows the actual driving motion. A fixed time grid anchored at
@@ -129,7 +163,8 @@ export function sample(m: Motion, ms: number): Pose {
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
     blink: m.blink * windowed(ms, 755, 105, m.blinkMs, 160),
-    mouth: m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290)),
+    mouth: aperture(m, ms),
+    ...(m.reduceLipOverlap ? { reduceLipOverlap: true } : {}),
     arm: m.arm * lift(ms),
     sway: m.drag && m.turn && ms < duration ? m.drag * m.turn * follow(ms, turn, 12) : 0,
     cloth: m.drag && m.arm && ms < duration ? m.drag * m.arm * follow(ms, lift, 16) : 0,
@@ -371,7 +406,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
   const follow = stroke * (1 - ease((Math.min(blink, pose.blink) - 0.95) / 0.05));
   const isHead = isEye || ['mouth', 'lips', 'hair', 'features', 'face'].includes(role);
   const limb = role === 'sleeve' || role === 'arm';
-  const openness = j.mouth ? pose.mouth : 1;
+  const mouthScale = (role === 'mouth' || role === 'lips') && j.mouth ? mouthWeight(role, pose) : 1;
   const angle = -dir * pose.arm * gain * 0.24;
   const c = Math.cos(angle),
     s = Math.sin(angle);
@@ -428,13 +463,12 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     }
     if (role === 'mouth') {
       const top = j.mouth ? center(j.mouth)[1] : layer.y;
-      y = top + (y - top) * openness;
-      aperture = openness;
+      y = top + (y - top) * mouthScale;
+      aperture = mouthScale;
     }
     if (role === 'lips') {
-      const amount = 1 - ease(pose.mouth / 0.32);
-      y = py + (y - py) * amount;
-      aperture = amount;
+      y = py + (y - py) * mouthScale;
+      aperture = mouthScale;
       axis = px;
     }
     if (isHead) {

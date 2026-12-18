@@ -8,6 +8,7 @@ import { compareLayers, makeRedraw, readRedraws, redrawPage, suggestedLayer, typ
 import {
   classify,
   duration,
+  mouthReviewTime,
   roles,
   sample,
   structure,
@@ -566,19 +567,33 @@ export function mountRigStudio(root: HTMLElement) {
       ['drag', '发梢与袖摆', 0],
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
-    for (const [key, label, min] of controls)
+    for (const [key, label, min] of controls) {
       slider(
         panel,
         label,
         motion[key],
         min,
         key === 'blinkMs' ? 420 : 1,
-        key === 'blinkMs' ? 5 : 0.05,
+        key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
         (n) => {
           commit({ kind: 'motion', motion: { ...motion, [key]: n } });
           if (!playing) seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
         },
       );
+      if (key === 'mouth') {
+        const option = document.createElement('label');
+        option.className = 'row';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = !!motion.reduceLipOverlap;
+        check.onchange = () => {
+          commit({ kind: 'motion', motion: { ...motion, reduceLipOverlap: check.checked } });
+          if (!playing && motion.mouth > 0) seek(mouthReviewTime(motion));
+        };
+        option.append(check, ' 轻微张口时避免双唇线');
+        panel.append(option);
+      }
+    }
     describeSelection();
     draw();
   }
