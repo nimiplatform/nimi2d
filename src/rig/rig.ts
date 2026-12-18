@@ -150,6 +150,12 @@ export function restPose(m: Motion): Pose {
 
 export const openingMs = 720;
 export const blinkHoldStart = (m: Motion) => (m.closedAtRest ? 1500 : 860);
+export function blinkReviewTime(m: Motion, control: 'blink' | 'blinkMs' | 'leftCorrection') {
+  const start = blinkHoldStart(m);
+  if (control === 'leftCorrection') return start - 53;
+  if (control === 'blinkMs') return start + m.blinkMs;
+  return start + Math.floor(m.blinkMs / 2);
+}
 
 export function eyeTimes(m: Motion): number[] {
   const closed = blinkHoldStart(m);
@@ -383,7 +389,10 @@ export function structure(
   }
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
-    if (binding.side !== undefined && (!supportsSide(binding.role) || !['left', 'right'].includes(binding.side)))
+    if (
+      binding.side !== undefined &&
+      (!supportsSide(binding.role) || !['left', 'right'].includes(binding.side))
+    )
       throw new Error(sideMessage);
     if (binding.cut && (binding.follow || !['arm', 'sleeve'].includes(binding.role)))
       throw new Error('只有独立绑定的手臂和衣袖能保持画面下缘平齐。');

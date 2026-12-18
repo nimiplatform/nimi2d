@@ -9,6 +9,7 @@ import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw
 import {
   hasSurface,
   classify,
+  blinkReviewTime,
   followTargets,
   duration,
   mouthReviewTime,
@@ -1171,11 +1172,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         key === 'blinkMs' ? 420 : 1,
         key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
         (n) => {
-          commit({ kind: 'motion', motion: { ...motion, [key]: n } });
-          offerFrame(
-            key === 'blinkMs' ? '停顿' : label,
-            key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : key === 'arm' ? 1460 : 890,
-          );
+          const next = { ...motion, [key]: n };
+          commit({ kind: 'motion', motion: next });
+          const at =
+            key === 'blink' || key === 'blinkMs' || key === 'leftCorrection'
+              ? blinkReviewTime(next, key)
+              : key === 'gaze'
+                ? 720
+                : key === 'arm'
+                  ? 1460
+                  : 890;
+          offerFrame(key === 'blinkMs' ? '停顿' : label, at);
         },
         (n) => {
           if (!playing && !trial && !input('original').checked) draw({ ...motion, [key]: n });

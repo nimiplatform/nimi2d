@@ -4,6 +4,7 @@ import { AnimationClip, AnimationMixer, Vector3 } from 'three';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import {
   defaultMotion,
+  blinkReviewTime,
   eyeTimes,
   motion,
   neutral,
@@ -77,6 +78,21 @@ test('a closed original wakes independently of its blink amplitude and survives 
     assert.ok(sample(clip, 1499).blink < 1);
     assert.equal(sample(clip, 1500 + blinkMs).blink, 1);
     assert.ok(sample(clip, 1501 + blinkMs).blink < 1);
+  }
+});
+
+test('editing the hold locates its actual end, and compensation locates the half-closed eye for either initial pose', () => {
+  for (const closedAtRest of [true, undefined] as const) {
+    for (const blinkMs of [40, 260, 340, 420]) {
+      const take = { ...defaultMotion, closedAtRest, blinkMs, blink: 1 };
+      const end = blinkReviewTime(take, 'blinkMs');
+      assert.equal(end, (closedAtRest ? 1500 : 860) + blinkMs);
+      assert.equal(sample(take, end).blink, 1);
+      assert.ok(sample(take, end + 1).blink < 1);
+      assert.equal(sample(take, blinkReviewTime(take, 'blink')).blink, 1);
+      const atHalf = sample(take, blinkReviewTime(take, 'leftCorrection'));
+      assert.ok(atHalf.blink > 0.45 && atHalf.blink < 0.55 && atHalf.turn !== 0);
+    }
   }
 });
 
