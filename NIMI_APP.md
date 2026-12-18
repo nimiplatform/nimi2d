@@ -1,27 +1,32 @@
 # Nimi 2D Studio
 
-Open a local VRM 1.0 file in **角色动作** and play the listening motion. Choose a blink, adjust its closed interval in milliseconds and compare it with the original. The model needs eye bones, bone-based LookAt and a blink morph. The default gaze follows a target in front of the character. Locking the eye curve can move the gaze when the torso moves. Use 并排 for side-by-side playback or 换身体另存 to adapt the motion to another body in a new project.
+Continue a recent project or start with a VRM character, layered artwork or a single illustration. Select the project title to rename it. Previews and exports leave your companion’s current work unchanged.
 
-## Keep editing or play elsewhere
+## Edit a motion
 
-- Motion projects save to this installation’s managed storage. Export an editable JSON project and retain the matching original VRM. The JSON includes edits, AI instructions and candidates. Share it only with intended collaborators.
-- Move to the start of an expression and use **＋ 笑容** or **＋ 张口**. Adjust its rise, weight, hold and release. If a smile hides blinking or mouth movement, enable compensation on that smile. Set the preview sliders to zero to check your authored tracks. A smile can also move the lips. Receivers that control the mouth during speech return to the current point in the clip when speech ends.
-- Export a VRMA for playback. Supply the exact body separately to a compatible receiver. Importing blinks from a VRMA replaces only the blink track, with millisecond precision and LINEAR interpolation.
-- In **原画制皮**, open a static layered SVG or an 8-bit RGB PSD. Check bindings, eye and mouth layers, joints and seams in motion. Save often. A portable `.nrig` contains the original artwork and revisions. GLB export keeps the Listening motion and separate mouth shapes for players that support lip sync.
-- If you see two lip lines as the mouth opens, enable **轻微张口时避免双唇线**. Check a soft opening before you save. Undo restores the previous motion.
-- To update one layer, select it and use **选择重绘稿** with a layered file of the same aspect ratio, or pick an AI candidate. Review the outline, pivot and color selections in motion before applying. The project stores the accepted layer as pixels. Keep the source file separately for vector editing.
-- To add a missing part, select an existing layer and place the new part in front of it or behind it. For an occlusion warning, preview the indicated time and adjust the layer order under **局部重绑**. Check blinking, mouth movement and head turns again.
+Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and blink morphs. Play the motion. Select a blink or expression on the timeline to edit its timing or intensity. Drag the clip to move it, or use the ＋ on a track to add one at the playhead.
 
-Previews and exports never change your companion’s selected work. Studio uses no Cubism Core. It does not open proprietary editor projects.
+- Gaze compensation keeps the character looking at the target as you change the lean. Locking the eye curves can shift the gaze. Use **并排** for side-by-side comparison with the original or a previous edit.
+- A smile can move the lips or hide a blink. Enable compensation on that smile clip. Overlays in **试演** stay in the preview. Players that take over mouth movement during speech return to the current frame when speech ends.
+- Motion edits save automatically on this device. Under **导出**, choose VRMA for playback with the exact original VRM. The editable JSON includes changes, prompts and suggestions. Keep the VRM and select both files together under **打开工程** to continue editing elsewhere. **更换角色并另存** adapts a motion to another body in a new project.
+- Importing blinks from a VRMA replaces the blink track alone, with millisecond precision and LINEAR interpolation.
+
+## Animate artwork
+
+Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers.
+
+- Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
+- Use **图层** for binding, pivots and stacking order. Select a region or sample a color to protect skin in a shared layer. Under **重绘**, open layered artwork of the same aspect ratio to replace one layer or add a missing part in front of or behind it. Preview the change before applying. Keep the source for vector edits because the project stores the accepted pixels.
+- Choose **保存** to save on this device. Export an editable NRIG to retain the source, bindings and history. Export a GLB for playback. Compatible players can drive the mouth during speech.
+
+Studio runs without Cubism Core. Proprietary editor projects are unsupported.
 
 ## Optional assistance
 
-If keeping eye contact changes a requested head angle or an expression hides a blink, even the first automatic run leaves a suggestion for review. Compare the resulting angle and eyelid movement before you accept it.
+Use **建议** to send the instruction and motion parameters through Nimi to a companion. The model file stays local. Review suggestions individually. Only an explicitly requested first draft can apply automatically after all checks pass and while your working position remains unchanged. Review any gaze compensation that changes a requested head angle or expression mix that hides a blink. When receiving lean proposals from another app, share the project ID and revision only with authorized apps.
 
-Sign in to Home. Asking a companion sends your instruction and motion parameters through Nimi. Continuous edits produce reviewable suggestions. Only an explicitly selected initial run can apply an approved result locally. For external lean proposals, enable reception for one project and share its ID and revision only with authorized apps.
+**从原画分层** sends your PNG and instructions to a configured model that accepts a reference image and returns SVG. Submit only material you are authorized to share. Review generated layers and occlusions manually.
 
-If a reply is missing, reopen the original project in the same session and choose **核对原任务**. Recovered suggestions wait for review. **停止跟踪** removes only the local receipt. The task can still run and incur charges.
+Cloud tasks can incur charges even if canceled. If a result is missing, reopen the motion project in the same session and choose **核对原任务**, or look up the previous request in the artwork panel. **停止跟踪** removes the local record only. The task may still run and incur charges.
 
-For PNG artwork, use a configured image model that accepts a reference and returns SVG. This sends the reference and prompt for processing. Only submit material you are authorized to share. Cloud tasks can incur charges, even when canceled. Review generated layers manually.
-
-Check Nimi Center for agent and model access. For reproducible errors, contact [Studio support](https://github.com/nimiplatform/nimi2d/issues) without attaching private material.
+Sign in to Home and check Nimi Center for companion and model access. Report reproducible issues to [Studio support](https://github.com/nimiplatform/nimi2d/issues) without attaching private materials.

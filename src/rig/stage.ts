@@ -228,6 +228,7 @@ export class Stage {
   private scene = new THREE.Scene();
   private camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 5);
   private meshes: Surface[] = [];
+  private outlines: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   private figure?: Figure;
   private overlay: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 
@@ -251,6 +252,7 @@ export class Stage {
   load(figure: Figure) {
     this.scene.clear();
     this.meshes.forEach(release);
+    this.outlines.forEach((m) => m.material.dispose());
     this.figure = figure;
     const { w, h } = figure.page;
     const scale = Math.min(2, 4096 / Math.max(w, h));
@@ -260,7 +262,33 @@ export class Stage {
     this.camera.right = w / h;
     this.camera.updateProjectionMatrix();
     this.meshes = figure.parts.map((p, i) => makeMesh(p, figure, depth(i, figure.parts.length)));
-    this.scene.add(...this.meshes, this.overlay);
+    // This editing overlay follows the actual animated silhouette. It never
+    // modifies the texture, the underlying mesh or the exported scene.
+    this.outlines = this.meshes.map((mesh) => {
+      const material = new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        uniforms: { paint: { value: mesh.material.map }, scale: { value: 1 } },
+        vertexShader: `varying vec2 st;
+          void main(){ st=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+        fragmentShader: `varying vec2 st;
+          uniform sampler2D paint;
+          uniform float scale;
+          float a(vec2 p){return any(lessThan(p,vec2(0.))) || any(greaterThan(p,vec2(1.))) ? 0. : texture2D(paint,p).a;}
+          void main(){
+            vec2 x=dFdx(st)*scale, y=dFdy(st)*scale;
+            if(a(st)<.18 || min(min(a(st+x),a(st-x)),min(a(st+y),a(st-y)))>.18) discard;
+            gl_FragColor=vec4(.4,1.,.84,1.);
+          }`,
+      });
+      const outline = new THREE.Mesh(mesh.geometry, material);
+      outline.renderOrder = 1;
+      outline.frustumCulled = false;
+      return outline;
+    });
+    this.scene.add(...this.meshes, ...this.outlines, this.overlay);
   }
 
   // Keep the texture resolution and zoom the camera for small contact
@@ -285,7 +313,32 @@ export class Stage {
     this.camera.updateProjectionMatrix();
   }
 
-  draw(pose: Pose, wire?: string, solo?: string) {
+  pick(x: number, y: number) {
+    if (!this.figure) return;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), this.camera);
+    for (const { object, uv } of ray.intersectObjects<Surface>(this.meshes)) {
+      if (!object.visible || !uv) continue;
+      const { layer, map, lens } = this.figure.parts[this.meshes.indexOf(object)];
+      const hit = (image: HTMLCanvasElement, u: number, v: number) =>
+        image.getContext('2d')!.getImageData(Math.floor(u * image.width), Math.floor(v * image.height), 1, 1)
+          .data[3] > 30;
+      if (!hit(map, uv.x, uv.y)) continue;
+      const child = lens
+        ?.slice()
+        .reverse()
+        .find((p) =>
+          hit(
+            p.map,
+            (layer.x + uv.x * layer.w - p.layer.x) / p.layer.w,
+            (layer.y + uv.y * layer.h - p.layer.y) / p.layer.h,
+          ),
+        );
+      return child?.layer.id ?? object.name;
+    }
+  }
+
+  draw(pose: Pose, wire?: string, solo?: string, selected?: ReadonlySet<string>) {
     const f = this.figure;
     if (!f) return;
     this.overlay.visible = false;
@@ -294,7 +347,13 @@ export class Stage {
       const attr = mesh.geometry.getAttribute('position');
       attr.array.set(positions(part, f, pose, mesh.renderOrder));
       attr.needsUpdate = true;
+      mesh.geometry.boundingSphere = null;
       mesh.visible = !solo || mesh.name === solo;
+      const outline = this.outlines[i];
+      outline.visible = mesh.visible && !!selected?.has(mesh.name);
+      if (outline.visible)
+        outline.material.uniforms.scale.value =
+          (1.8 * this.viewport.width) / Math.max(1, this.viewport.clientWidth);
       if (wire === mesh.name) {
         this.overlay.visible = true;
         this.overlay.geometry = mesh.geometry;
@@ -305,6 +364,7 @@ export class Stage {
 
   dispose() {
     this.meshes.forEach(release);
+    this.outlines.forEach((m) => m.material.dispose());
     this.overlay.material.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

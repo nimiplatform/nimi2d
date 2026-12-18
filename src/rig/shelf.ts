@@ -4,7 +4,7 @@ import { headingBytes, readHeading } from './document';
 
 type Assets = NimiAppScope['client']['storage']['assets'];
 type Asset = Awaited<ReturnType<Assets['stat']>>;
-type Heading = ReturnType<typeof readHeading>;
+type Heading = Awaited<ReturnType<typeof readTitle>>;
 export const projects = 'rig/projects/';
 
 async function readTitle(assets: Assets, entry: Asset) {
@@ -26,7 +26,7 @@ async function readTitle(assets: Assets, entry: Asset) {
     asset.sha256 !== sha256
   )
     throw new Error('工程版本已变化');
-  return readHeading(prefix, sizeBytes);
+  return { ...readHeading(prefix, sizeBytes), sourceOffset: 4 + new DataView(prefix.buffer).getUint32(0) };
 }
 
 // Only display metadata is cached, for this editor lifetime. Opening a
@@ -35,40 +35,25 @@ export class ProjectShelf {
   private titles = new Map<string, Heading>();
   async list(assets: Assets, signal: AbortSignal) {
     const records = await new Archive(assets).list(projects);
-    const entries = [];
+    const entries: (Pick<Asset, 'relativePath' | 'updatedAt' | 'sizeBytes' | 'sha256'> & {
+      heading?: Heading;
+    })[] = [];
     const keep = new Map<string, Heading>();
     for (const entry of records) {
       signal.throwIfAborted();
       const { relativePath, sha256, updatedAt } = entry;
-      const tag = relativePath.slice(projects.length, projects.length + 6);
-      const date = new Date(updatedAt).toLocaleString();
+      const item = { relativePath, updatedAt, sha256, sizeBytes: entry.sizeBytes };
       try {
         const heading = this.titles.get(sha256) ?? (await readTitle(assets, entry));
         if (relativePath !== projects + heading.id + '.nrig') throw new Error('存档身份不匹配');
         keep.set(sha256, heading);
-        const title = heading.name + ' · r' + heading.revision;
-        entries.push({
-          relativePath,
-          label: title + ' · ' + tag,
-          hint: 'r' + heading.revision + ' · ' + tag + ' · ' + date,
-          disabled: false,
-        });
+        entries.push({ ...item, heading });
       } catch {
-        entries.push({ relativePath, label: '无法读取 · ' + tag, hint: date, disabled: true });
+        entries.push(item);
       }
     }
     signal.throwIfAborted();
     this.titles = keep;
     return entries;
   }
-}
-
-export function selectedProject(
-  entries: Awaited<ReturnType<ProjectShelf['list']>>,
-  previous: string,
-  preferred?: string,
-) {
-  const path = preferred || previous;
-  if (path) return entries.find((e) => !e.disabled && e.relativePath === path)?.relativePath ?? '';
-  return entries.find((e) => !e.disabled)?.relativePath ?? '';
 }

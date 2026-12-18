@@ -1,15 +1,15 @@
 :root {
   color-scheme: dark;
-  --bg: #121416;
-  --panel: #1c1e22;
-  --border: #343740;
-  --muted: #a8adb8;
-  --text: #f5f4f2;
-  --accent: #a8e2c7;
+  --bg: #141517;
+  --panel: #1b1c1f;
+  --border: #313337;
+  --muted: #a0a4ad;
+  --accent: #a1e2c7;
+  --text: #f2f2f3;
   background: var(--bg);
   color: var(--text);
   font:
-    14px/1.55 system-ui,
+    13px/1.55 system-ui,
     -apple-system,
     sans-serif;
 }
@@ -38,184 +38,337 @@ button {
   cursor: pointer;
 }
 #studio {
-  height: calc(100dvh - 60px);
+  height: calc(100dvh - 48px);
 }
 #top,
 #top nav,
-#motion .row,
+.row,
 #actions,
-dialog .row {
+.segments,
+.sections,
+#top strong {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 #top {
-  height: 60px;
-  padding: 0 18px 0 88px;
+  height: 48px;
+  padding: 0 22px 0 84px;
   border-bottom: 1px solid var(--border);
   gap: 24px;
   -webkit-app-region: drag;
 }
 #top strong {
-  font-size: 16px;
-  letter-spacing: -0.4px;
+  font-size: 15px;
+  letter-spacing: -0.35px;
   white-space: nowrap;
 }
+#top img {
+  width: 24px;
+  height: 24px;
+}
 #top nav {
-  background: var(--panel);
-  padding: 4px;
-  border-radius: 10px;
-  gap: 2px;
-  flex-shrink: 0;
+  align-self: stretch;
+  gap: 0;
   -webkit-app-region: no-drag;
 }
 #top button,
-#motion :is(button, input:not([type='checkbox'], [type='range']), textarea, select),
-dialog button {
-  padding: 7px 11px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: #24272c;
-  font-size: 13px;
-}
-#top button {
-  border: none;
-  background: transparent;
+.sections button,
+.filter button {
+  background: none;
+  border: 0;
   color: var(--muted);
-  padding: 5px 14px;
+  padding: 0 15px;
+  height: 100%;
+  white-space: nowrap;
+  position: relative;
 }
-#top button[aria-pressed='true'] {
-  background: #353a40;
+:is(#top nav, .sections, .filter) button:is(:hover, [aria-pressed='true']) {
   color: var(--text);
+}
+:is(#top nav, .sections, .filter) button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 12px;
+  right: 12px;
+  height: 2px;
+  background: var(--accent);
 }
 #notice {
   flex: auto;
   text-align: right;
-  max-height: 52px;
+  max-height: 44px;
   overflow: auto;
   -webkit-app-region: no-drag;
 }
-#top button:hover,
-#motion button:hover,
-dialog button:hover {
-  background: #343942;
+#notice,
+small,
+#motion p,
+#library p {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-#motion button.primary,
-dialog button.primary {
-  color: #113528;
+#notice.error,
+#motion :is(#warnings, #expressionNotes),
+#gaze.warn {
+  color: #f5bf91;
+}
+:is(#motion, #library, dialog)
+  :where(button, input:not([type='checkbox'], [type='range']), textarea, select) {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #27292d;
+  font-size: 13px;
+  min-width: 0;
+}
+:is(#motion, #library, dialog) :where(input:not([type='checkbox'], [type='range']), textarea, select) {
+  background: #161719;
+}
+button:hover:not(:disabled) {
+  filter: brightness(1.24);
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+:is(#motion, dialog) button.primary {
+  color: #10241e;
   background: var(--accent);
-  font-weight: 600;
   border-color: transparent;
+  font-weight: 600;
 }
-#motion button.primary:hover,
-dialog button.primary:hover {
-  background: #c5f6e1;
-}
-#motion :disabled {
-  opacity: 0.45;
+:disabled {
+  opacity: 0.42;
   cursor: default;
+}
+.row > span:empty,
+#actions > span {
+  flex: auto;
+}
+#studio button svg {
+  height: 18px;
+  width: 18px;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  vertical-align: middle;
+}
+#library {
+  height: 100%;
+  overflow: auto;
+}
+.shelf {
+  width: min(1110px, 90%);
+  margin: 0 auto;
+  padding: clamp(28px, 6vh, 66px) 0 52px;
+}
+.shelfTop h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+#open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.newProject {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin: 24px 0 32px;
+}
+#library .newProject button {
+  background: #202125;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 18px;
+  padding: 18px 22px;
+  font-size: 15px;
+  border-radius: 10px;
+  font-weight: 550;
+}
+#library .newProject button:hover {
+  border-color: #59655f;
+}
+.newProject span {
+  display: grid;
+  gap: 2px;
+}
+.newProject small {
+  font-weight: 400;
+}
+#studio .newProject svg {
+  width: 32px;
+  height: 32px;
+  stroke-width: 1.45;
+  color: var(--accent);
+}
+#studio #layered svg {
+  color: #b0c6f8;
+}
+#studio #painting svg {
+  color: #e5bd97;
+}
+.filter {
+  height: 46px;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin: 0 0 20px;
+}
+#library .filter button {
+  background: transparent;
+  border: 0;
+  padding: 0 12px;
+}
+#library .filter button[aria-pressed='true'] {
+  color: var(--text);
+}
+#library #search {
+  padding: 5px 12px;
+  width: 190px;
+}
+#recent {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 26px 18px;
+}
+#recent button {
+  background: transparent;
+  text-align: left;
+  padding: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 3px 5px;
+  font-size: 14px;
+  min-width: 0;
+}
+#recent button:hover {
+  filter: none;
+}
+#recent button:hover .cover {
+  border-color: var(--accent);
+}
+#recent .cover {
+  grid-column: 1/-1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1.58;
+  border-radius: 10px;
+  margin-bottom: 8px;
+  border: 1px solid #ffffff0e;
+  background:
+    radial-gradient(#ffffff10 0.8px, transparent 1px) center/13px 13px,
+    #272a30;
+}
+#recent .cover b {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  background: #141619b8;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 5px;
+  font-weight: 500;
+}
+#recent .cover img {
+  width: 100%;
+  height: 93%;
+  object-fit: contain;
+}
+#recent [data-kind='motion'] .cover {
+  background: #343838;
+}
+#recent [data-kind='motion'] img {
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 33%;
+}
+#recent strong {
+  font-weight: 550;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  grid-column: 1/-1;
+}
+#recent time {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  align-self: end;
+}
+#recent small {
+  font-size: 11px;
+}
+.miniTrack {
+  position: absolute;
+  inset: auto 8px 8px;
+  background: #171a1ec0;
+  height: 9px;
+  border-radius: 3px;
+}
+.miniTrack i {
+  background: var(--accent);
+  position: absolute;
+  inset-block: 2px;
+  border-radius: 1px;
+}
+#noProjects {
+  text-align: center;
+  padding: 70px;
 }
 #motion {
   height: 100%;
   display: flex;
 }
-#motion aside {
-  background: var(--panel);
-  padding: 20px 16px;
-  overflow: auto;
-}
-#motion .library {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 208px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--border);
-}
-#motion :is(small, p),
-#notice {
-  font-size: 12px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-#motion :is(h2) {
-  font-size: 14px;
-  font-weight: 600;
-}
-#recent {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-}
-#recent button {
-  display: grid;
-  text-align: left;
-  overflow-wrap: anywhere;
-  gap: 4px;
-}
-#recent button[aria-pressed='true'],
-#motion button[aria-pressed='true'] {
-  color: var(--accent);
-  background: #213831;
-  border-color: #547b6d;
-}
-#motion .source {
-  margin-top: auto;
-  padding-top: 24px;
-  overflow-wrap: anywhere;
-}
-#identity {
-  font-size: 13px;
-  margin: 8px 0;
-}
-#empty {
-  flex: auto;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  background: radial-gradient(ellipse at center, #213330 0, transparent 64%);
-}
-#empty svg {
-  width: min(100%, 360px);
-  color: var(--accent);
-}
-#empty h1 {
-  font-size: 28px;
-  letter-spacing: 0.5px;
-}
-#empty p {
-  font-size: 15px;
-  margin: 14px auto 25px;
-}
-#empty .primary {
-  padding: 10px 26px;
-}
-#empty .fine {
-  font-size: 12px;
-}
 #workspace {
   display: flex;
   flex: 1;
-  min-width: 340px;
+  min-width: 0;
   flex-direction: column;
 }
 #actions {
-  padding: 12px;
+  padding: 9px 14px;
   flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
+  background: var(--panel);
 }
-#actions span,
-.row > span:empty {
-  flex: auto;
+#motion :is(#undo, #redo, #stop) {
+  background: none;
+  border: 0;
+  padding: 4px 7px;
 }
-#compare {
-  max-width: 175px;
+#motion #motionName {
+  font-weight: 500;
+  background: none;
+  border: 0;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  max-width: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+}
+#motion #motionName:hover {
+  background: #303136;
 }
 #viewport {
   flex: auto;
   position: relative;
-  min-height: 180px;
-  background: radial-gradient(ellipse at 50% 36%, #526365 0, #262d32 75%);
+  min-height: 150px;
+  background: radial-gradient(ellipse at 50% 38%, #465052 0, #272c31 75%);
 }
 #canvas {
   position: absolute;
@@ -230,102 +383,305 @@ dialog button.primary:hover {
   cursor: grabbing;
 }
 #reset,
+#compareTools,
 #badge,
-#telemetry {
+#telemetry,
+#splitLabel {
   position: absolute;
   font-size: 12px;
+  border-radius: 6px;
+  top: 14px;
+  left: 14px;
+  background: #17191ccf;
 }
-#reset {
-  top: 12px;
-  right: 12px;
-  opacity: 0.8;
+#compareTools {
+  padding-right: 10px;
+}
+#motion #compare {
+  max-width: 162px;
+  background: transparent;
+  border: 0;
+  padding: 5px 6px;
+}
+#compareTools label {
+  white-space: nowrap;
+}
+input[type='checkbox'] {
+  vertical-align: middle;
+}
+#motion #reset {
+  right: 14px;
+  left: auto;
+  font-size: 12px;
+  background: #17191ccf;
+  border: 0;
 }
 #badge,
-#telemetry {
-  left: 14px;
+#telemetry,
+#splitLabel {
   padding: 4px 9px;
-  background: #121416b8;
-  border-radius: 5px;
   pointer-events: none;
 }
 #badge {
-  top: 14px;
+  top: 56px;
   color: var(--accent);
 }
 #telemetry {
-  bottom: 12px;
+  top: auto;
+  bottom: 10px;
   font-variant-numeric: tabular-nums;
 }
+#splitLabel {
+  top: auto;
+  bottom: 38px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: pre;
+}
+#viewport:has(#splitLabel:not([hidden]))::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: #ffffff4d;
+  pointer-events: none;
+}
 .timeline {
-  padding: 14px 16px 18px;
+  padding: 8px 20px 16px 14px;
   border-top: 1px solid var(--border);
+  background: #191a1d;
+}
+.transport {
+  margin-bottom: 6px;
+}
+#motion #play {
+  font-weight: 550;
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+}
+#motion #speed {
+  font-size: 12px;
+  padding: 2px 5px;
+  background: none;
 }
 #clock {
   font-variant-numeric: tabular-nums;
   font-size: 13px;
+  margin-right: 8px;
 }
-#scrub {
-  display: block;
-  width: 100%;
-  margin: 20px 0 2px;
-  height: 12px;
-  cursor: ew-resize;
+.lanes {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 9px;
+}
+.laneNames {
+  display: grid;
+  grid-template-rows: repeat(4, 28px);
+  gap: 4px;
+  padding-top: 27px;
+}
+#motion .laneNames button {
+  background: none;
+  border: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  text-align: left;
+}
+#motion .laneNames button:hover {
+  background: #35383d;
+}
+.laneNames b {
+  font-weight: 400;
+  font-size: 16px;
+  color: var(--muted);
+}
+#tracks {
+  position: relative;
+  --lane: #24262b;
 }
 #ticks {
   display: flex;
   justify-content: space-between;
   color: var(--muted);
   font-size: 11px;
+  height: 27px;
+  align-items: start;
 }
-#clips {
+#scrub {
+  position: absolute;
+  margin: 0;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  width: 100%;
+  height: 26px;
+  cursor: ew-resize;
+}
+#tracks:has(#scrub:focus-visible) #ticks {
+  outline: 1px solid var(--accent);
+}
+#playhead {
+  position: absolute;
+  top: 18px;
+  bottom: -4px;
+  width: 1px;
+  background: #eee;
+  pointer-events: none;
+}
+#playhead::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: -1px;
+  width: 9px;
+  height: 9px;
+  background: #eee;
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+#motion #posture,
+#clips,
+#faceTracks {
   position: relative;
-  height: 32px;
-  background: repeating-linear-gradient(90deg, var(--border) 0 1px, #21242a 1px 5%);
-  margin: 6px 0;
+  height: 28px;
+  border: 0;
+  background: repeating-linear-gradient(90deg, #ffffff08 0 1px, transparent 1px 5%), var(--lane);
+  border-radius: 3px;
+}
+#motion #posture {
+  display: block;
+  margin: 0 0 4px;
+  padding: 0;
+  width: 100%;
+  background-color: #2d3643;
+}
+#motion #posture svg {
+  width: 100%;
+  height: 100%;
+  color: #97b4ea;
+}
+#motion #posture path {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.5px;
+}
+#motion #faceTracks {
+  height: 60px;
+  margin-top: 4px;
+  background:
+    linear-gradient(transparent 28px, #191a1d 28px 32px, transparent 32px),
+    repeating-linear-gradient(90deg, #ffffff08 0 1px, transparent 1px 5%), var(--lane);
 }
 #motion :is(#clips, #faceTracks) button {
-  display: flex;
-  justify-content: center;
-  align-items: center;
   position: absolute;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border: 1px solid transparent;
   padding: 0;
-  min-width: 8px;
-  height: 26px;
-  font-size: 12px;
+  min-width: 7px;
+  border-radius: 4px;
   line-height: 16px;
+  font-size: 12px;
   white-space: nowrap;
-  border-radius: 5px;
 }
 #motion #clips button {
-  height: 32px;
-  background: #3d4553;
+  background: #324940;
+  color: #a2e6ca;
+}
+#motion #faceTracks button {
+  background: #623f53;
+  color: #f5b7da;
+}
+#motion #faceTracks [data-preset='aa'] {
+  top: 32px;
+  background: #55412f;
+  color: #efc096;
+}
+#motion :is(#clips, #faceTracks) button[aria-pressed='true'],
+#motion #posture[aria-pressed='true'] {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+#faceTracks [data-caption='after'] span {
+  position: absolute;
+  left: calc(100% + 4px);
+}
+#faceTracks [data-caption='before'] span {
+  position: absolute;
+  right: calc(100% + 4px);
+}
+#faceTracks [data-caption='compact'] span {
+  display: none;
 }
 #properties {
-  width: clamp(260px, 24vw, 326px);
+  width: clamp(284px, 26vw, 356px);
   flex-shrink: 0;
+  background: var(--panel);
   border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
 }
-#motion fieldset {
+.sections {
+  height: 52px;
+  justify-content: space-evenly;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+#motion .sections button {
+  padding: 0 18px;
+  background: none;
+  border: 0;
+}
+#motion .sections button[aria-pressed='true'] {
+  font-weight: 600;
+  color: var(--text);
+}
+.propertyBody {
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 17px 21px 24px;
+}
+.segments {
+  background: #111215;
+  border-radius: 7px;
+  padding: 3px;
+  gap: 0;
+}
+#motion .segments button {
+  flex: 1;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 4px;
+}
+#motion .segments button[aria-pressed='true'] {
+  color: var(--text);
+  background: #343639;
+}
+#controls {
   border: 0;
   padding: 0;
   min-width: 0;
+  margin-top: 20px;
 }
 #properties h2 {
-  padding-top: 16px;
-  margin: 16px 0 10px;
-  border-top: 1px solid var(--border);
+  font-size: 14px;
+  font-weight: 550;
+  margin-bottom: 10px;
 }
-#properties :is(fieldset, .row) > h2 {
-  margin-top: 0;
-  padding-top: 0;
-  border: none;
-  margin-bottom: 0;
+#properties .row h2 {
+  margin: 0;
 }
 #properties :is(.row, label) {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 8px 0;
+  gap: 8px;
+  margin: 10px 0;
 }
 #properties label {
   font-size: 13px;
@@ -333,47 +689,72 @@ dialog button.primary:hover {
 #properties label > input:not([type='checkbox']) {
   margin-left: auto;
   min-width: 0;
-  width: 55%;
+  width: 53%;
   font-variant-numeric: tabular-nums;
-}
-#properties input[type='number'] {
-  padding: 4px 7px;
 }
 #properties label > span {
   width: 24px;
   font-size: 11px;
   color: var(--muted);
 }
-#motion :is(#warnings, #gaze),
-#notice.error {
-  color: #f5bf91;
+#motion #properties :is(#gaze, #expressionNotes, #warnings) {
+  margin-block: 14px;
 }
-#motion #gaze {
-  margin-bottom: 18px;
+#motion details {
+  margin-top: 25px;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--border);
 }
-#properties textarea,
-#partner {
+#motion summary {
+  cursor: pointer;
+  color: #b6bac3;
+}
+#identity {
+  font-size: 13px;
+  margin: 12px 0;
+}
+#motion :is(#clearMix, #transfer, #connect, #fromMotion) {
+  display: block;
+  margin-top: 12px;
   width: 100%;
-  margin-bottom: 6px;
+}
+#motion #address {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+#properties :is(textarea, #partner, #selectExpression) {
+  width: 100%;
+  min-width: 0;
+}
+#refreshPartners {
+  flex-shrink: 0;
 }
 #properties textarea {
   resize: vertical;
 }
 #candidates article {
-  margin: 12px 0;
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-}
-#candidates strong {
-  display: block;
-  font-size: 13px;
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+#pending:not(:empty) {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  background: var(--accent);
+  border-radius: 6px;
+  color: #10241e;
+  font-size: 11px;
+}
+#workState:not(:empty) {
+  margin-block: 12px;
+}
 dialog {
-  max-width: min(400px, 90vw);
+  max-width: min(430px, 90vw);
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 24px;
 }
 dialog::backdrop {
@@ -387,160 +768,210 @@ dialog p {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
-@media (max-width: 1050px) {
-  #motion .library {
-    width: 165px;
-    padding: 14px 12px;
+#rename input {
+  width: 320px;
+  max-width: 100%;
+  margin: 15px 0;
+}
+@media (max-width: 940px) {
+  .shelf {
+    width: 94%;
   }
-  #motion #properties {
-    padding: 14px 12px;
+  #top {
+    gap: 12px;
   }
-  #actions {
-    gap: 5px;
+  #motion .propertyBody {
+    padding: 12px;
   }
-  #motion button {
-    padding: 6px 8px;
+  #motion #motionName {
+    max-width: 28%;
+    font-size: 12px;
   }
-  .timeline .row {
-    flex-wrap: wrap;
+  .newProject {
+    gap: 8px;
+  }
+  #library .newProject button {
+    padding: 12px;
+    gap: 10px;
   }
 }
-@media (max-width: 800px) {
+@media (max-width: 760px) {
   #top {
-    gap: 10px;
+    padding-left: 72px;
   }
   #top strong {
     display: none;
   }
-  #motion {
-    flex-wrap: wrap;
-    overflow: auto;
+  #properties {
+    width: 242px;
   }
-  #motion .library {
-    width: 100%;
-    flex-direction: row;
-    align-items: center;
-    flex-wrap: wrap;
+  #motion #actions {
+    padding: 6px;
+    gap: 4px;
   }
-  #motion .library small,
-  #motion .source {
+  #motion #actions button {
+    padding: 5px;
+    font-size: 12px;
+  }
+  .timeline {
+    padding: 8px;
+  }
+  .lanes {
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+  .newProject svg {
     display: none;
   }
-  #recent {
-    display: flex;
-    margin: 0;
-    max-width: 100%;
-    overflow: auto;
-  }
-  #workspace,
-  #properties {
-    height: calc(100dvh - 130px);
-  }
 }
-
-#motion .source h2 {
-  margin-top: 18px;
+body:has(#motion:not([hidden]), #rig:not([hidden])) #top strong {
+  font-size: 0;
+  gap: 0;
 }
-#connect {
-  display: block;
-  width: 100%;
-  margin: 8px 0;
+body:has(#motion:not([hidden]), #rig:not([hidden])) #top {
+  gap: 10px;
 }
-#address {
-  user-select: text;
+#top nav button {
+  padding: 0 10px;
 }
-
-#transfer {
-  display: block;
-  width: 100%;
-  margin-top: 8px;
+#top nav button[aria-pressed='true']::after {
+  left: 9px;
+  right: 9px;
 }
-#actions label {
-  white-space: nowrap;
-  font-size: 13px;
-}
-#splitLabel {
-  position: absolute;
-  bottom: 46px;
-  left: 50%;
-  transform: translateX(-50%);
-  color: var(--text);
-  white-space: pre;
-  font-size: 12px;
-  background: #121416bf;
-  border-radius: 6px;
-  padding: 4px 12px;
-  pointer-events: none;
-}
-#viewport:has(#splitLabel:not([hidden]))::after {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 1px;
-  background: #ffffff4d;
-  pointer-events: none;
-}
-
-#properties #partner {
-  margin: 0;
-  min-width: 0;
-}
-#refreshPartners {
-  flex-shrink: 0;
-}
-body:has(#motion[hidden]) #notice:not(.error) {
-  visibility: hidden;
-}
-
-#motion #expressionTitle {
-  margin-top: 16px;
-  padding-top: 14px;
-  margin-bottom: 8px;
-  border-top: 1px solid var(--border);
-}
-#selectExpression {
-  width: 100%;
-}
-#motion #expressionNotes {
-  color: #f5bf91;
-  margin-top: 8px;
-}
-#faceTracks {
-  position: relative;
-  height: 56px;
-  margin-bottom: 6px;
-}
-#motion #faceTracks button {
+#actions {
+  position: fixed;
   top: 0;
-  background: #633c53;
+  left: 290px;
+  right: 0;
+  height: 48px;
+  padding: 0 16px 0 12px;
+  background: var(--bg);
+  flex-wrap: nowrap;
+  -webkit-app-region: drag;
 }
-#motion #faceTracks [data-preset='aa'] {
-  top: 30px;
-  background: #314d65;
+#actions > * {
+  -webkit-app-region: no-drag;
 }
-#motion :is(#clips, #faceTracks) button[aria-pressed='true'] {
-  color: var(--accent);
-  background: #214538;
-  border-color: var(--accent);
-  font-weight: 600;
+#actions #notice {
+  font-size: 11.5px;
+  flex: none;
+  max-width: 45%;
+  margin-right: 10px;
+  line-height: 1.35;
 }
-#motion :is(#clips, #faceTracks) button:is(:hover, :focus-visible) {
-  outline: 1px solid var(--text);
+#actions #notice:empty {
+  display: none;
 }
-#faceTracks button span {
+#actions #motionName::after {
+  content: '✎';
+  color: var(--muted);
+  margin-left: 9px;
+  font-size: 14px;
+}
+#motion #exportMotion {
+  padding: 5px 8px 5px 13px;
+  white-space: nowrap;
+}
+#motion #exports,
+.rig-workspace [popover] {
+  position: fixed;
+  inset: 48px 16px auto auto;
+  border: 1px solid #494c51;
+  background: #222428;
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 8px 36px #0007;
+  margin: 0;
+}
+#motion #exports button,
+.rig-workspace [popover] button {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  padding: 12px;
+  background: none;
+}
+#motion #exports button:hover,
+.rig-workspace [popover] button:hover {
+  background: #34363a;
+}
+#motions #exports small {
+  display: block;
+}
+#motion .laneNames div {
   display: flex;
   align-items: center;
-  padding: 0 4px;
+  justify-content: space-between;
+}
+#motion .laneNames div button {
   height: 100%;
 }
-#faceTracks [data-caption='after'] span {
-  position: absolute;
-  left: 100%;
+#motion .laneNames div button + button {
+  color: var(--muted);
+  padding: 0 7px;
 }
-#faceTracks [data-caption='before'] span {
-  position: absolute;
-  right: 100%;
+#motion .laneNames div button + button:hover {
+  color: var(--accent);
 }
-#faceTracks [data-caption='compact'] span {
+#properties #angles label:has([type='range']) {
+  display: grid;
+  grid-template-columns: 54px minmax(32px, 1fr) 56px 12px;
+}
+#properties #angles label:has([type='range']) input {
+  margin: 0;
+  width: 100%;
+}
+#properties #angles input[type='range'] {
+  height: 3px;
+  cursor: ew-resize;
+}
+#properties #angles label:has([type='range']) input[type='number'] {
+  text-align: right;
+  padding: 6px;
+}
+#properties #angles input::-webkit-inner-spin-button {
+  appearance: none;
+}
+#recent [data-kind='motion'] .cover img {
+  object-fit: contain;
+  background: #edecee;
+}
+#recent [data-kind='motion'] .cover {
+  background: #edecee;
+}
+#properties .sections {
+  height: 46px;
+}
+#properties #gaze.warn {
+  color: #f5bf91;
+}
+#clips,
+#faceTracks {
+  cursor: ew-resize;
+}
+@media (max-width: 940px) {
+  #actions {
+    left: 245px;
+    gap: 2px;
+  }
+  #actions #notice {
+    max-width: 38%;
+  }
+}
+.cover em {
+  font-size: 17px;
+  color: #747b89;
+  letter-spacing: 0.08em;
+  font-style: normal;
+}
+.cover:has(img) em {
   display: none;
+}
+#motion :is(#clips, #faceTracks) button {
+  cursor: grab;
+  touch-action: none;
+}
+#motion :is(#clips, #faceTracks) button:active {
+  cursor: grabbing;
+  z-index: 1;
 }

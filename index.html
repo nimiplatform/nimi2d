@@ -8,139 +8,235 @@
   <body>
     <nimi-shell></nimi-shell>
     <header id="top">
-      <strong>2D Studio</strong>
+      <strong><img alt="" src="/assets/app-icon.svg" />2D Studio</strong>
       <nav aria-label="工作区">
-        <button id="motionTab" aria-pressed="true">角色动作</button>
-        <button id="rigTab" aria-pressed="false">原画制皮</button>
+        <button id="homeTab" aria-pressed="true">工程</button>
+        <button id="motionTab" hidden>动作</button>
+        <button id="rigTab" hidden>原画</button>
       </nav>
       <small id="notice" role="status"></small>
     </header>
     <main id="studio">
-      <section id="motion">
-        <aside class="library">
-          <h2>我的工程</h2>
-          <button id="new" class="primary">＋ 用 VRM 新建</button>
-          <button id="open">导入工程和原模型</button>
-          <input id="files" type="file" hidden />
+      <section id="library">
+        <div class="shelf">
+          <div class="row shelfTop">
+            <h1>最近工程</h1>
+            <span></span>
+            <button id="open" title="打开 NRIG，或同时选择 JSON 与原始 VRM">
+              <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z" /></svg>打开工程…
+            </button>
+          </div>
+          <div class="newProject">
+            <button id="new">
+              <svg viewBox="0 0 28 28">
+                <path d="M4 9a10 10 0 0 1 19-1M5 20a10 10 0 0 0 18-1M5 14h4l1-4 3 9 2-6 1 1h7" />
+              </svg>
+              <span>制作动作<small>VRM 1.0 角色</small></span>
+            </button>
+            <button id="layered">
+              <svg viewBox="0 0 28 28">
+                <path d="m2.5 10 11.5-6 11.5 6-11.5 6zM3 15l11 6 11-6M3 20l11 6 11-6" />
+              </svg>
+              <span>导入分层稿<small>PSD · SVG</small></span>
+            </button>
+            <button id="painting">
+              <svg viewBox="0 0 28 28">
+                <rect x="3" y="4" width="22" height="20" rx="3" />
+                <circle cx="10" cy="11" r="2" />
+                <path d="m4 22 6-6 3 3 6-7 6 7" />
+              </svg>
+              <span>从原画分层<small>PNG · AI 辅助</small></span>
+            </button>
+          </div>
+          <div class="row filter">
+            <button aria-pressed="true" data-kind="">全部</button>
+            <button aria-pressed="false" data-kind="motion">动作</button>
+            <button aria-pressed="false" data-kind="rig">原画</button><span></span>
+            <input type="search" id="search" placeholder="搜索工程" aria-label="搜索工程" />
+          </div>
           <div id="recent"></div>
-          <small>工程自动保存到应用存储。导出工程后，请另存原始 VRM。</small>
-          <div class="source" hidden>
-            <h2>角色来源</h2>
-            <div id="identity"></div>
-            <small id="rights"></small>
-            <button id="transfer">换身体另存</button>
-            <h2>跨应用建议</h2>
-            <small>开启期间，已获授权的应用可按你提供的工程编号和修订提出前倾调整。仅保存候选，不发送原件。</small>
-            <button id="connect">接收建议</button>
-            <small id="address"></small>
-          </div>
-        </aside>
-        <section id="empty">
-          <div class="cover">
-            <svg viewBox="0 0 400 166" aria-hidden="true">
-              <g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
-                <path
-                  opacity=".3"
-                  d="M50 129H350 M50 37H350 M121 22V145M280 22V145"
-                  stroke-width="1"
-                  stroke-dasharray="3 6"
-                />
-                <path d="M35 129C99 129 62 37 121 37H280C339 37 298 129 365 129" />
-                <path fill="#1c2322" d="m121 29 8 8-8 8-8-8zm159 0 8 8-8 8-8-8z" />
-                <path d="M166 95Q200 118 234 95M178 103l-3 7m25-4v8m22-11 3 7" />
-              </g>
-            </svg>
-            <h1>从一个眼神开始</h1>
-            <p>选一位角色，调整倾听时的前倾和眨眼。<br />也可以从原画开始制作二维角色。</p>
-            <button id="pick" class="primary">选择 VRM 1.0</button>
-            <p class="fine">请使用有权编辑的本地模型，需具备眼骨、眨眼和骨骼注视。</p>
-          </div>
-        </section>
-        <section id="workspace" hidden>
+          <p id="noProjects">正在读取本机工程…</p>
+        </div>
+      </section>
+      <input id="files" type="file" hidden />
+      <input id="imports" type="file" hidden multiple accept=".json,.vrm,.nrig" />
+      <section id="motion" hidden>
+        <section id="workspace">
           <div id="actions">
-            <button id="undo">撤销</button><button id="redo">重做</button>
-            <select id="compare" aria-label="切换预览版本"></select>
-            <label><input type="checkbox" id="split" />并排</label>
-            <span></span><button id="backup">导出工程</button
-            ><button id="deliver" class="primary">导出 VRMA</button>
+            <button id="undo" aria-label="撤销" title="撤销">
+              <svg viewBox="0 0 24 24"><path d="M10 4 4 10l6 6M4 10h9q7 0 7 8" /></svg>
+            </button>
+            <button id="redo" aria-label="重做" title="重做">
+              <svg viewBox="0 0 24 24"><path d="m14 4 6 6-6 6M20 10h-9q-7 0-7 8" /></svg>
+            </button>
+            <button id="motionName" title="更改工程名称"></button>
+            <span></span>
+            <button id="exportMotion" popovertarget="exports" class="primary">
+              导出 <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            <div id="exports" popover>
+              <button id="deliver">动画 · VRMA<small>搭配原始角色播放</small></button>
+              <button id="backup">工程 · JSON<small>保留修改、指令和候选，需另存角色文件</small></button>
+            </div>
           </div>
           <div id="viewport">
             <div id="canvas"></div>
+            <div id="compareTools" class="row">
+              <select id="compare" aria-label="对照版本"></select>
+              <label><input type="checkbox" id="split" /> 并排</label>
+              <button id="returnEdit" hidden>返回编辑</button>
+            </div>
             <button id="reset">重置视角</button>
-            <span id="badge"></span>
+            <span id="badge" hidden></span>
             <div id="splitLabel" hidden></div>
-            <div id="telemetry"></div>
+            <div id="telemetry" hidden></div>
           </div>
-          <div class="timeline">
-            <div class="row">
-              <button id="play">播放</button><button id="stop">回正</button>
+          <section class="timeline" aria-label="动作时间线">
+            <div class="row transport">
+              <button id="stop" title="回到起点" aria-label="回正">
+                <svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z" /></svg>
+              </button>
+              <button id="play" aria-label="播放">播放</button>
               <output id="clock"></output>
-              <select id="speed" aria-label="速度">
-                <option value="1">正常速度</option>
-                <option value=".5">半速</option>
-                <option value=".1">十分之一速</option>
+              <select id="speed" aria-label="播放速度">
+                <option value="1">1×</option>
+                <option value=".5">0.5×</option>
+                <option value=".1">0.1×</option>
               </select>
-              <span></span><button id="insert">＋ 在此眨眼</button>
+              <span></span>
+              <small id="trackHint"></small>
             </div>
-            <input type="range" id="scrub" min="0" step="1" aria-label="时间轴 毫秒" />
-            <div id="ticks"></div>
-            <div id="clips"></div>
-            <div id="faceTracks" hidden></div>
-            <small id="trackHint">点击片段调整时长。拖动画面旋转，滚轮缩放。</small>
-          </div>
+            <div class="lanes">
+              <div class="laneNames">
+                <button id="bodyTrack" aria-pressed="true">姿态</button>
+                <div>
+                  <button id="blinkTrack">眨眼</button
+                  ><button id="insert" title="在播放位置添加眨眼" aria-label="添加眨眼">＋</button>
+                </div>
+                <div>
+                  <button id="trackHappy">笑容</button
+                  ><button id="addHappy" title="在播放位置添加笑容" aria-label="添加笑容">＋</button>
+                </div>
+                <div>
+                  <button id="trackAa">张口</button
+                  ><button id="addAa" title="在播放位置添加张口" aria-label="添加张口">＋</button>
+                </div>
+              </div>
+              <div id="tracks">
+                <div id="ticks"></div>
+                <input type="range" id="scrub" min="0" step="1" aria-label="时间轴 毫秒" />
+                <button id="posture" aria-label="编辑姿态">
+                  <svg viewBox="0 0 1000 28" preserveAspectRatio="none"><path /></svg>
+                </button>
+                <div id="clips"></div>
+                <div id="faceTracks"></div>
+                <i id="playhead"></i>
+              </div>
+            </div>
+          </section>
         </section>
-        <aside id="properties" hidden>
-          <fieldset id="controls">
-            <h2>倾听动作</h2>
-            <div id="angles"></div>
-            <label><input type="checkbox" id="lock" /> 锁定眼球局部曲线</label>
-            <p id="gaze"></p>
-            <div class="row">
-              <h2>眨眼</h2>
-              <span></span
-              ><select id="selectBlink" aria-label="眨眼对象"></select>
-            </div>
-            <div id="blink"></div>
-            <div class="row"><button id="extend">闭合 +80 ms</button><button id="remove">移除</button></div>
-            <button id="fromMotion">从 VRMA 导入眨眼</button>
-            <h2 id="expressionTitle">表情片段</h2>
-            <small>在当前时间添加，随动作保存和导出。</small>
-            <div class="row"><button id="addHappy">＋ 笑容</button><button id="addAa">＋ 张口</button></div>
-            <div id="expressionEdit" hidden>
-              <select id="selectExpression" aria-label="表情片段"></select>
-              <div id="expressionFields"></div>
-              <label id="protectExpressionRow"><input id="protectExpression" type="checkbox" /> 遇到眨眼或张口时减弱这段笑容</label>
-              <button id="removeExpression">移除表情片段</button>
-            </div>
-            <p id="expressionNotes" role="status" hidden></p>
-          </fieldset>
-          <h2>叠加预览</h2>
-          <label>笑容<input type="range" id="happy" min="0" max="1" step=".01" value="0" /></label>
-          <label>口型<input type="range" id="aa" min="0" max="1" step=".01" value="0" /></label>
-          <label><input type="checkbox" id="protect" /> 眨眼或讲话时减轻预览笑容</label>
-          <p id="warnings"></p>
-          <small>滑块仅用于预览，取滑块与片段的较大值。归零后可查看交付效果。形变权重不是开口大小，笑容也可能牵动嘴部。</small>
-          <h2>伙伴建议</h2>
-          <form id="ask">
-            <div class="row">
-              <select id="partner" aria-label="选择伙伴" required></select>
-              <button type="button" id="refreshPartners">刷新伙伴</button>
-            </div>
-            <textarea id="prompt" required maxlength="1600" rows="2" placeholder="希望伙伴改动什么？">
-只把前倾放轻一些，继续看着我</textarea
-            >
-            <label><input type="checkbox" id="auto" /> 初次制作通过检查后自动采用到本地</label>
-            <small
-              >提交一次 AI 任务。指令和当前动作参数将经 Nimi
-              发送给伙伴，所用模型可能产生云端费用。不会发送模型文件。</small
-            >
-            <div class="row">
-              <button id="submit" class="primary">请伙伴建议</button
-              ><button id="cancel" type="button" hidden>取消任务</button>
-            </div>
-          </form>
-          <p id="workState" role="status"></p>
-          <div id="candidates"></div>
+        <aside id="properties">
+          <nav class="sections" aria-label="属性面板">
+            <button data-view="inspect" aria-pressed="true">属性</button>
+            <button data-view="mix" aria-pressed="false">试演</button>
+            <button data-view="suggest" aria-pressed="false">建议<span id="pending"></span></button>
+          </nav>
+          <div class="propertyBody">
+            <section id="inspect">
+              <nav class="segments" aria-label="编辑对象">
+                <button data-track="body">姿态</button><button data-track="eye">眨眼</button
+                ><button data-track="face">表情</button>
+              </nav>
+              <fieldset id="controls">
+                <section id="bodyFields">
+                  <h2>头部与身体</h2>
+                  <div id="angles"></div>
+                  <label><input type="checkbox" id="lock" /> 锁定眼球曲线</label>
+                  <p id="gaze"></p>
+                </section>
+                <section id="eyeFields" hidden>
+                  <div class="row">
+                    <h2>眨眼</h2>
+                    <span></span
+                    ><select id="selectBlink" aria-label="眨眼对象"></select>
+                  </div>
+                  <div id="blink"></div>
+                  <div class="row">
+                    <select id="stepMs" aria-label="增加时长">
+                      <option value="20">20 ms</option>
+                      <option value="40">40 ms</option>
+                      <option value="80">80 ms</option>
+                      <option value="100">100 ms</option></select
+                    ><button id="extend">延长停顿</button> <span></span><button id="remove">移除</button>
+                  </div>
+                  <button id="fromMotion" class="secondary">从 VRMA 导入眨眼…</button>
+                </section>
+                <section id="faceFields" hidden>
+                  <h2>表情片段</h2>
+                  <div id="expressionEdit" hidden>
+                    <select id="selectExpression" aria-label="表情片段"></select>
+                    <div id="expressionFields"></div>
+                    <label id="protectExpressionRow"
+                      ><input id="protectExpression" type="checkbox" /> 眨眼或张口时减弱笑容</label
+                    >
+                    <button id="removeExpression">移除片段</button>
+                  </div>
+                  <p id="noExpression">在时间线的笑容或张口轨道点 ＋ 添加片段。</p>
+                  <p id="expressionNotes" role="status" hidden></p>
+                </section>
+              </fieldset>
+
+              <details class="source">
+                <summary>角色与来源</summary>
+                <div id="identity"></div>
+                <small id="rights"></small>
+                <button id="transfer">更换角色并另存</button>
+              </details>
+            </section>
+            <section id="mix" hidden>
+              <h2>叠加预览</h2>
+              <label>笑容<input type="range" id="happy" min="0" max="1" step=".01" value="0" /></label>
+              <label>口型<input type="range" id="aa" min="0" max="1" step=".01" value="0" /></label>
+              <label><input type="checkbox" id="protect" /> 眨眼或讲话时减弱笑容</label>
+              <p id="warnings"></p>
+              <small>仅在画面上叠加，不写入作品。</small>
+              <button id="clearMix">恢复作品效果</button>
+              <details id="metrics">
+                <summary>查看形变和注视偏差</summary>
+                <p>数值显示在画面下方。</p>
+              </details>
+            </section>
+            <section id="suggest" hidden>
+              <div id="candidates"></div>
+              <p id="workState" role="status"></p>
+              <form id="ask">
+                <h2>请伙伴调整动作</h2>
+                <div class="row">
+                  <select id="partner" aria-label="选择伙伴" required></select>
+                  <button type="button" id="refreshPartners">刷新</button>
+                </div>
+                <textarea
+                  id="prompt"
+                  required
+                  maxlength="1600"
+                  rows="3"
+                  placeholder="希望调整哪段动作？"
+                ></textarea>
+                <label><input type="checkbox" id="auto" /> 初次制作通过检查后自动采用到本地</label>
+                <small>向伙伴发送指令和动作参数，不发送角色文件。使用云端模型可能计费。</small>
+                <div class="row">
+                  <button id="submit" class="primary">提交建议请求</button
+                  ><button id="cancel" type="button" hidden>取消任务</button>
+                </div>
+              </form>
+              <details>
+                <summary>接收其他应用的建议</summary>
+                <small>开启后，获授权的应用可凭工程编号和修订建议调整前倾。只保留候选，不发送原件。</small>
+                <button id="connect">接收建议</button>
+                <small id="address"></small>
+              </details>
+            </section>
+          </div>
         </aside>
       </section>
       <section id="rig" hidden></section>
@@ -151,6 +247,16 @@
         <p id="dialogBody"></p>
         <div class="row">
           <span></span><button value="cancel">返回</button><button class="primary" value="ok">确认</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="rename">
+      <form method="dialog">
+        <h2>工程名称</h2>
+        <input type="text" maxlength="200" required aria-label="工程名称" />
+        <div class="row">
+          <span></span><button value="cancel" formnovalidate>取消</button
+          ><button class="primary" value="ok">保存</button>
         </div>
       </form>
     </dialog>

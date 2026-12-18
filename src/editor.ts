@@ -9,6 +9,7 @@ import {
   unavailableExpression,
   type ExpressionSupport,
 } from './motion';
+import { projectTitle } from './library';
 import { importBlinks } from './import-blinks';
 import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from './partner';
 import {
@@ -100,7 +101,7 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
 }
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport };
 
-export function createEditor(scope: NimiAppScope) {
+export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved: () => void) {
   const archive = new Archive(scope.client.storage.assets);
   let session: Session | undefined;
   let stage: Stage | undefined;
@@ -180,21 +181,33 @@ export function createEditor(scope: NimiAppScope) {
   function pause() {
     playing = false;
     cancelAnimationFrame(frame);
-    button('play').textContent = '播放';
+    button('play').ariaLabel = button('play').textContent = '播放';
   }
   function draw() {
     if (!session || !stage) return;
     const m = viewed ?? current();
     time = Math.min(time, m.duration);
-    const baseline = input('split').checked ? (viewed ? current() : session.project.original.motion) : undefined;
+    const baseline = input('split').checked
+      ? viewed
+        ? current()
+        : session.project.original.motion
+      : undefined;
     get('splitLabel').hidden = !baseline;
     get('splitLabel').textContent = viewed ? '左 · 当前    右 · 对照' : '左 · 原版    右 · 当前';
-    const f = stage.show(m, time, +input('happy').value, +input('aa').value, input('protect').checked, baseline);
+    const f = stage.show(
+      m,
+      time,
+      +input('happy').value,
+      +input('aa').value,
+      input('protect').checked,
+      baseline,
+    );
     get('clock').textContent = seconds(time) + ' / ' + seconds(m.duration) + ' s';
     const scrub = input('scrub');
     scrub.value = String(time);
+    get('playhead').style.left = (100 * time) / m.duration + '%';
     scrub.ariaValueText = scrub.value + ' 毫秒';
-    if (f)
+    if (f && !get('telemetry').hidden)
       get('telemetry').textContent =
         '前倾 ' +
         f.spine.toFixed(1) +
@@ -222,7 +235,7 @@ export function createEditor(scope: NimiAppScope) {
     const m = viewed ?? current();
     if (time >= m.duration) time = 0;
     playing = true;
-    button('play').textContent = '暂停';
+    button('play').ariaLabel = button('play').textContent = '暂停';
     let last = performance.now();
     function tick(now: number) {
       time = Math.min(m.duration, time + Math.max(0, now - last) * Number(select('speed').value));
@@ -233,70 +246,70 @@ export function createEditor(scope: NimiAppScope) {
     }
     frame = requestAnimationFrame(tick);
   }
-  async function list() {
-    const entries = await archive.list();
-    const items = await Promise.all(
-      entries.map(async (a) => {
-        const file = a.relativePath;
-        const b = action(
-          '工程无法读取',
-          () =>
-            void run(async () => {
-              const open = await archive.open(file);
-              await mount(open.project, await archive.body(open.project.bodySha256), open.digest);
-            }),
-        );
-        b.dataset.id = file;
-        try {
-          const { project: p } = await archive.open(file);
-          b.textContent = p.name;
-          const small = document.createElement('small');
-          small.textContent =
-            'r' +
-            p.revision +
-            ' · ' +
-            new Date(a.updatedAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
-          b.append(small);
-          b.setAttribute('aria-pressed', String(p.id === session?.project.id));
-        } catch {
-          b.title = '文件损坏或已不可用';
-        }
-        return b;
-      }),
-    );
-    if (!scope.signal.aborted) get('recent').replaceChildren(...items);
+  function open(file: string) {
+    if (session && file === 'motion/projects/' + session.project.id + '.json') return enter();
+    void run(async () => {
+      const saved = await archive.open(file);
+      await mount(saved.project, await archive.body(saved.project.bodySha256), saved.digest);
+    });
   }
-  function pick(importProject: boolean, transfer?: Project) {
+  function pick(transfer?: Project) {
     const files = input('files');
     files.value = '';
-    files.accept = importProject ? '.json,.vrm' : '.vrm';
-    files.multiple = importProject;
-    if (importProject) notice('同时选择工程 JSON 与原始 VRM，按新副本导入。');
+    files.accept = '.vrm';
+    files.multiple = false;
     files.onchange = () => {
       const set = [...(files.files ?? [])];
       files.value = '';
-      run(async () => {
-        const model = set.find((f) => /\.vrm$/i.test(f.name)),
-          doc = set.find((f) => /\.json$/i.test(f.name));
-        if (!model || set.length !== (importProject ? 2 : 1) || (importProject && !doc))
-          throw new Error('请选择完整的材料。');
-        if (model.size > 64 * 1024 * 1024 || (doc && doc.size > 64 * 1024 * 1024))
-          throw new Error('最大文件大小为 64 MiB。');
-        notice('正在核对身体和动作…');
-        const bytes = new Uint8Array(await model.arrayBuffer());
-        const project = doc
-          ? { ...projectSchema.parse(JSON.parse(await doc.text())), id: crypto.randomUUID() }
-          : createProject(model.name.replace(/\.vrm$/i, ''), await sha256(bytes), transfer?.current.motion);
-        if (transfer && (session?.project !== transfer || viewed)) throw new Error('当前动作已改变，请重新选择。');
-        await mount(project, bytes);
-      });
+      if (set.length) importFiles(set, false, transfer);
     };
     files.click();
+  }
+  function importFiles(set: File[], importProject = true, transfer?: Project) {
+    run(async () => {
+      const model = set.find((f) => /\.vrm$/i.test(f.name)),
+        doc = set.find((f) => /\.json$/i.test(f.name));
+      if (!model || set.length !== (importProject ? 2 : 1) || (importProject && !doc))
+        throw new Error('请同时选择工程 JSON 和原始 VRM，或选择一个 .nrig 工程。');
+      if (model.size > 64 * 1024 * 1024 || (doc && doc.size > 64 * 1024 * 1024))
+        throw new Error('最大文件大小为 64 MiB。');
+      notice('正在打开角色…');
+      const bytes = new Uint8Array(await model.arrayBuffer());
+      const project = doc
+        ? { ...projectSchema.parse(JSON.parse(await doc.text())), id: crypto.randomUUID() }
+        : createProject(model.name.replace(/\.vrm$/i, ''), await sha256(bytes), transfer?.current.motion);
+      if (transfer && (session?.project !== transfer || viewed))
+        throw new Error('当前动作已改变，请重新选择。');
+      await mount(project, bytes);
+    });
+  }
+  let track: 'body' | 'eye' | 'face' = 'body';
+  function panel(view: string) {
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#properties [data-view]')) {
+      const show = b.dataset.view === view;
+      b.setAttribute('aria-pressed', String(show));
+      get(b.dataset.view!).hidden = !show;
+    }
+    get('telemetry').hidden = view !== 'mix' || !get<HTMLDetailsElement>('metrics').open;
+    document.querySelector('.propertyBody')!.scrollTop = 0;
+    if (!get('telemetry').hidden) draw();
+  }
+  function inspect(which: typeof track) {
+    track = which;
+    panel('inspect');
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#inspect [data-track]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.track === which));
+      get(b.dataset.track + 'Fields').hidden = b.dataset.track !== which;
+    }
+    button('blinkTrack').setAttribute('aria-pressed', String(which === 'eye'));
+    button('bodyTrack').setAttribute('aria-pressed', String(which === 'body'));
+    button('posture').setAttribute('aria-pressed', String(which === 'body'));
   }
   async function mount(project: Project, data: Uint8Array<ArrayBuffer>, digest?: string) {
     const body = inspectBody(data);
     if (body.limitations.length) throw new Error(body.limitations.join(' '));
-    if ((await sha256(data)) !== project.bodySha256) throw new Error('身体与工程摘要不匹配，请选择原始 VRM。');
+    if ((await sha256(data)) !== project.bodySha256)
+      throw new Error('身体与工程摘要不匹配，请选择原始 VRM。');
     const model = await loadModel(data);
     try {
       scope.signal.throwIfAborted();
@@ -331,10 +344,10 @@ export function createEditor(scope: NimiAppScope) {
     checkingArchive = true;
     input('auto').checked = false;
     viewed = undefined;
-    get('empty').hidden = true;
-    get('workspace').hidden = false;
-    get('properties').hidden = false;
-    document.querySelector<HTMLElement>('.source')!.hidden = false;
+    enter();
+    inspect('body');
+    button('motionName').textContent = projectTitle(project.name);
+
     get('identity').textContent = body.meta.name + ' · ' + body.meta.authors.join(', ');
     get('rights').textContent =
       'VRM 1.0 · ' +
@@ -346,19 +359,19 @@ export function createEditor(scope: NimiAppScope) {
       ? '此身体缺少有效的' + missing.join('、') + '形变。'
       : body.warnings.join(' ');
     refresh();
-    notice('已保存 · r' + project.revision);
+    if (!get('motion').hidden) notice('已保存到本机');
     if (!task) get('workState').textContent = '';
     try {
       for (const receipt of await archive.outstanding(project)) receipts.set(receipt.workId, receipt);
       checkingArchive = false;
     } catch {
-      if (!scope.signal.aborted) get('workState').textContent = '无法读取伙伴任务记录。请重开工程核对后再提交。';
+      if (!scope.signal.aborted)
+        get('workState').textContent = '无法读取伙伴任务记录。请重开工程核对后再提交。';
     }
     scope.signal.throwIfAborted();
     workControls();
     const pending = pendingWork();
     if (!task && !checkingArchive && pending.length === 1) void ask(pending[0]).catch(report);
-    await list();
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
@@ -368,6 +381,8 @@ export function createEditor(scope: NimiAppScope) {
     if (scope.signal.aborted || !session) return;
     const next = saved.project;
     session = { ...session, ...saved };
+    notifySaved();
+    button('motionName').textContent = projectTitle(next.name);
     updateAddress();
     if (!sameView) {
       position++;
@@ -376,12 +391,11 @@ export function createEditor(scope: NimiAppScope) {
       refresh();
     } else {
       candidates(true);
-      if (!viewed) get('badge').textContent = '倾听 · r' + next.revision;
       input('auto').disabled = true;
+      input('auto').parentElement!.hidden = true;
       input('auto').checked = false;
     }
-    notice('已保存 · r' + next.revision);
-    await list();
+    if (!get('motion').hidden) notice('已保存到本机');
   }
   function update(fn: (m: Motion) => Motion, reason: string, ms?: number) {
     const key = opened;
@@ -431,10 +445,13 @@ export function createEditor(scope: NimiAppScope) {
         const end = start + width;
         const right = markers[i + 1]?.start ?? tracks.clientWidth;
         const side =
-          width >= room ? 'inside'
-          : right - end >= room ? 'after'
-          : start - left >= room ? 'before'
-          : 'compact';
+          width >= room
+            ? 'inside'
+            : right - end >= room
+              ? 'after'
+              : start - left >= room
+                ? 'before'
+                : 'compact';
         button.dataset.caption = side;
         left = end + (side === 'after' ? room : 0);
         if (side === 'compact' && button.getAttribute('aria-pressed') === 'true')
@@ -444,18 +461,78 @@ export function createEditor(scope: NimiAppScope) {
   }
   const trackSize = new ResizeObserver(fitCaptions);
   trackSize.observe(tracks);
+  function dragClip(button: HTMLButtonElement, clip: Blink | Expression) {
+    button.onpointerdown = (event) => {
+      if (event.button !== 0 || viewed) return;
+      const timeline = button.parentElement!;
+      const width = timeline.clientWidth,
+        m = current(),
+        min = 'preset' in clip ? 0 : 1;
+      const max =
+        m.duration -
+        ('preset' in clip ? clip.enter + clip.hold + clip.leave : clip.close + clip.hold + clip.open + 1);
+      let moved = false,
+        start = clip.start;
+      button.setPointerCapture(event.pointerId);
+      button.onpointermove = (e) => {
+        const dx = e.clientX - event.clientX;
+        if (!moved && Math.abs(dx) < 4) return;
+        moved = true;
+        start = Math.max(min, Math.min(max, clip.start + Math.round((dx * m.duration) / width)));
+        button.style.left = (100 * start) / m.duration + '%';
+        trackHint.textContent = '起点 ' + start + ' ms';
+      };
+      button.onpointerup = button.onpointercancel = (e) => {
+        button.onpointermove = null;
+        if (!moved) return;
+        button.style.left = (100 * clip.start) / m.duration + '%';
+        trackHint.textContent = '';
+        const prevent = (click: Event) => click.stopImmediatePropagation();
+        button.addEventListener('click', prevent, { once: true, capture: true });
+        setTimeout(() => button.removeEventListener('click', prevent, true), 0);
+        if (e.type === 'pointercancel' || start === clip.start || m !== current() || viewed) return;
+        if ('preset' in clip) {
+          selectedExpression = clip.id;
+          inspect('face');
+          update(
+            (live) => withExpression(live, { ...clip, start }),
+            '移动' + faceLabel[clip.preset],
+            start + clip.enter,
+          );
+        } else {
+          selected = clip.id;
+          inspect('eye');
+          modifyBlink({ start }, '移动眨眼');
+        }
+      };
+    };
+  }
   function show(m?: Motion, title = '') {
     if (!session) return;
     viewed = m;
+    if (!m) select('compare').value = 'current';
     pause();
     position++;
     get<HTMLFieldSetElement>('controls').disabled = !!m;
     button('insert').disabled = !!m;
+    button('addHappy').disabled = !!m || !session.support.happy;
+    button('addAa').disabled = !!m || !session.support.aa;
+    button('returnEdit').hidden = !m;
+    select('compare').hidden = !!m && select('compare').selectedIndex < 0;
     button('deliver').disabled = !!m || !!unavailableExpression(session.body, current(), session.support);
     workControls();
-    get('badge').textContent = m ? '对照 · ' + title : '倾听 · r' + session!.project.revision;
+    get('badge').hidden = !m;
+    get('badge').textContent = m ? '对照 · ' + title : '';
     const clip = m ?? current();
     input('scrub').max = String(clip.duration);
+    const a = (1000 * clip.enter) / clip.duration,
+      b = 1000 * (1 - clip.leave / clip.duration);
+    get('posture')
+      .querySelector('path')!
+      .setAttribute(
+        'd',
+        `M0 24 C${a / 2} 24 ${a / 2} 5 ${a} 5 H${b} C${(b + 1000) / 2} 5 ${(b + 1000) / 2} 24 1000 24`,
+      );
     get('ticks').replaceChildren(
       ...Array.from({ length: 6 }, (_, i) => {
         const tick = document.createElement('span');
@@ -468,24 +545,39 @@ export function createEditor(scope: NimiAppScope) {
         const mark = action(String(i + 1), () => {
           if (!m) {
             selected = b.id;
+            inspect('eye');
             refresh();
           }
           seek(b.start + b.close + b.hold / 2);
         });
+        if (!m) dragClip(mark, b);
         mark.title = '眨眼 ' + (i + 1) + ' · 闭合 ' + b.hold + ' ms';
         mark.style.left = (100 * b.start) / clip.duration + '%';
         mark.style.width = (100 * (b.open + b.close + b.hold)) / clip.duration + '%';
-        mark.setAttribute('aria-pressed', String(b.id === selected));
+        mark.setAttribute('aria-pressed', String(!m && track === 'eye' && b.id === selected));
         return mark;
       }),
     );
     tracks.replaceChildren();
-    tracks.hidden = !clip.expressions?.length;
+    for (const [id, key] of [
+      ['trackHappy', 'happy'],
+      ['trackAa', 'aa'],
+    ] as const) {
+      button(id).disabled = !!m || !clip.expressions?.some((c) => c.preset === key);
+      button(id).setAttribute(
+        'aria-pressed',
+        String(
+          track === 'face' &&
+            clip.expressions?.some((c) => c.preset === key && c.id === selectedExpression) === true,
+        ),
+      );
+    }
     for (const e of clip.expressions ?? []) {
       const marker = action('', () => {
         if (!m) selectExpression(e);
         else seek(e.start + e.enter + e.hold / 2);
       });
+      if (!m) dragClip(marker, e);
       marker.title = faceLabel[e.preset] + ' · ' + e.start + '–' + expressionEnd(e) + ' ms';
       marker.setAttribute('aria-label', marker.title);
       const label = document.createElement('span');
@@ -494,7 +586,7 @@ export function createEditor(scope: NimiAppScope) {
       marker.dataset.preset = e.preset;
       marker.style.left = 'min(' + (e.start * 100) / clip.duration + '%, 100% - 8px)';
       marker.style.width = ((expressionEnd(e) - e.start) * 100) / clip.duration + '%';
-      marker.setAttribute('aria-pressed', String(!m && e.id === selectedExpression));
+      marker.setAttribute('aria-pressed', String(!m && track === 'face' && e.id === selectedExpression));
       tracks.append(marker);
     }
     fitCaptions();
@@ -507,6 +599,7 @@ export function createEditor(scope: NimiAppScope) {
     unit: string,
     rule: ZodNumber,
     change: (v: number) => void,
+    previewAngle?: 'lean' | 'nod' | 'targetCm',
   ) {
     const section = get(parent);
     const range = rule.minValue + '–' + rule.maxValue + (unit === 'ms' || unit === 'cm' ? ' ' : '') + unit;
@@ -563,10 +656,37 @@ export function createEditor(scope: NimiAppScope) {
       const v = control.valueAsNumber;
       if (valid(v)) change(v);
     };
+    if (previewAngle) {
+      const row = control.parentElement!;
+      let rail = row.querySelector<HTMLInputElement>('[type=range]');
+      if (!rail) {
+        rail = document.createElement('input');
+        Object.assign(rail, { type: 'range', min: control.min, max: control.max, step: control.step });
+        rail.ariaLabel = '拖动调整' + label;
+        control.before(rail);
+      }
+      rail.value = String(value);
+      rail.oninput = () => {
+        if (!stage || viewed) return;
+        const m = { ...current(), [previewAngle]: rail.valueAsNumber };
+        control.value = rail.value;
+        seek(m.enter);
+        stage.show(
+          m,
+          m.enter,
+          +input('happy').value,
+          +input('aa').value,
+          input('protect').checked,
+          input('split').checked ? session!.project.original.motion : undefined,
+        );
+      };
+      rail.onchange = () => change(rail.valueAsNumber);
+    }
     return valid;
   }
   function selectExpression(e: Expression) {
     selectedExpression = e.id;
+    inspect('face');
     refresh();
     seek(Math.round(e.start + e.enter + e.hold / 2));
   }
@@ -583,6 +703,7 @@ export function createEditor(scope: NimiAppScope) {
     const e = makeExpression(preset, start, end - start);
     if (session.body.preset?.[preset]?.isBinary) e.weight = 1;
     selectedExpression = e.id;
+    inspect('face');
     update(
       (live) => withExpression(live, e),
       '添加' + faceLabel[preset],
@@ -595,6 +716,7 @@ export function createEditor(scope: NimiAppScope) {
     const e = options.find((c) => c.id === selectedExpression) ?? options.at(-1);
     selectedExpression = e?.id ?? '';
     get('expressionEdit').hidden = !e;
+    get('noExpression').hidden = !!e;
     const selector = select('selectExpression');
     selector.replaceChildren(
       ...options.map(
@@ -673,8 +795,14 @@ export function createEditor(scope: NimiAppScope) {
       ['enter', '进入', 'ms'],
       ['leave', '回正', 'ms'],
     ] as const)
-      field('angles', label, m[key], unit, numericFields.angles[key], (v) =>
-        update((m) => ({ ...m, [key]: v }), label + '调整'),
+      field(
+        'angles',
+        label,
+        m[key],
+        unit,
+        numericFields.angles[key],
+        (v) => update((m) => ({ ...m, [key]: v }), label + '调整', current().enter),
+        key === 'enter' || key === 'leave' ? undefined : key,
       );
     if (!m.locked)
       field('angles', '片段长度', m.duration, 'ms', numericFields.angles.duration, (duration) =>
@@ -684,14 +812,11 @@ export function createEditor(scope: NimiAppScope) {
     input('lock').checked = !!m.locked;
     const target = atTime(session.body, m, m.enter);
     const effect = headEffect(target);
+    get('gaze').classList.toggle('warn', !!effect || (!!m.locked && Math.abs(target.error) > 0.1));
     get('gaze').textContent =
       (m.locked
-        ? '曲线已锁定 · 目标偏差 ' + Math.abs(target.error).toFixed(2) + '°'
-        : '跟随目标 · 眼球补偿 ' + target.required.toFixed(2) + '°') +
-      ' · 头部补偿 ' +
-      target.headAssist.toFixed(2) +
-      '°' +
-      (effect ? ' · ' + effect : '');
+        ? '已锁定 · 视线偏离目标 ' + Math.abs(target.error).toFixed(2) + '°'
+        : '保持注视 · 眼球补偿 ' + target.required.toFixed(2) + '°') + (effect ? ' · ' + effect : '');
     select('selectBlink').replaceChildren(
       ...m.blinks.map((b, i) => new Option('第 ' + (i + 1) + ' 次', b.id, false, b.id === selected)),
     );
@@ -712,12 +837,13 @@ export function createEditor(scope: NimiAppScope) {
       );
       if (key === 'hold')
         button('extend').onclick = () => {
-          const hold = b.hold + 80;
-          if (valid(hold)) modifyBlink({ hold }, '眨眼停顿 +80 ms');
+          const hold = b.hold + Number(select('stepMs').value);
+          if (valid(hold)) modifyBlink({ hold }, '延长眨眼停顿');
         };
     }
     expressionControls(m);
     input('auto').disabled = p.revision !== 1;
+    input('auto').parentElement!.hidden = p.revision !== 1;
     if (input('auto').disabled) input('auto').checked = false;
     show();
     if (!unchanged) candidates();
@@ -732,6 +858,7 @@ export function createEditor(scope: NimiAppScope) {
   function candidates(append = false) {
     const p = session!.project;
     const panel = get('candidates');
+    get('pending').textContent = p.candidates.length ? String(p.candidates.length) : '';
     // A late suggestion must not rebuild the checkboxes under the author's cursor.
     if (!append) {
       panel.replaceChildren();
@@ -794,7 +921,8 @@ export function createEditor(scope: NimiAppScope) {
           ),
           action('放弃', () =>
             run(async () => {
-              if (session?.project.current === p.current) await commit(decide(session.project, c.id, [], false));
+              if (session?.project.current === p.current)
+                await commit(decide(session.project, c.id, [], false));
             }),
           ),
         );
@@ -806,7 +934,9 @@ export function createEditor(scope: NimiAppScope) {
   function pendingWork() {
     const project = session?.project;
     if (!project) return [];
-    return [...receipts.values()].filter((r) => r.projectId === project.id && !hasSuggestion(project, r.workId));
+    return [...receipts.values()].filter(
+      (r) => r.projectId === project.id && !hasSuggestion(project, r.workId),
+    );
   }
   async function forget(receipt: PartnerReceipt) {
     await archive.forget(receipt);
@@ -831,6 +961,14 @@ export function createEditor(scope: NimiAppScope) {
   }
   function workControls() {
     const pending = pendingWork();
+    if (session)
+      get('pending').textContent = task
+        ? '处理中'
+        : pending.length
+          ? '待核对'
+          : session.project.candidates.length
+            ? String(session.project.candidates.length)
+            : '';
     button('submit').disabled = !!viewed || !!task || checkingArchive || pending.length > 0;
     tracking.replaceChildren();
     if (task) return;
@@ -924,7 +1062,10 @@ export function createEditor(scope: NimiAppScope) {
             }
             if (next.current !== open.project.current) initial = saved;
           } else if (visible) await commit(next, true);
-          else await archive.save(next, open);
+          else {
+            await archive.save(next, open);
+            notifySaved();
+          }
         }
         scope.signal.throwIfAborted();
         const result =
@@ -970,6 +1111,88 @@ export function createEditor(scope: NimiAppScope) {
         position++;
       });
     }
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#properties [data-view]'))
+      b.onclick = () => panel(b.dataset.view!);
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#inspect [data-track]'))
+      b.onclick = () => {
+        inspect(b.dataset.track as typeof track);
+        if (!viewed) show();
+      };
+    button('blinkTrack').onclick = () => {
+      if (viewed) return;
+      inspect('eye');
+      show();
+      seek(active().start + active().close);
+    };
+    for (const [id, key] of [
+      ['trackHappy', 'happy'],
+      ['trackAa', 'aa'],
+    ] as const)
+      button(id).onclick = () => {
+        if (viewed) return;
+        const clip = current().expressions?.find((e) => e.preset === key);
+        if (clip) selectExpression(clip);
+      };
+    const timeline = get('tracks');
+    const seekAt = (event: PointerEvent) => {
+      const box = timeline.getBoundingClientRect();
+      seek(
+        Math.round(
+          Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (viewed ?? current()).duration,
+        ),
+      );
+    };
+    timeline.onpointerdown = (event) => {
+      if ((event.target as HTMLElement).closest('button,input')) return;
+      timeline.setPointerCapture(event.pointerId);
+      seekAt(event);
+    };
+    timeline.onpointermove = (event) => {
+      if (timeline.hasPointerCapture(event.pointerId)) seekAt(event);
+    };
+    button('posture').onclick = button('bodyTrack').onclick = () => {
+      inspect('body');
+      if (!viewed) {
+        show();
+        seek(current().enter);
+      }
+    };
+    button('returnEdit').onclick = () => {
+      select('compare').value = 'current';
+      show();
+    };
+    get('metrics').ontoggle = () => {
+      get('telemetry').hidden = !get<HTMLDetailsElement>('metrics').open;
+      draw();
+    };
+    button('clearMix').onclick = () => {
+      input('happy').value = input('aa').value = '0';
+      input('protect').checked = false;
+      draw();
+      candidateChecks.forEach((check) => check());
+    };
+    button('motionName').onclick = () => {
+      const dialog = get<HTMLDialogElement>('rename');
+      const field = dialog.querySelector('input')!,
+        project = session!.project;
+      field.maxLength = 200;
+      field.value = projectTitle(project.name);
+      dialog.returnValue = 'cancel';
+      dialog.showModal();
+      field.select();
+      dialog.addEventListener(
+        'close',
+        () => {
+          const name = field.value.trim();
+          if (dialog.returnValue !== 'ok' || !name || name === projectTitle(project.name)) return;
+          run(async () => {
+            if (session?.project.id !== project.id) return;
+            await commit({ ...session.project, name, revision: session.project.revision + 1 }, true);
+          });
+        },
+        { once: true },
+      );
+    };
     button('addHappy').onclick = () => addExpression('happy');
     button('addAa').onclick = () => addExpression('aa');
     select('selectExpression').onchange = () => {
@@ -1015,11 +1238,10 @@ export function createEditor(scope: NimiAppScope) {
             '将以当前动作建立新工程，保留眨眼时序并根据新身体重新计算注视。原工程和候选保留不变。请在新身体上检查动作和表情叠加。',
           )
         ) {
-          pick(false, session.project);
+          pick(session.project);
         }
       });
-    button('new').onclick = button('pick').onclick = () => pick(false);
-    button('open').onclick = () => pick(true);
+    button('new').onclick = () => pick();
     button('reset').onclick = () => stage?.reset();
     button('play').onclick = play;
     button('stop').onclick = () => seek(0);
@@ -1030,7 +1252,8 @@ export function createEditor(scope: NimiAppScope) {
         draw();
         candidateChecks.forEach((update) => update());
       };
-    input('lock').onchange = () => update((m) => ({ ...m, locked: m.locked ? null : pose(m) }), '切换眼球锁定');
+    input('lock').onchange = () =>
+      update((m) => ({ ...m, locked: m.locked ? null : pose(m) }), '切换眼球锁定');
     select('selectBlink').onchange = () => {
       selected = select('selectBlink').value;
       refresh();
@@ -1039,6 +1262,7 @@ export function createEditor(scope: NimiAppScope) {
     button('insert').onclick = () => {
       const b = makeBlink(Math.max(1, Math.round(time)));
       selected = b.id;
+      inspect('eye');
       update(
         (m) => ({ ...m, blinks: [...m.blinks, b].sort((a, b) => a.start - b.start) }),
         '新增眨眼',
@@ -1055,9 +1279,10 @@ export function createEditor(scope: NimiAppScope) {
       const version = k === 'original' ? p.original : p.past.find((v) => v.id === k);
       show(version?.motion, version?.reason);
     };
+    get('exports').onclick = () => get('exports').hidePopover();
     button('backup').onclick = () => {
       const p = session!.project;
-      download('studio-r' + p.revision + '.json', encode(p));
+      download(p.name + '.json', encode(p));
       notice('工程包括手改、AI 指令和候选。请另存原始 VRM。');
     };
     button('deliver').onclick = () =>
@@ -1065,21 +1290,22 @@ export function createEditor(scope: NimiAppScope) {
         const { body, project: p } = session!;
         if (
           !(await confirm(
-            '导出倾听动作',
-            '导出前倾、头部、眨眼与注视曲线。' +
-              (p.current.motion.expressions?.length ? '包括已制作的表情片段。' : '') +
+            '导出 VRMA 动画',
+            '播放这段动作需要原始角色文件「' +
+              body.meta.name +
+              '」。' +
               expressionReview(session!.model, body, p.current.motion) +
               expressionOverlap(body, p.current.motion) +
-              '叠加预览不写入文件。请在目标应用选择同一 VRM。导出不会更换伙伴正式采用的作品。',
+              (input('happy').valueAsNumber || input('aa').valueAsNumber
+                ? '试演中的叠加效果不会写入文件。'
+                : '') +
+              '导出不会更换伙伴当前作品。',
           ))
         )
           return;
         scope.signal.throwIfAborted();
-        download(
-          'listening-r' + p.revision + '.vrma',
-          exportMotion(body, p.bodySha256, p.current.motion, session!.support),
-        );
-        notice('动作仅匹配身体 ' + p.bodySha256.slice(0, 12) + '…，导出时不包含身体。');
+        download(p.name + '.vrma', exportMotion(body, p.bodySha256, p.current.motion, session!.support));
+        notice('播放时请搭配原始角色文件。');
       });
     get('ask').onsubmit = (e) => {
       e.preventDefault();
@@ -1092,9 +1318,7 @@ export function createEditor(scope: NimiAppScope) {
     };
   }
   bind();
-  void list().catch((error) => {
-    if (!scope.signal.aborted) report(error);
-  });
+
   async function refreshPartners() {
     const target = select('partner');
     const refresh = button('refreshPartners');
@@ -1121,6 +1345,8 @@ export function createEditor(scope: NimiAppScope) {
   button('refreshPartners').onclick = () => void refreshPartners();
   void refreshPartners();
   return {
+    open,
+    importFiles,
     away() {
       pause();
       position++;
@@ -1135,6 +1361,7 @@ export function createEditor(scope: NimiAppScope) {
       session = undefined;
       partners = [];
       get<HTMLDialogElement>('dialog').close();
+      get<HTMLDialogElement>('rename').close();
     },
   };
 }

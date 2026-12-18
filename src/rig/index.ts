@@ -1,5 +1,6 @@
 import { waitForNimiShell, type NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive } from '../storage';
+import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { edit, pack, start, unpack, matchBasis, type Work, type Basis } from './document';
@@ -21,7 +22,7 @@ import {
 } from './rig';
 import * as ai from './illustrate';
 import { layout } from './view';
-import { ProjectShelf, projects, selectedProject } from './shelf';
+import { projects } from './shelf';
 import { compareReference, reviewFigure } from './visibility';
 import './style.css';
 
@@ -79,7 +80,7 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function mountRigStudio(root: HTMLElement) {
+export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const studio = document.createElement('section');
   studio.className = 'rig-workspace';
   studio.innerHTML = layout.replaceAll(' id="', ' id="rig-');
@@ -134,17 +135,38 @@ export function mountRigStudio(root: HTMLElement) {
   function refreshTitle() {
     if (!current) return;
     const { doc } = current;
-    el('title').textContent =
-      (doc.generated ? 'AI · ' : '') +
-      doc.name +
-      ' · r' +
-      doc.revision +
-      (changed() ? ' · 未保存' : ' · 已保存');
+    el('title').textContent = projectTitle(doc.name);
+    el('saved').textContent = changed() ? '未保存' : '已保存';
+    button('title').disabled = !!trial;
+    button('export').disabled = !!trial;
     button('undo').disabled = !doc.past.length;
     button('redo').disabled = !doc.future.length;
     button('save').disabled = !changed();
     button('deliver').disabled = current.figure.issues.length > 0;
   }
+  let tool = 'bind';
+  studio.classList.add('empty');
+  function inspect(next: string) {
+    for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-pane]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.pane === next));
+      el(b.dataset.pane!).hidden = b.dataset.pane !== next;
+    }
+    studio.querySelector('.scroll')!.scrollTop = 0;
+  }
+  function editTool(next: string) {
+    tool = next;
+    el('editTools').hidden = !selected.size;
+    for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-tool]')) {
+      b.disabled = b.dataset.tool !== 'shadeTool' && selected.size !== 1;
+      b.setAttribute('aria-pressed', String(b.dataset.tool === next));
+      el(b.dataset.tool!).hidden = b.dataset.tool !== next || !selected.size;
+    }
+  }
+  for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-pane]'))
+    b.onclick = () => inspect(b.dataset.pane!);
+  for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-tool]'))
+    b.onclick = () => editTool(b.dataset.tool!);
+  el('exports').onclick = () => el('exports').hidePopover();
   function currentLayer() {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
   }
@@ -174,7 +196,13 @@ export function mountRigStudio(root: HTMLElement) {
       sample(figure.structure.motion, t),
       input('wire').checked ? part?.layer.id : undefined,
       input('solo').checked ? part?.layer.id : undefined,
+      !playing && !picking && !trial && !input('original').checked && !input('wire').checked
+        ? part && selected.size === 1
+          ? new Set([part.layer.id])
+          : selected
+        : undefined,
     );
+    el('cursor').style.left = (100 * t) / duration + '%';
     el('timecode').textContent = t + ' ms';
     timeline.ariaValueText = t + ' 毫秒';
   }
@@ -204,8 +232,7 @@ export function mountRigStudio(root: HTMLElement) {
   }
   button('play').onclick = togglePlay;
   button('reset').onclick = () => seek(0);
-  button('test').onclick = () => seek(890);
-  button('half').onclick = () => seek(807);
+
   timeline.oninput = () => seek(timeline.valueAsNumber);
   for (const id of ['wire', 'solo']) input(id).onchange = draw;
   input('original').onchange = () => {
@@ -360,6 +387,8 @@ export function mountRigStudio(root: HTMLElement) {
     if (page.w * current.page.h !== page.h * current.page.w)
       throw new Error('两份画布比例不同，请先对齐原画边界');
     donor = { page, name, generated };
+    inspect('layer');
+    editTool('redrawTool');
     select('placement').value = 'replace';
     describeRedraw(currentLayer());
     status('已读取候选。请核对目标层并试放，原稿未修改。');
@@ -424,6 +453,7 @@ export function mountRigStudio(root: HTMLElement) {
         throw new Error('编辑依据已改变，请按最新工程重新试放。');
       const figure = buildRevision(w.original, doc.past, textures);
       trial = { ...w, doc, textures, figure, page: figure.page };
+      refreshTitle();
       input('original').checked = false;
       input('compare').checked = false;
       el('comparison').hidden = true;
@@ -484,7 +514,13 @@ export function mountRigStudio(root: HTMLElement) {
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     describeRedraw(l);
-    el('part').textContent = l ? l.name : '选一个图层以调整部位和支点';
+    editTool(selected.size > 1 ? 'shadeTool' : tool);
+    button('none').disabled = !selected.size;
+    el('part').textContent = l
+      ? l.name
+      : selected.size
+        ? '已选 ' + selected.size + ' 层'
+        : '在画布或左侧选择图层';
     if (!current || !l) return;
     const binding = current.figure.structure.bindings.get(l.id)!;
     const visible = current.figure.parts;
@@ -539,15 +575,16 @@ export function mountRigStudio(root: HTMLElement) {
     const { figure, doc } = work;
     const review = [...(doc.referenceReview ?? []), ...reviewFigure(figure)];
     el('review').hidden = !review.length;
-    el('review').textContent = '请人工核对 · ' + review.join('。');
+    el('review').textContent = review.join('。');
     el('issues').classList.toggle('warn', !!figure.issues.length);
-    const result = figure.issues.length
-      ? figure.issues.join(' · ')
-      : figure.parts.length +
-        ' 张网格 · ' +
-        figure.parts.reduce((n, p) => n + p.mesh.triangles.length / 3, 0) +
-        ' 个三角面。请复核眼口、发梢、颈肩和袖口。';
-    el('issues').textContent = (work === trial ? '试放 · ' : '') + result;
+    el('info').textContent =
+      figure.parts.length +
+      ' 个部件 · ' +
+      figure.parts.reduce((n, p) => n + p.mesh.triangles.length / 3, 0) +
+      ' 个三角面';
+    el('diagnostic').hidden = !figure.issues.length && !review.length;
+    el('issues').hidden = !figure.issues.length;
+    el('issues').textContent = (work === trial ? '试放 · ' : '') + figure.issues.join(' · ');
     return [...figure.issues, ...review];
   }
   function refresh() {
@@ -556,6 +593,23 @@ export function mountRigStudio(root: HTMLElement) {
     const { motion } = current.figure.structure;
     input('original').checked = false;
     showChecks(current);
+    const curves = el('curves');
+    curves.replaceChildren();
+    for (const [channel, color] of [
+      ['turn', '#87abe0'],
+      ['blink', '#8cd6b9'],
+      ['mouth', '#ecaeba'],
+    ] as const) {
+      const trace = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      trace.setAttribute('stroke', color);
+      const points = [];
+      for (let i = 0; i <= 160; i++)
+        points.push(
+          i * 5 + ',' + (45 - 40 * Math.abs(sample(motion, (duration * i) / 160)[channel])).toFixed(1),
+        );
+      trace.setAttribute('points', points.join(' '));
+      curves.append(trace);
+    }
     const panel = el('motion');
     panel.replaceChildren();
     const controls = [
@@ -569,7 +623,12 @@ export function mountRigStudio(root: HTMLElement) {
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls) {
-      slider(
+      if (key === 'arm') {
+        const heading = document.createElement('h2');
+        heading.textContent = '身体与跟随';
+        panel.append(heading);
+      }
+      const range = slider(
         panel,
         label,
         motion[key],
@@ -581,6 +640,13 @@ export function mountRigStudio(root: HTMLElement) {
           if (!playing) seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
         },
       );
+      range.addEventListener('input', () => {
+        const m = { ...motion, [key]: range.valueAsNumber };
+        if (!playing && !trial && !input('original').checked) {
+          seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
+          stage?.draw(sample(m, timeline.valueAsNumber));
+        }
+      });
       if (key === 'mouth') {
         const option = document.createElement('label');
         option.className = 'row';
@@ -607,33 +673,55 @@ export function mountRigStudio(root: HTMLElement) {
       if (typeof action === 'object' && action.kind === 'shade' && figure.changed === current.figure.changed)
         throw new Error('选区没有变化，请检查范围和色差');
       current = { ...current, doc, figure, page: figure.page };
-      if (action === 'undo' || action === 'redo' || action.kind === 'stack') renderLayers(current);
+      if (
+        action === 'undo' ||
+        action === 'redo' ||
+        action.kind === 'stack' ||
+        action.kind === 'bind' ||
+        action.kind === 'shade'
+      )
+        renderLayers(current);
       refresh();
-      status(
-        '修订 ' +
-          doc.revision +
-          ' 已保留在工作区' +
-          (recheck ? '。重绘尚未采用，请按最新修订重新试放。' : ''),
-      );
+      status(recheck ? '重绘尚未采用，请重新试放。' : '');
     } catch (e) {
       fail(e);
     }
   }
   button('undo').onclick = () => commit('undo');
   button('redo').onclick = () => commit('redo');
-  function choose(filter: (p: Figure['parts'][number]) => boolean) {
-    selected.clear();
-    for (const part of current?.figure.parts ?? []) if (filter(part)) selected.add(part.layer.id);
-    el('layers')
-      .querySelectorAll('input')
-      .forEach((c) => (c.checked = selected.has(c.value)));
+  function choose(id?: string, additive = false) {
+    if (!current) return;
+    if (!additive) selected.clear();
+    if (id) {
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+    }
+    if (!selected.size) input('solo').checked = input('wire').checked = false;
+    if (selected.size) inspect('layer');
+    else inspect('animate');
+    for (const c of el('layers').querySelectorAll('input')) {
+      c.checked = selected.has(c.value);
+      if (c.checked && c.value === id) {
+        if (c.closest('label')?.hidden) {
+          input('findLayer').value = '';
+          filterLayers();
+        }
+        const row = c.closest('label')!;
+        const frame = el('layers').getBoundingClientRect(),
+          box = row.getBoundingClientRect();
+        if (box.top < frame.top || box.bottom > frame.bottom) row.scrollIntoView({ block: 'center' });
+      }
+    }
     describeSelection();
     draw();
-    if (!selected.size) status('未选中图层');
   }
-  button('left').onclick = () => choose((p) => p.joint.role === 'sleeve' && p.joint.dir === 1);
-  button('top').onclick = () => choose((p) => ['body', 'collar', 'sleeve'].includes(p.joint.role));
-  button('none').onclick = () => choose(() => false);
+  function filterLayers() {
+    const query = input('findLayer').value.trim().toLowerCase();
+    for (const row of el('layers').querySelectorAll('label'))
+      row.hidden = !(row.textContent ?? '').toLowerCase().includes(query);
+  }
+  input('findLayer').oninput = filterLayers;
+  button('none').onclick = () => choose();
   for (const [role, label] of Object.entries(roles)) {
     select('role').add(new Option(label, role));
     select('insertRole').add(new Option(label, role));
@@ -722,12 +810,16 @@ export function mountRigStudio(root: HTMLElement) {
       }
       rgb = [r / 255, g / 255, b / 255];
       picking = false;
-      status('已取色 RGB ' + [r, g, b].join('、'));
+      status('已取色');
       describeSelection();
     } else if (input('crop').checked) {
       seek(0);
       origin = coords(e);
       viewport.setPointerCapture(e.pointerId);
+    } else if (!trial && !input('original').checked) {
+      const [x, y] = screen(e);
+      if (playing) seek(timeline.valueAsNumber);
+      choose(stage?.pick(x, y), e.shiftKey || e.metaKey || e.ctrlKey);
     }
   };
   function showRange() {
@@ -781,15 +873,30 @@ export function mountRigStudio(root: HTMLElement) {
       saved: digest ? work.doc.revision : undefined,
     };
   }
-  function display(work: Active) {
+  function display(work: Active, withReference = false) {
     lifetime.signal.throwIfAborted();
     stage ??= new Stage(viewport);
+    if (!withReference) {
+      invalidate();
+      if (reference) URL.revokeObjectURL(reference);
+      reference = undefined;
+      input('reference').value = '';
+      input('compare').disabled = true;
+      input('compare').parentElement!.hidden = true;
+      button('choosePNG').textContent = '选择 PNG 参考图';
+      for (const id of ['preview', 'comparison']) el(id).removeAttribute('src');
+    }
     current = work;
     updateGenerationMode();
     trial = donor = reviewed = undefined;
     selected.clear();
     clearRange();
-    input('copyName').value = '';
+    studio.classList.remove('empty', 'generating');
+    el('preview').hidden = !reference;
+    input('findLayer').value = '';
+    input('wire').checked = input('solo').checked = false;
+    inspect('animate');
+    editTool('bind');
     input('compare').checked = false;
     select('focus').value = 'all';
     el('intro').hidden = el('comparison').hidden = true;
@@ -798,7 +905,7 @@ export function mountRigStudio(root: HTMLElement) {
     renderLayers(work);
     refresh();
     seek(0);
-    status('已打开 ' + work.doc.name + '。拖动时间线检查动作，修改后请保存。');
+    status('');
   }
   function renderLayers({ page, figure }: Active) {
     const layers = el('layers');
@@ -813,11 +920,11 @@ export function mountRigStudio(root: HTMLElement) {
       check.type = 'checkbox';
       check.value = l.id;
       check.checked = selected.has(l.id);
-      check.onchange = () => {
-        if (check.checked) selected.add(l.id);
-        else selected.delete(l.id);
-        describeSelection();
-        draw();
+      check.onchange = () => choose(l.id, true);
+      label.onclick = (event) => {
+        if (event.target === check) return;
+        event.preventDefault();
+        choose(l.id, event.shiftKey || event.metaKey || event.ctrlKey);
       };
       const preview = canvas(56, 56),
         size = Math.max(l.w, l.h);
@@ -834,9 +941,12 @@ export function mountRigStudio(root: HTMLElement) {
       text.className = 'name';
       text.textContent = l.name;
       text.title = l.name;
-      label.append(check, preview, text);
+      const part = document.createElement('small');
+      part.textContent = roles[figure.structure.bindings.get(l.id)!.role];
+      label.append(check, preview, text, part);
       layers.append(label);
     }
+    filterLayers();
   }
   async function openFile(file: File) {
     if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MiB');
@@ -851,47 +961,15 @@ export function mountRigStudio(root: HTMLElement) {
     if (current !== previous) throw new Error('编辑位置已改变，请重新打开');
     display(ready);
   }
-  button('import').onclick = button('pick').onclick = () => input('file').click();
+  button('pick').onclick = () => input('file').click();
   input('file').onchange = () => {
     const file = input('file').files?.[0];
     input('file').value = '';
     if (file && allowReplace()) void run(() => openFile(file));
   };
-  const shelf = new ProjectShelf();
-  const stored = select('stored');
-  let listVersion = 0,
-    selectionVersion = 0;
-  function showStored() {
-    const option = stored.selectedOptions[0];
-    el('storedHint').textContent = option?.dataset.hint ?? '';
-    el('storedHint').hidden = !stored.value;
-    stored.title = option?.text ?? '';
-    button('open').disabled = !stored.value || !!option?.disabled;
-  }
-  stored.onchange = () => {
-    selectionVersion++;
-    showStored();
-  };
-  async function list(prefer?: string, selection = selectionVersion) {
-    const version = ++listVersion;
-    const s = await scope();
-    const items = await shelf.list(s.client.storage.assets, lifetime.signal);
-    if (version !== listVersion) return;
-    const next = selectedProject(items, stored.value, selection === selectionVersion ? prefer : undefined);
-    const options = items.map((item) => {
-      const option = new Option(item.label, item.relativePath);
-      option.disabled = item.disabled;
-      option.dataset.hint = item.hint;
-      return option;
-    });
-    stored.replaceChildren(new Option(items.length ? '选择工程' : '暂无本机存档', ''), ...options);
-    stored.value = next;
-    showStored();
-  }
   let historyVersion = 0;
   const history = select('history');
-  const requestOption = (path: string, created: Date) =>
-    new Option(path.split('/').at(-1)!.slice(0, 8) + ' · ' + created.toLocaleString(), path);
+  const requestOption = (path: string, created: Date) => new Option(created.toLocaleString(), path);
   async function listHistory() {
     const version = ++historyVersion;
     const requests = await ai.requests(await scope());
@@ -920,15 +998,12 @@ export function mountRigStudio(root: HTMLElement) {
       const read = await new Archive(assets).read(relativePath).catch(() => null);
       if (read?.digest !== digest) throw e;
     }
+    if (!lifetime.signal.aborted) notifySaved();
     return { ...w, saved: w.doc.revision, digest };
   }
-  button('refresh').onclick = () =>
+  const open = (path: string) =>
     void run(async () => {
-      await Promise.all([list(), listHistory()]);
-    });
-  button('open').onclick = () =>
-    void run(async () => {
-      const path = select('stored').value;
+      if (current && changed() && path === projects + current.doc.id + '.nrig') return;
       if (!path || !allowReplace()) return;
       const previous = current;
       const { bytes, digest } = await new Archive((await scope()).client.storage.assets).read(path);
@@ -941,30 +1016,48 @@ export function mountRigStudio(root: HTMLElement) {
   button('save').onclick = () =>
     void run(async () => {
       if (!current) return;
-      const w = current,
-        selection = selectionVersion;
+      const w = current;
       const saved = await save(await scope(), w);
       if (current.doc.id === w.doc.id) {
         current = { ...current, saved: saved.saved, digest: saved.digest };
         refreshTitle();
       }
-      status('已保存 r' + w.doc.revision + '。工程包含原稿、局部修改和动作。');
+      status(changed() ? '还有新的修改未保存。' : '');
       if (completedFor === w.doc.id) job('');
-      await list(projects + w.doc.id + '.nrig', selection);
     });
-  button('copy').onclick = () =>
-    void run(async () => {
-      if (!current) return;
-      const w = current,
-        selection = selectionVersion;
-      const name = input('copyName').value.trim() || w.doc.name + ' 副本';
-      if (name.length > 256) throw new Error('工程名称过长');
-      const duplicate = { ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined };
-      const saved = await save(await scope(), duplicate);
-      if (current === w) display(saved);
-      status('已另存 ' + name);
-      await list(current === saved ? projects + saved.doc.id + '.nrig' : undefined, selection);
-    });
+  function nameProject(copy: boolean) {
+    if (!current || trial) return;
+    const w = current;
+    const dialog = document.getElementById('rename') as HTMLDialogElement;
+    const field = dialog.querySelector('input')!;
+    field.value = projectTitle(w.doc.name) + (copy ? ' 副本' : '');
+    field.maxLength = 256;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    field.select();
+    dialog.addEventListener(
+      'close',
+      () => {
+        const name = field.value.trim();
+        if (!name || dialog.returnValue !== 'ok' || current !== w) return;
+        if (!copy) {
+          if (name === projectTitle(w.doc.name)) return;
+          current = { ...w, doc: { ...w.doc, name, revision: w.doc.revision + 1 } };
+          refreshTitle();
+          return;
+        }
+        void run(async () => {
+          const duplicate = { ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined };
+          const saved = await save(await scope(), duplicate);
+          if (current === w) display(saved, true);
+          status('已另存「' + name + '」');
+        });
+      },
+      { once: true },
+    );
+  }
+  button('copy').onclick = () => nameProject(true);
+  button('title').onclick = () => nameProject(false);
   button('carry').onclick = () => {
     try {
       if (current) download(pack(current), current.doc.name + '.nrig');
@@ -979,13 +1072,9 @@ export function mountRigStudio(root: HTMLElement) {
       status('正在烘焙网格和动作…');
       const glb = await exportGLB(w.figure);
       lifetime.signal.throwIfAborted();
-      download(new Uint8Array(glb), w.doc.name + '-r' + w.doc.revision + '.glb');
+      download(new Uint8Array(glb), w.doc.name + '.glb');
       status('已生成独立 GLB · Listening。保留 .nrig 工程以继续编辑。');
     });
-  showStored();
-  void list().catch(() => {
-    if (listVersion === 1) stored.replaceChildren(new Option('连接 Nimi 后刷新', ''));
-  });
   void listHistory().catch(() => {
     if (historyVersion === 1) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
   });
@@ -1000,7 +1089,10 @@ export function mountRigStudio(root: HTMLElement) {
     el('job').textContent = text;
   }
   function updateGenerationMode() {
-    const mode = ai.generationMode(current?.doc, completedFor);
+    const mode = ai.generationMode(
+      current ? { id: current.doc.id, name: projectTitle(current.doc.name) } : undefined,
+      completedFor,
+    );
     const auto = input('auto');
     el('autoChoice').hidden = !mode.initial;
     auto.disabled = !mode.initial || !!jobAbort;
@@ -1009,8 +1101,10 @@ export function mountRigStudio(root: HTMLElement) {
     el('generationMode').textContent = mode.notice;
     if (mode.clearCompletion) job('');
   }
+  const disclosure = el('choice').textContent;
   const invalidate = () => {
     choice = undefined;
+    el('choice').textContent = disclosure;
     button('send').disabled = true;
   };
   studio.addEventListener('input', () => {
@@ -1023,21 +1117,70 @@ export function mountRigStudio(root: HTMLElement) {
     },
     true,
   );
+  let fresh = false;
+  function paint(newProject = false) {
+    if (jobAbort) {
+      inspect('generate');
+      return;
+    }
+    if (newProject && !allowReplace()) return;
+    fresh = newProject;
+    studio.classList.add('generating');
+    inspect('generate');
+    input('reference').click();
+  }
+  button('png').onclick = button('choosePNG').onclick = () => paint();
+  input('reference').oncancel = () => {
+    if (!current && !reference) studio.classList.remove('generating');
+    fresh = false;
+  };
   input('reference').onchange = () => {
     invalidate();
-    if (reference) URL.revokeObjectURL(reference);
     const file = input('reference').files?.[0];
     if (!file) return;
+    if (file.type !== 'image/png' || file.size > 32 * 1024 * 1024) {
+      input('reference').value = '';
+      status('请选择 32 MiB 以内的 PNG 原画。', true);
+      return;
+    }
+    if (fresh && current) {
+      clearTrial();
+      seek(0);
+      current = undefined;
+      selected.clear();
+      studio.classList.add('empty');
+      el('diagnostic').hidden = el('editing').hidden = true;
+      viewport.hidden = true;
+      status('');
+      updateGenerationMode();
+    }
+    fresh = false;
+    if (candidate || raw) {
+      button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
+      candidate = raw = undefined;
+      job('先前的结果可从下方找回。');
+    }
+    input('auto').checked = false;
+    if (reference) URL.revokeObjectURL(reference);
     reference = URL.createObjectURL(file);
     for (const id of ['preview', 'comparison']) el<HTMLImageElement>(id).src = reference;
-    el('preview').hidden = false;
+    el('preview').hidden = !current;
+    if (!current) {
+      el('intro').hidden = true;
+      el('comparison').hidden = false;
+    }
+    button('choosePNG').textContent = '更换 PNG 参考图';
+    input('compare').parentElement!.hidden = false;
     input('compare').disabled = false;
   };
   button('verify').onclick = () =>
     void run(async () => {
       invalidate();
-      if (!input('reference').files?.[0]) throw new Error('请先选择一张有权使用的 PNG 参考图');
-      choice = await ai.describe(await scope());
+      const file = input('reference').files?.[0];
+      if (!file) throw new Error('请先选择一张有权使用的 PNG 参考图');
+      const verified = await ai.describe(await scope());
+      if (file !== input('reference').files?.[0] || lifetime.signal.aborted) return;
+      choice = verified;
       el('choice').textContent =
         choice.provider +
         '。发送 1 张 PNG 及要求，生成 1 份分层 SVG。费用由所选服务收取，金额未知，取消后仍可能计费。请确认拥有相应权限。';
@@ -1071,7 +1214,10 @@ export function mountRigStudio(root: HTMLElement) {
       job('已停止等待，正在核对取消状态…');
       if (owner && submitted) stopReceipt = ai.cancelArtwork(owner, submissionId, submitted);
     };
-    invalidate();
+    choice = undefined;
+    button('send').disabled = true;
+    button('choosePNG').disabled = true;
+    button('verify').disabled = true;
     button('find').disabled = true;
     button('stop').disabled = false;
     try {
@@ -1101,12 +1247,13 @@ export function mountRigStudio(root: HTMLElement) {
           const path = ai.requestPath(r.id);
           history.prepend(requestOption(path, new Date(r.time)));
           history.value = path;
-          job('已保留请求 ' + r.id.slice(0, 8) + '。若结果未知，可用原请求找回。');
+          job('正在分层。离开后可按原请求找回结果。');
         });
         submitted = submission.job;
       }
       signal.throwIfAborted();
-      const fileName = 'AI-' + submissionId.slice(0, 8) + '.svg';
+      const fileName =
+        !resume && file ? file.name.replace(/\.png$/i, '').slice(0, 240) + ' · 分层' : '分层原画';
       button('raw').textContent = '下载 ' + fileName + ' 原稿文本';
       if (submitted) svg = await ai.result(s, submitted, signal, job);
       signal.throwIfAborted();
@@ -1127,19 +1274,16 @@ export function mountRigStudio(root: HTMLElement) {
       if (canShow() && !review.length) {
         candidate = await save(s, candidate, canShow);
         if (candidate.saved && canShow()) {
-          display(candidate);
+          display(candidate, true);
           candidate = undefined;
           button('redrawAi').hidden = button('adopt').hidden = true;
           job('已保存「' + work.doc.name + '」本机初稿，请与参考图对照检查遮挡与比例。', work.doc.id);
-          await list(projects + work.doc.id + '.nrig').catch(() =>
-            status('工程已保存。存档列表暂不可用，请刷新列表。', true),
-          );
           return;
         }
       }
       if (candidate?.saved) {
         job('已保存「' + work.doc.name + '」本机初稿。你已切换工作位置，未自动打开。');
-        await list().catch(() => status('工程已保存，请刷新存档列表。', true));
+
         return;
       }
       job(
@@ -1174,7 +1318,7 @@ export function mountRigStudio(root: HTMLElement) {
       jobAbort = undefined;
       updateGenerationMode();
       button('stop').onclick = null;
-      button('find').disabled = false;
+      button('find').disabled = button('choosePNG').disabled = button('verify').disabled = false;
       button('stop').disabled = true;
     }
   }
@@ -1185,18 +1329,30 @@ export function mountRigStudio(root: HTMLElement) {
   button('send').onclick = () => void generate(false);
   button('adopt').onclick = () => {
     if (!candidate || !allowReplace()) return;
-    display(candidate);
+    display(candidate, true);
     job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
     candidate = undefined;
     button('redrawAi').hidden = button('adopt').hidden = true;
   };
-  return () => {
-    lifetime.abort();
-    resize.disconnect();
-    tabObserver.disconnect();
-    cancelAnimationFrame(frame);
-    stage?.dispose();
-    if (reference) URL.revokeObjectURL(reference);
-    studio.remove();
+  inspect('generate');
+  return {
+    open,
+    pick: () => button('pick').click(),
+    paint: () => paint(true),
+    importFile: (file: File) => {
+      if (allowReplace()) void run(() => openFile(file));
+    },
+    away: () => {
+      if (playing) seek(timeline.valueAsNumber);
+    },
+    close: () => {
+      lifetime.abort();
+      resize.disconnect();
+      tabObserver.disconnect();
+      cancelAnimationFrame(frame);
+      stage?.dispose();
+      if (reference) URL.revokeObjectURL(reference);
+      studio.remove();
+    },
   };
 }

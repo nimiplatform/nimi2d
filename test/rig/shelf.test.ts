@@ -4,7 +4,7 @@ import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { start, edit, pack, headingBytes, readHeading, type Basis } from '../../src/rig/document';
 import { defaultMotion } from '../../src/rig/rig';
-import { ProjectShelf, projects, selectedProject } from '../../src/rig/shelf';
+import { ProjectShelf, projects } from '../../src/rig/shelf';
 import { generationMode } from '../../src/rig/illustrate';
 
 const basis: Basis = {
@@ -73,7 +73,7 @@ test('archive headings survive escaped and maximum-length titles with bounded re
   }
 });
 
-test('project list paginates, skips corrupted rows, uses stable selections and reads only changed digests', async () => {
+test('project list paginates, isolates corrupted rows, keeps distinct paths for identical names and reads only changed digests', async () => {
   const { assets, save, reads, replaceDuringRead } = await archives();
   const a = await start(new Uint8Array(2 ** 20), '左袖', 'psd'),
     b = await start(new Uint8Array(2 ** 20), '左袖', 'psd');
@@ -85,13 +85,12 @@ test('project list paginates, skips corrupted rows, uses stable selections and r
   await save(second, pack({ ...b, basis }));
   const shelf = new ProjectShelf();
   const rows = await shelf.list(assets, signal);
-  assert.ok(rows[0].disabled);
-  assert.equal(rows[1].label, '左袖 · r1 · ' + a.doc.id.slice(0, 6));
-  assert.notEqual(rows[1].label, rows[2].label);
-  assert.equal(selectedProject(rows, ''), first);
-  assert.equal(selectedProject(rows, second), second);
-  assert.equal(selectedProject(rows, second, first), first);
-  assert.equal(selectedProject(rows, damaged), '');
+  assert.equal(rows[0].heading, undefined);
+  assert.equal(rows[1].heading?.name, '左袖');
+  assert.equal(rows[1].heading?.name, rows[2].heading?.name);
+  assert.equal(rows[1].relativePath, first);
+  assert.equal(rows[2].relativePath, second);
+  assert.equal(rows[1].sizeBytes - rows[1].heading!.sourceOffset, a.bytes.length);
   reads.length = 0;
   await shelf.list(assets, signal);
   assert.deepEqual(reads, [damaged]);
@@ -99,11 +98,11 @@ test('project list paginates, skips corrupted rows, uses stable selections and r
   await save(first, pack({ ...a, basis, doc: changed }));
   replaceDuringRead(second);
   const stale = await shelf.list(assets, signal);
-  assert.equal(stale[1].disabled, true);
+  assert.equal(stale[1].heading, undefined);
   replaceDuringRead('');
   const updated = await shelf.list(assets, signal);
-  assert.match(updated[1].label, /左袖 · r2/);
-  assert.equal(selectedProject(updated, second), second);
+  assert.equal(updated[1].heading?.revision, 2);
+  assert.equal(updated[2].relativePath, second);
 });
 
 test('completed draft feedback follows only its own project and cannot clear a running or reviewable request', () => {

@@ -39,7 +39,7 @@ const attributes = new Set(
   ),
 );
 
-function parseSVG(source: string) {
+export function parseSVG(source: string) {
   if (source.length > 4e6 || /<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source))
     throw new Error('请选择静态 SVG，移除外部资源和文档类型声明');
   const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
