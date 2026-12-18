@@ -44,6 +44,13 @@ export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
 const value = z.number().min(0).max(1);
 const identifier = z.string().regex(/^p\d+$/);
 const coordinate = z.number().min(0).max(8192);
+const coveredEye = z.strictObject({
+  layer: identifier,
+  side: z.enum(['left', 'right']),
+  center: z.tuple([coordinate, coordinate]),
+});
+export type CoveredEye = z.infer<typeof coveredEye>;
+const coverMessage = '请在脸部标记被独立图层遮住的眼睛。';
 const gripAnchor = z.strictObject({
   hand: identifier,
   cuff: identifier,
@@ -58,6 +65,7 @@ const gripMessage = '静止支撑请选择一只手和相连的袖口，双手�
 export const slot = z
   .strictObject({
     role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
+    coveredEye: coveredEye.optional(),
     side: z.enum(['left', 'right']).optional(),
     follow: identifier.optional(),
     grip: z.array(gripAnchor).min(1).max(2).optional(),
@@ -68,6 +76,7 @@ export const slot = z
     attachment: value.optional(),
   })
   .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage })
+  .refine(({ role, coveredEye }) => !coveredEye || role === 'face', { message: coverMessage })
   .refine(({ role, grip }) => !grip || grip.length === gripCount(role), { message: gripMessage });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
@@ -409,6 +418,9 @@ export function structure(
   }
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
+    const cover = binding.coveredEye;
+    if (cover && (binding.role !== 'face' || cover.layer === id || !bindings.has(cover.layer)))
+      throw new Error(coverMessage);
     if (
       binding.side !== undefined &&
       (!supportsSide(binding.role) || !['left', 'right'].includes(binding.side))
@@ -438,12 +450,18 @@ export function skeleton(page: Page, structure: Structure) {
   const hipX = body ? center(body)[0] : page.w / 2;
   const eyes = group('eye', 'white');
   const whites = group('white');
+  const cover = face && bindings.get(face.id)?.coveredEye;
+  const missing = cover?.side === 'left' ? 1 : cover?.side === 'right' ? -1 : 0;
   // A turned face can put both eyes on the same half of the silhouette.
   // Use the space between distinct eyes for their lids and pupils too.
   // A single eye or two overlapping layers do not establish a pair.
   const pair = (whites.length === 2 ? whites : eyes).slice().sort((a, b) => a.x - b.x);
   const mid =
-    pair.length === 2 && pair[0].x + pair[0].w <= pair[1].x ? (pair[0].x + pair[0].w + pair[1].x) / 2 : headX;
+    cover && whites.length === 1
+      ? (center(whites[0])[0] + cover.center[0]) / 2
+      : pair.length === 2 && pair[0].x + pair[0].w <= pair[1].x
+        ? (pair[0].x + pair[0].w + pair[1].x) / 2
+        : headX;
   const ocular = new Set<Box>([...eyes, ...group('iris', 'light', 'lash', 'blink')]);
   // A leaning head can sit beyond both legs. Classify each leg against
   // the torso independently: two pieces need not be opposite limbs.
@@ -455,12 +473,24 @@ export function skeleton(page: Page, structure: Structure) {
   };
   const arms = group('sleeve', 'arm');
   const issues = [...page.warnings];
+  if (group('face').length > 1 && group('face').some((l) => bindings.get(l.id)?.coveredEye))
+    issues.push('请确认被遮住的眼睛只对应一张脸。');
+  if (
+    cover &&
+    (eyes.length !== 1 ||
+      whites.length !== 1 ||
+      group('iris').length !== 1 ||
+      group('blink').length !== 1 ||
+      group('white', 'blink', 'iris', 'light', 'lash').some((l) => side(l) === missing))
+  )
+    issues.push('遮挡一只眼时，另一只眼须有独立眼白、虹膜和闭眼线。被挡侧不能混入眼部图层。');
   if (!face) issues.push('请标记脸部，确认转头中心');
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
   if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
   const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow && !bindings.get(l.id)?.grip);
   if (unbound.length) issues.push(unbound.length + ' 个部件未绑定，请在图层中选择绑定部位');
   for (const dir of [-1, 1]) {
+    if (dir === missing) continue;
     const label = dir === 1 ? '左' : '右';
     if (!eyes.some((l) => side(l) === dir)) issues.push('缺少' + label + '侧睁眼图层');
     if (!group('blink').some((l) => side(l) === dir)) issues.push('缺少' + label + '眼闭眼线');

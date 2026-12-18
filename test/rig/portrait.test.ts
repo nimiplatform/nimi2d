@@ -18,7 +18,7 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
     viewerRight: [217, 530, 327, 817],
     mouth: [602, 350, 685, 672],
   };
-  const action = (name: string, params: Record<string, number[]> = {}) => ({
+  const action = (name: string, params: object = {}) => ({
     model: [
       {
         role: 'assistant',
@@ -29,6 +29,16 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
   const first = action('mark_features', boxes);
   const eye = { ...boxes, viewerRightIris: [228, 602, 309, 699] };
   assert.deepEqual(lastMarks([action('mark_features', eye), first]), eye);
+  const covered = { ...eye, covered: { side: 'viewerLeft', layer: 'p2' } };
+  assert.deepEqual(lastMarks([action('mark_features', covered)]), covered);
+  for (const change of [
+    { viewerLeftIris: [210, 222, 300, 320] },
+    { covered: { side: 'viewerRight', layer: 'p2' } },
+    { covered: { side: 'viewerLeft', layer: 'hat' } },
+    { covered: { side: 'left', layer: 'p2' } },
+  ]) {
+    assert.equal(lastMarks([action('mark_features', { ...covered, ...change }), first]), undefined);
+  }
   const smile = { ...boxes, mouthGap: [641, 510] };
   assert.deepEqual(lastMarks([action('mark_features', smile), first]), smile);
   for (const mouthGap of [[620], [-1, 300], [1001, 400], [601.3, 505], [620, 501, 550]]) {

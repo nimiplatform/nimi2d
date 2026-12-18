@@ -1,6 +1,6 @@
 import { canvas, pixels } from './artwork';
 import { mappedSubject } from './scene';
-import { center, classify, eyeTimes, poseMesh, sample, type Box, type Page, type Role } from './rig';
+import { center, classify, eyeTimes, neutral, poseMesh, sample, type Box, type Page, type Role } from './rig';
 import { rasterize, type Raster } from './seam';
 import { bottomContact, brokenCut } from './crop';
 import type { Figure } from './stage';
@@ -106,6 +106,19 @@ export function reviewFigure(
   figure: Pick<Figure, 'page' | 'parts' | 'structure'>,
   exposedAreas?: ExposedArea[],
 ) {
+  return inspectFigure(figure, exposedAreas);
+}
+
+// The only exposed eye must work on its own. A glint remains optional.
+export function checkVisibleFeatures(figure: Figure) {
+  inspectFigure(figure, undefined, true);
+}
+
+function inspectFigure(
+  figure: Pick<Figure, 'page' | 'parts' | 'structure'>,
+  exposedAreas?: ExposedArea[],
+  requireFeatures = false,
+) {
   const {
     page,
     parts,
@@ -115,8 +128,25 @@ export function reviewFigure(
   const warn = (key: string, text: string) => {
     if (!findings.has(key)) findings.set(key, text);
   };
+  const feature = (key: string, text: string) => {
+    if (requireFeatures) throw new Error(text);
+    warn(key, text);
+  };
   const head = parts.find((p) => p.joint.role === 'face')?.layer;
   if (!head) return page.review ?? [];
+  const cover = figure.structure.bindings.get(head.id)?.coveredEye;
+  const obscured = cover?.side === 'left' ? 1 : cover?.side === 'right' ? -1 : 0;
+  if (cover) {
+    const layer = parts.find((p) => p.layer.id === cover.layer);
+    warn(
+      'eyeCover',
+      '角色' +
+        (obscured === 1 ? '左' : '右') +
+        '眼按「' +
+        (layer?.layer.name ?? '前景') +
+        '」遮挡处理，请核对转头和眨眼时的效果',
+    );
+  }
   for (const { joint, layer } of parts) {
     if (!['arm', 'leg', 'sleeve', 'white', 'blink', 'lash'].includes(joint.role)) continue;
     const side = layer.name.match(/(?:^|[_-])(L|R)(?=$|[_-])/i)?.[1]?.toUpperCase();
@@ -143,20 +173,27 @@ export function reviewFigure(
     if (!noArms && !any('arm', dir)) warn('arm' + dir, '未识别角色' + name(dir) + '臂，请核对缺层与部位绑定');
     if (any('sleeve', -dir) && !any('sleeve', dir))
       warn('sleeve' + dir, '仅识别一侧衣袖，请确认另一侧是否需要补层');
+    if (dir === obscured) continue;
     const lens = parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir);
     if (!lens?.lens?.some((child) => child.joint.role === 'light'))
       warn('light' + dir, name(dir) + '眼缺少独立高光，请对照原稿');
   }
 
   const rest = new Map<number, number>();
-  const crop = bottomContact(figure);
+  const crop = requireFeatures ? undefined : bottomContact(figure);
   const noLegs = !parts.some(({ joint }) => joint.role === 'leg');
   if (!crop && noLegs) warn('framing', '请核对下身的裁切和前景遮挡。若原画中能看到左腿或右腿，请检查分层。');
   const bodyTimes = [0, 650, 807, 890, 1460, 2200];
-  const times = motion.closedAtRest ? new Set([...bodyTimes, ...eyeTimes(motion)]) : bodyTimes;
-  for (const ms of times) {
-    const eyesOnly = !bodyTimes.includes(ms);
-    const pose = sample(motion, ms);
+  const times = motion.closedAtRest || cover ? new Set([...bodyTimes, ...eyeTimes(motion)]) : bodyTimes;
+  const frames = Array.from(times, (ms) => ({ ms, pose: sample(motion, ms) }));
+  // The author can leave a control idle in this take. Check that both
+  // mouth positions and the closed lid can still be drawn independently.
+  if (requireFeatures) {
+    frames.push({ ms: -1, pose: { ...neutral, blink: 1, mouth: 1 } });
+    frames.push({ ms: -1, pose: neutral });
+  }
+  for (const { ms, pose } of frames) {
+    const eyesOnly = ms >= 0 && !bodyTimes.includes(ms);
     const posed = inputs.map((p) => ({
       ...p,
       xy: poseMesh(p.mesh, p.part.layer, p.part.joint, pose, motion.leftCorrection),
@@ -243,9 +280,9 @@ export function reviewFigure(
       const overlap = (mask: number) => occupied.some((n) => (n & mask) === mask);
       return { seen, overlap, exposed };
     };
-    const figureView = eyesOnly ? undefined : visible(full, 288, 384, false);
+    const figureView = eyesOnly || requireFeatures ? undefined : visible(full, 288, 384, false);
     const close = visible(region, 288, 256, true);
-    const label = '在 ' + ms + ' ms ';
+    const label = ms < 0 ? '在试放时' : '在 ' + ms + ' ms ';
     if (!crop && !noLegs && figureView) {
       for (const dir of sides) {
         if (!any('leg', dir)) warn('leg' + dir, '未识别角色' + name(dir) + '腿，请核对全身范围与遮挡');
@@ -255,27 +292,30 @@ export function reviewFigure(
     }
     if (close.exposed > 10) warn('skin', '眼口下方' + label + '缺少脸部底色，请检查遮挡补全');
     if (!close.seen('face')) {
-      warn('hidden', '脸部' + label + '不可见，请检查头发与脸部画序');
+      feature('hidden', '脸部' + label + '不可见，请检查头发与脸部画序');
       continue;
     }
     if (!eyesOnly) {
       if (pose.mouth > 0.35 && !close.seen('mouth'))
-        warn('mouth', '张口' + label + '不可见，请检查口部图层和画序');
-      if (!pose.mouth && !close.seen('lips')) warn('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
+        feature('mouth', '张口' + label + '不可见，请检查口部图层和画序');
+      if (!pose.mouth && !close.seen('lips'))
+        feature('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
     }
     for (const dir of sides) {
       const side = name(dir);
-      if (pose.blink < 0.6) {
+      if (dir !== obscured && pose.blink < 0.6) {
+        if (requireFeatures && pose.blink === 0 && !close.seen('white', dir))
+          throw new Error(side + '眼眼白' + label + '不可见，请检查虹膜范围和遮挡');
         if (!close.seen('white', dir, 1))
-          warn('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
+          feature('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
         if (
           !close.seen('white', dir, 2) &&
           !findings.has('light' + dir) &&
           (sampledGlints.has(dir) || !glintInEye(posed, dir, page, region))
         )
           warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
-      } else if (pose.blink === 1 && !close.seen('blink', dir))
-        warn('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
+      } else if (dir !== obscured && pose.blink === 1 && !close.seen('blink', dir))
+        feature('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
       if (!figureView) continue;
       const arm = dir > 0 ? leftArm : rightArm,
         sleeve = dir > 0 ? leftSleeve : rightSleeve;

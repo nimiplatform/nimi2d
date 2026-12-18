@@ -1,6 +1,17 @@
 import { canvas, pixels } from '../artwork';
+import { checkCoverAtRest } from '../eye-cover';
 import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
-import { classify, operations, type Box, type Layer, type Operation, type Point, type Redraw } from '../rig';
+import {
+  center,
+  classify,
+  operations,
+  type Box,
+  type CoveredEye,
+  type Layer,
+  type Operation,
+  type Point,
+  type Redraw,
+} from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
 import {
@@ -24,14 +35,22 @@ const rectangle = z
 export const eyesSelection = z.object({
   viewerLeft: rectangle,
   viewerRight: rectangle,
+  covered: z
+    .strictObject({
+      side: z.enum(['viewerLeft', 'viewerRight']),
+      layer: z.string().regex(/^p\d+$/),
+    })
+    .optional(),
 });
 export type ClosedEyeMarks = z.infer<typeof eyesSelection>;
-const selection = eyesSelection.extend({
-  mouth: rectangle,
-  mouthGap: z.array(z.int().min(0).max(1000)).length(2).optional(),
-  viewerLeftIris: rectangle.optional(),
-  viewerRightIris: rectangle.optional(),
-});
+const selection = eyesSelection
+  .extend({
+    mouth: rectangle,
+    mouthGap: z.array(z.int().min(0).max(1000)).length(2).optional(),
+    viewerLeftIris: rectangle.optional(),
+    viewerRightIris: rectangle.optional(),
+  })
+  .refine((m) => !m.covered || !m[`${m.covered.side}Iris`]);
 export type Marks = z.infer<typeof selection>;
 
 // The original filmstrip and the local face selection use different
@@ -66,7 +85,7 @@ export async function faceDetail(work: Active, source: HTMLCanvasElement, marks?
       previousBoxes: marks,
       currentIrisBounds: irisBounds(work),
       focus:
-        'The last picture is a tight crop of the ORIGINAL face. Use 0..1000 normalized [top,left,bottom,right] within this crop. If both eyes are closed, use paint_open_eyes on the two lids, leaving room for the openings and avoiding brows. Never infer pupils from closed lines. For visible open eyes, use mark_features on both eyes including lashes and on the lip line. If upper teeth are visible, mark mouthGap [y,x] on the dark gap directly beneath them. Dashed yellow boxes show current iris cuts. For a misplaced pupil supply its tighter iris coordinates alongside the original eye and lip boxes. Keep highlights in place.',
+        'The last picture is a tight crop of the ORIGINAL face. Use 0..1000 normalized [top,left,bottom,right] within this crop. For visible closed lids use paint_open_eyes, allowing room to open below the brows. Never infer pupils from closed lines or hidden eyes. For visible open eyes, use mark_features including lashes and the lip line. If upper teeth are visible, mark mouthGap [y,x] on the dark gap directly beneath them. Dashed yellow boxes show current iris cuts. For a misplaced pupil supply its tighter iris coordinates alongside the original eye and lip boxes. Keep highlights in place.',
     },
   };
 }
@@ -146,20 +165,50 @@ function portraitInput(work: Active, source: HTMLCanvasElement) {
   return { layer, crop, plate };
 }
 
+const hasEyes = (work: Active) =>
+  [...work.figure.structure.bindings.values()].some(({ role }) =>
+    ['eye', 'white', 'iris', 'light', 'lash', 'blink'].includes(role),
+  );
+
+// The hidden box only locates the contact with the foreground. No ink
+// inside it is used to infer a pupil or an eyelid.
+function eyeCover(work: Active, face: Layer, crop: Box, marks?: ClosedEyeMarks) {
+  const saved = work.figure.structure.bindings.get(face.id)!.coveredEye;
+  const cover = marks?.covered;
+  if (!cover) return saved;
+  const side = cover.side === 'viewerLeft' ? 'right' : 'left';
+  const point = center(featureBox(crop, marks[cover.side]));
+  if (saved) {
+    if (saved.layer !== cover.layer || saved.side !== side || saved.center.some((n, i) => point[i] !== n))
+      throw new SelectionProblem('遮挡物或被挡的眼睛位置已改变。请保留原有遮挡。');
+    return saved;
+  }
+  if (hasEyes(work)) throw new SelectionProblem('原有眼部图层不能改作遮挡。请保留已有眼睛。');
+  return { side, layer: cover.layer, center: point } satisfies CoveredEye;
+}
+
+function requireCover(work: Active, cover: CoveredEye, visible: Box) {
+  try {
+    checkCoverAtRest(work.figure, cover, visible);
+  } catch (error) {
+    throw new SelectionProblem(error instanceof Error ? error.message : '请检查遮挡图层。');
+  }
+}
+
 function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
   const marks = eyesSelection.safeParse(boxes);
-  if (!marks.success) throw new SelectionProblem('请分别框住两只闭眼。');
+  if (!marks.success) throw new SelectionProblem('请核对两侧眼框和遮挡物。');
   const { layer, crop, plate } = portraitInput(work, source);
   const { parts, structure } = work.figure;
-  if (
-    [...structure.bindings.values()].some(({ role }) =>
-      ['eye', 'white', 'iris', 'light', 'lash', 'blink'].includes(role),
-    )
-  )
-    throw new SelectionProblem('工程已有独立眼部图层，请保留原稿并在已有图层上继续修改。');
+  if (hasEyes(work)) throw new SelectionProblem('工程已有独立眼部图层，请保留原稿并在已有图层上继续修改。');
   const left = featureBox(crop, marks.data.viewerLeft);
   const right = featureBox(crop, marks.data.viewerRight);
   if (left.x + left.w > right.x) throw new SelectionProblem('两个眼框交叠，请分别选中画面左眼和右眼。');
+  const cover = eyeCover(work, layer, crop, marks.data);
+  if (cover) {
+    if (!marks.data.covered) throw new SelectionProblem('请明确标出原画中的遮挡。');
+    requireCover(work, cover, cover.side === 'right' ? right : left);
+  }
   const original = work.original.page.layers.find((p) => p.id === layer.id);
   const index = parts.findIndex((p) => p.layer.id === layer.id);
   if (
@@ -176,7 +225,8 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
     [left, 'R'],
     [right, 'L'],
   ] as const;
-  const regions = sites.map(([area, side]) => {
+  const visible = sites.filter(([, side]) => cover?.side !== (side === 'R' ? 'right' : 'left'));
+  const regions = visible.map(([area, side]) => {
     const name = side === 'R' ? '画面左眼' : '画面右眼';
     const { x, y, w, h } = area;
     const overlay = canvas(w, h);
@@ -229,11 +279,11 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
     const edited = () => ink.some((value, i) => value !== actual[i] || value !== displayed[i]);
     return { area, side, name, allowed, edited, permits, check };
   });
-  return { layer, plate, original, crop, regions };
+  return { layer, plate, original, crop, regions, cover };
 }
 
 function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
-  const { layer, plate, original, crop, regions: surfaces } = eyeSurfaces(work, source, boxes);
+  const { layer, plate, original, crop, regions: surfaces, cover } = eyeSurfaces(work, source, boxes);
   const regions = surfaces.map(({ area, side, name, permits, check, allowed }) => {
     let lid: Piece | undefined;
     try {
@@ -247,7 +297,7 @@ function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeM
     check(lid);
     return { area, side, lid, permits, check };
   });
-  return { layer, plate, original, crop, regions };
+  return { layer, plate, original, crop, regions, cover };
 }
 
 // A read-only suggestion. The caller must explicitly choose the returned
@@ -260,8 +310,9 @@ export function suggestLidBounds(
   const parsed = eyesSelection.safeParse(boxes);
   if (!parsed.success) return;
   const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
-  for (const mark of [boxes.viewerLeft, boxes.viewerRight]) {
-    const { w, h } = featureBox(crop, mark);
+  for (const field of ['viewerLeft', 'viewerRight'] as const) {
+    if (field === boxes.covered?.side) continue;
+    const { w, h } = featureBox(crop, boxes[field]);
     if (w * h > lidStudyPixels) return;
   }
   try {
@@ -333,10 +384,21 @@ export async function openEyeEdits(
 ): Promise<Operation[]> {
   if (opened.width !== source.width || opened.height !== source.height || !selection.safeParse(marks).success)
     throw new SelectionProblem('请使用同一画幅的睁眼图，并在同一面部特写上框选眼口。');
-  const { layer, original, crop, plate, regions } = openingAreas(work, source, authorized);
+  const hidden = authorized.covered?.side;
+  if (
+    marks.covered?.side !== hidden ||
+    marks.covered?.layer !== authorized.covered?.layer ||
+    (hidden && marks[hidden].some((n, i) => n !== authorized[hidden][i]))
+  )
+    throw new SelectionProblem('请保留补画时指定的遮挡图层和被挡眼框。');
+  const { layer, original, crop, plate, regions, cover } = openingAreas(work, source, authorized);
   const { plate: fresh } = portraitInput(work, opened);
   const parts: Piece[] = [];
   const lip = featureBox(crop, marks.mouth);
+  if (hidden) {
+    const area = featureBox(crop, marks[hidden]);
+    if (lip.y < area.y + area.h) throw new SelectionProblem('嘴唇框须避开被挡眼框。');
+  }
   for (const { area, side, lid, check } of regions) {
     const eye = side === 'R' ? 'viewerLeft' : 'viewerRight';
     const box = featureBox(crop, marks[eye]);
@@ -350,14 +412,13 @@ export async function openEyeEdits(
     try {
       const layers = openedEyeLayers(plate, fresh, lid, box, side, iris && featureBox(crop, iris));
       for (const part of layers) check(part);
+      if (cover) requireCover(work, cover, layers[0]);
       parts.push(...assertEyeOwnership(work, layers));
     } catch (error) {
-      if (
-        !(
-          error instanceof EyeSelectionIssue ||
-          (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
-        )
-      )
+      if (!(
+        error instanceof EyeSelectionIssue ||
+        (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
+      ))
         throw error;
       throw new SelectionProblem(eye + ' ' + error.message);
     }
@@ -375,7 +436,10 @@ export async function openEyeEdits(
   }
   const map = work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
   const base = refillFace(layer, original, [], parts, repaired, map, true);
-  const edits = [await makeRedraw(base, layer, binding.get(layer.id)!, true, true)];
+  const settings = binding.get(layer.id)!;
+  const edits = [
+    await makeRedraw(base, layer, cover ? { ...settings, coveredEye: cover } : settings, true, true),
+  ];
   await appendFeatures(work, edits, parts, new Map(), true);
   return [...edits, { kind: 'motion', motion: { ...work.figure.structure.motion, closedAtRest: true } }];
 }
@@ -556,7 +620,14 @@ export function refillFace(
   closedAtRest = false,
 ) {
   const jaw = parts.find((p) => p.jaw && classify(p.name) === 'lips');
-  if (!previous.length && !jaw && !closedAtRest) return behindFeatures(layer, parts);
+  if (
+    !previous.length &&
+    !jaw &&
+    !closedAtRest &&
+    layer.texture === original.texture &&
+    displayed === layer.texture
+  )
+    return behindFeatures(layer, parts);
   if (
     (['x', 'y', 'w', 'h'] as const).some((k) => layer[k] !== original[k]) ||
     layer.texture.width !== original.texture.width ||
@@ -587,8 +658,8 @@ export function refillFace(
     }
   }
   for (let i = 0; i < actual.length; i += 4) {
-    if (jaw && diff(actual, painted, i) && diff(corrected.data, prior, i))
-      throw new SelectionProblem('露齿选区与已调整的脸部颜色重叠，请作者检查。');
+    if (diff(actual, painted, i) && diff(corrected.data, prior, i))
+      throw new SelectionProblem('眼口选区与已调整的脸部颜色重叠，请作者检查。');
     if (!diff(prior, actual, i)) continue;
     if (diff(corrected.data, clean, i) && diff(corrected.data, actual, i))
       throw new SelectionProblem('新选区与已修改的脸部笔触重叠，请缩小选区或交给作者检查。');
@@ -674,6 +745,9 @@ export async function featureEdits(
   const { layer, crop, plate } = portraitInput(work, source);
   const binding = work.figure.structure.bindings;
   const edits: Redraw[] = [];
+  const cover = eyeCover(work, layer, crop, 'viewerLeft' in hints ? hints : undefined);
+  const hidden = cover && (cover.side === 'right' ? 'viewerLeft' : 'viewerRight');
+  if (hidden && hints[`${hidden}Iris`]) throw new SelectionProblem('请勿给被遮挡的眼睛指定虹膜。');
   const extracted = new Map<string, Redraw>();
   for (const op of operations(work.doc.past))
     if (op.kind === 'redraw' && op.fromSelection) extracted.set(op.layer, op);
@@ -702,6 +776,7 @@ export async function featureEdits(
     ['viewerLeft', 'R', hints.viewerLeftIris],
     ['viewerRight', 'L', hints.viewerRightIris],
   ] as const) {
+    if (hidden === name) continue;
     if (!full && !hint) continue;
     try {
       const placement = hint && featureBox(crop, hint);
@@ -735,14 +810,13 @@ export async function featureEdits(
           throw new SelectionProblem('找不到原眼孔，请先检查眼白层。');
         cut = irisLayers(plate, eye, placement, side);
       } else continue;
+      if (cover) requireCover(work, cover, cut[0]);
       parts.push(...assertEyeOwnership(work, cut));
     } catch (error) {
-      if (
-        !(
-          error instanceof EyeSelectionIssue ||
-          (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
-        )
-      )
+      if (!(
+        error instanceof EyeSelectionIssue ||
+        (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
+      ))
         throw error;
       missing.push(name + (hint ? 'Iris ' : ' ') + error.message);
     }
@@ -776,7 +850,10 @@ export async function featureEdits(
         ];
     const displayed = work.figure.parts.find((p) => p.layer.id === layer.id)?.map;
     const base = refillFace(layer, original, previous, next, repaired, displayed);
-    edits.push(await makeRedraw(base, layer, binding.get(layer.id)!, true, true));
+    const settings = binding.get(layer.id)!;
+    edits.push(
+      await makeRedraw(base, layer, cover ? { ...settings, coveredEye: cover } : settings, true, true),
+    );
   }
   await appendFeatures(work, edits, parts, extracted, !!full);
   if (gap && edits.length === 1) throw new SelectionProblem('下颌选区与当前工程相同，未改动工程。');

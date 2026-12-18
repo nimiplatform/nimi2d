@@ -9,6 +9,8 @@ import { extendMesh } from './extend-mesh';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
+import { checkCoveredMotion } from './eye-cover';
+import { checkVisibleFeatures } from './visibility';
 import {
   type Layer,
   type Box,
@@ -339,7 +341,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     part.lens = children;
     part.map = lens;
   }
-  return {
+  const figure: Figure = {
     page,
     basis,
     parts: parts.filter((p) => !merged.has(p)),
@@ -349,6 +351,17 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     changed,
     missedMasks,
   };
+  const cover = face && structure.bindings.get(face.id)?.coveredEye;
+  if (cover && !issues.length) {
+    try {
+      const shared = gripKeys(figure);
+      checkCoveredMotion(figure, cover, (p) => shared.get(p.layer.id) ?? bakePart(p, structure.motion));
+      checkVisibleFeatures(figure);
+    } catch (error) {
+      issues.push(error instanceof Error ? error.message : '无法核对眼部遮挡。');
+    }
+  }
+  return figure;
 }
 
 type SurfaceSource = Pick<Figure, 'page' | 'structure'>;

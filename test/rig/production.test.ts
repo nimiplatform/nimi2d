@@ -735,6 +735,54 @@ test('an eye study fits its own face, including off-centre and cropped portraits
   assert.deepEqual(eyeFrame({ x: 0, y: 4, w: 56, h: 28 }, 120, 40), { x: 0, y: 0, side: 56 });
 });
 
+test('an ambiguous source cannot authorize painting both eyes or a guessed foreground', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  const slot: Choice = {
+    ...choice,
+    formats: ['png'],
+    mask: { role: 'reference', baseLimit: 1e6, limit: 1e6 },
+  };
+  const pose = { needsFace: true, originalEyes: 'obscured' as const };
+  await job.checkpoint(work, true, pose);
+  job.faceInView = true;
+  assert.equal(available(job, 'mark_features', slot), false);
+  assert.equal(available(job, 'paint_open_eyes', slot), false);
+
+  const front = { ...work.page.layers[1], x: 13, y: 9 };
+  const page = { ...work.page, layers: [work.page.layers[0], front] };
+  const figure = buildFigure(page, structure(page, []));
+  const aligned = { ...work, doc: { ...work.doc, kind: 'psd' as const }, page, figure };
+  job.inspect(aligned);
+  job.faceInView = false;
+  assert.equal(available(job, 'paint_open_eyes', slot), false);
+  job.faceInView = true;
+  assert.equal(available(job, 'paint_open_eyes', slot), true);
+  assert.equal(available(job, 'mark_features', slot), true);
+  assert.equal(available(job, 'paint_open_eyes', choice), false);
+  const both = { viewerLeft: [121, 90, 250, 440], viewerRight: [120, 600, 250, 880] };
+  const covered = { side: 'viewerLeft' as const, layer: 'p8' };
+  for (const eyes of [both, { ...both, covered }]) {
+    await assert.rejects(draw(job, 1, source, slot, { eyes }, job.scope.signal, noop), /单眼|遮挡/);
+  }
+  await job.update({ originalEyes: 'closed' });
+  await assert.rejects(
+    draw(
+      job,
+      2,
+      source,
+      slot,
+      { eyes: { ...both, covered: { ...covered, layer: 'p1' } } },
+      job.scope.signal,
+      noop,
+    ),
+    /单眼|遮挡/,
+  );
+  assert.deepEqual(submits, []);
+  assert.equal(job.current.drawings, 0);
+  assert.equal(job.current.opening, undefined);
+});
+
 test('closed lids cannot stand in for a visible iris and an eye drawing cannot move across takes', async () => {
   const { job, choice, reopen, submits } = await session();
   const work = await candidate();

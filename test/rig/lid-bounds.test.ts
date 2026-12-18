@@ -4,10 +4,15 @@ import {
   behindFeatures,
   eyeOpeningMask,
   featureBox,
+  featureEdits,
+  openEyeEdits,
+  refillFace,
   SelectionProblem,
   suggestLidBounds,
 } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
+import { buildFigure } from '../../src/rig/stage';
+import { structure } from '../../src/rig/rig';
 
 // Same-size document surfaces. Exercise the actual normalized selection
 // and mask code, including reading back just the marked pixels.
@@ -121,6 +126,27 @@ test('the eye fill uses clean donors but leaves the visible one-pixel border exa
   assert.deepEqual([...data.slice(4 * 60, 4 * 61)], [131, 80, 44, 255]);
 });
 
+test('first extraction protects existing local paint inside a lid and leaves independent strokes alone', () => {
+  const { work, plate } = portrait();
+  const face = work.figure.parts[0].layer;
+  const paint = (x: number, y: number) => {
+    const next = surface(plate.width, plate.height),
+      ctx = next.getContext('2d')!;
+    ctx.drawImage(plate, 0, 0);
+    const dot = ctx.createImageData(1, 1);
+    dot.data.set([4, 158, 28, 255]);
+    ctx.putImageData(dot, x, y);
+    return next;
+  };
+  const texture = surface(22, 10);
+  texture.getContext('2d')!.putImageData(plate.getContext('2d')!.getImageData(9, 11, 22, 10), 0, 0);
+  const parts = [{ name: 'eye_R_sclera', x: 9, y: 11, w: 22, h: 10, texture }];
+  assert.throws(() => refillFace({ ...face, texture: paint(19, 18) }, face, [], parts), SelectionProblem);
+  assert.throws(() => refillFace(face, face, [], parts, face, paint(19, 18)), SelectionProblem);
+  const next = refillFace({ ...face, texture: paint(56, 7) }, face, [], parts);
+  assert.deepEqual([...next.texture.getContext('2d')!.getImageData(56, 7, 1, 1).data], [4, 158, 28, 255]);
+});
+
 test('a tall angled selection can shrink inside its own boundaries without crossing hair or moving the other eye', () => {
   const { work, plate } = portrait();
   const entered = structuredClone(marks);
@@ -141,7 +167,7 @@ test('a tall angled selection can shrink inside its own boundaries without cross
   );
   const mask = eyeOpeningMask(work, plate, suggestion);
   const data = mask.getContext('2d')!.getImageData(0, 0, 64, 48).data;
-  const bounds = Object.values(suggestion).map((q) => featureBox(size, q));
+  const bounds = [suggestion.viewerLeft, suggestion.viewerRight].map((q) => featureBox(size, q));
   let found = 0;
   for (let y = 0; y < 48; y++)
     for (let x = 0; x < 64; x++) {
@@ -175,4 +201,74 @@ test('blank skin, a brow, overwritten paint, an obstructed centre and overlappin
     }),
     undefined,
   );
+});
+
+function oneLid(kind = 'lid', alpha = 255) {
+  const { plate } = portrait(kind);
+  const face = { id: 'p0', name: 'face', ...size, texture: plate };
+  const front = surface(28, 36);
+  const ctx = front.getContext('2d')!;
+  const image = ctx.createImageData(front.width, front.height);
+  for (let i = 0; i < image.data.length; i += 4) image.data.set([45, 28, 32, alpha], i);
+  ctx.putImageData(image, 0, 0);
+  const card = { id: 'p1', name: 'card', x: 36, y: 1, w: 28, h: 36, texture: front };
+  const page = { ...size, layers: [face, card], warnings: [] };
+  const figure = buildFigure(
+    page,
+    structure(page, [{ kind: 'bind', layer: card.id, settings: { role: 'stationary' } }]),
+  );
+  const src = surface(size.w, size.h);
+  src.getContext('2d')!.drawImage(plate, 0, 0);
+  src.getContext('2d')!.drawImage(front, card.x, card.y);
+  const work = { page, original: figure, figure, doc: { past: [] } } as unknown as Active;
+  const selection = { ...marks, covered: { side: 'viewerRight' as const, layer: 'p1' } };
+  return { work, src, selection };
+}
+
+test('a hidden eye never enters the drawing mask, and one real lid is still required', () => {
+  const { work, src, selection } = oneLid();
+  const mask = eyeOpeningMask(work, src, selection);
+  const bytes = mask.getContext('2d')!.getImageData(0, 0, size.w, size.h).data;
+  const eye = featureBox(size, selection.viewerLeft);
+  for (let y = 0; y < size.h; y++)
+    for (let x = 0; x < size.w; x++) {
+      const inside = x >= eye.x && x < eye.x + eye.w && y >= eye.y && y < eye.y + eye.h;
+      assert.equal(bytes[(y * size.w + x) * 4], inside ? 255 : 0);
+    }
+  const none = oneLid('blank');
+  assert.throws(() => eyeOpeningMask(none.work, none.src, selection), SelectionProblem);
+  const partial = oneLid('lid', 254);
+  assert.throws(() => eyeOpeningMask(partial.work, partial.src, selection), SelectionProblem);
+  assert.throws(
+    () => eyeOpeningMask(work, src, { ...selection, covered: { ...selection.covered, layer: 'p0' } }),
+    SelectionProblem,
+  );
+});
+
+test('eye completion cannot change the approved cover, its box or the hidden iris', async () => {
+  const { work, src, selection } = oneLid();
+  const request = { ...selection, mouth: [710, 280, 920, 640] };
+  for (const changed of [
+    { covered: undefined },
+    { covered: { ...selection.covered, layer: 'p3' } },
+    { covered: { ...selection.covered, side: 'viewerLeft' as const } },
+    { viewerRight: [240, 657, 640, 906] },
+    { viewerRightIris: [245, 760, 315, 857] },
+  ])
+    await assert.rejects(
+      openEyeEdits(work, src, src, { ...request, ...changed }, selection),
+      SelectionProblem,
+    );
+  await assert.rejects(openEyeEdits(work, src, src, request, marks), /遮挡图层/);
+  await assert.rejects(
+    openEyeEdits(work, src, src, { ...request, mouth: [525, 650, 750, 840] }, selection),
+    /嘴唇框/,
+  );
+  const binding = work.figure.structure.bindings;
+  binding.set('p0', { role: 'face', coveredEye: { layer: 'p1', side: 'left', center: [50, 21] } });
+  await assert.rejects(featureEdits(work, src, { viewerRightIris: [245, 760, 315, 857] }), /虹膜/);
+  await assert.rejects(featureEdits(work, src, { ...request, viewerRight: [270, 657, 770, 906] }), /位置/);
+  binding.set('p0', { role: 'face' });
+  binding.set('p2', { role: 'white' });
+  await assert.rejects(featureEdits(work, src, request), /原有眼部/);
 });

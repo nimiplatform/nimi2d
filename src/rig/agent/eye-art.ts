@@ -75,7 +75,7 @@ export async function openView(
   let changes = 0;
   for (let k = 0; k < before.data.length; k += 4) {
     if (!mask.data[k]) continue;
-    if (painted.data[k + 3] !== 255) throw new Error('补画未覆盖双眼。');
+    if (painted.data[k + 3] !== 255) throw new Error('补画未覆盖完整的眼部选区。');
     for (let c = k; c < k + 3; c++) {
       if (before.data[c] !== painted.data[c]) changes++;
       before.data[c] = painted.data[c];
@@ -100,11 +100,21 @@ export async function portraitPreview(
   source: HTMLCanvasElement,
   marks?: Partial<Marks>,
 ) {
-  if (!job.current.opening) return faceDetail(work, source, marks);
-  const view = await faceDetail(work, await readOpening(job, work, source), marks);
+  if (!job.current.opening) {
+    const view = await faceDetail(work, source, marks);
+    if (job.current.originalEyes === 'obscured' && job.current.needsFace)
+      view.text.focus =
+        'ORIGINAL face. Only if one eye is entirely hidden by an independent foreground object, give covered={side:"viewerLeft" or "viewerRight",layer:its ID}. Give both viewerLeft and viewerRight boxes [top,left,bottom,right] in 0–1000. Centre the hidden box on the expected eye behind the object. Never mark its iris. If the visible eye has iris ink, use mark_features. Use paint_open_eyes only for a clearly closed visible lid. If uncertain, partly visible or no independent cover, finish for review. Possible foreground layers: ' +
+        JSON.stringify(job.eyeCovers);
+    return view;
+  }
+  const { eyes } = job.current.opening;
+  const view = await faceDetail(work, await readOpening(job, work, source), marks ?? eyes);
   view.text.focus =
-    'Open-eye proposal. If it preserves this face, use mark_features with the visible open lids, both irises and original lips. Keep both eye boxes inside these original painting bounds [top,left,bottom,right] in 0–1000: ' +
-    JSON.stringify(job.current.opening.eyes) +
+    'Open-eye proposal. If it preserves this face, use mark_features on the visible lids, irises and original lips. ' +
+    (eyes.covered ? 'Copy covered and the hidden box unchanged. Do not mark a hidden iris. ' : '') +
+    'Keep each visible eye inside its original selection [top,left,bottom,right] in 0–1000: ' +
+    JSON.stringify(eyes) +
     '. Otherwise finish for review.';
   return view;
 }

@@ -107,6 +107,7 @@ export const layout = `
         </div>
       </div>
       <button id="hold" hidden>双手握持</button>
+      <button id="eyeCover" hidden></button>
       <button id="alignIris" hidden>校准虹膜</button>
       <small id="holdHint" hidden></small>
       <label id="cutRow" hidden><input type="checkbox" id="keepBottom"/> 保持画面下缘平齐</label>

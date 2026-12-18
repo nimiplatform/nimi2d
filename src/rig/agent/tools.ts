@@ -83,7 +83,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'paint_open_eyes')
     return (
       !!r.needsFace &&
-      (r.eyesOnly || r.originalEyes === 'closed') &&
+      (r.eyesOnly || r.originalEyes === 'closed' || job.canStudyCover) &&
       !!r.candidate?.fitted &&
       !r.opening &&
       !r.restoreOnly &&
@@ -120,7 +120,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       !job.unbound.length
     );
   if (r.needsFace && r.originalEyes && r.originalEyes !== 'open')
-    return name === 'finish_take' || (name === 'mark_features' && !!r.opening);
+    return name === 'finish_take' || (name === 'mark_features' && (!!r.opening || job.canStudyCover));
   if (name === 'complete_underlap' && !job.repairable) return false;
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
@@ -209,6 +209,7 @@ export function plots(figure: Active['figure']) {
         : [],
     ),
     possibleGrips: parts.filter((p) => canHold(figure, p.id)).map((p) => p.id),
+    coveredEye: figure.parts.find(p=>p.joint.role==='face')?.joint.coveredEye,
     grips: parts.flatMap(({ id }) => {
       const grip = figure.structure.bindings.get(id)?.grip;
       return grip
@@ -425,7 +426,9 @@ export function productionTools(
                 : r.eyesOnly || r.originalEyes === 'closed'
                   ? 'Use paint_open_eyes only for closed eyes if available. Otherwise report review. Never use a lid as an iris.'
                   : r.originalEyes === 'obscured'
-                    ? 'The eyes are obscured. Report this limitation for review.'
+                    ? job.canStudyCover
+                      ? 'Check the crop. For one fully covered eye use covered and mark only visible ink. If its mate is closed, paint only that visible lid. If uncertain return review.'
+                      : 'No independent eye cover was found. Return review.'
                     : 'Identify both eyes and the lips on this crop with mark_features.'
               : !r.candidate?.fitted
                 ? 'The visible ink has not been extracted. Correct the guide or request review.'
@@ -690,19 +693,28 @@ export function productionTools(
     maxItems: 4,
     description: '[top_y,left_x,bottom_y,right_x] in the latest tight face crop (0..1000).',
   });
+  const covered = opt(
+    obj({
+      side: oneOf(['viewerLeft', 'viewerRight'], {
+        description:
+          'Image side of ONE completely hidden eye. Box its expected location, not the entire object. Never give a hidden iris.',
+      }),
+      layer: str({
+        pattern: '^p[0-9]+$',
+        description: 'Actual foreground layer ID covering that eye, from the face comparison.',
+      }),
+    }),
+  );
+  const eyeFields = { viewerLeft: mark, viewerRight: mark };
   const drawEyes = defineTool({
     name: 'paint_open_eyes',
     replay: 'safe',
     description:
-      'One paid masked drawing, exclusively for a source with BOTH eyes closed. Do not use to replace open eyes or hair. In the original face crop select the two closed lids including room for their natural open shapes, excluding brows. Returns a proposal to inspect before cutting. Its new colours require artist review. The motion begins and ends with the original closed eyes.',
-    parameters: obj({
-      viewerLeft: mark,
-      viewerRight: mark,
-    }),
-    execute: ({ viewerLeft, viewerRight }, api) =>
+      'One paid masked drawing only if every visible eye is closed. Select closed lids including room for their natural open shapes, excluding brows. If one eye is fully occluded set covered and select its expected location. That eye receives no paint. Never use to replace a visible iris. New colours need author review. Start and end on the original closed pose.',
+    parameters: job.current.eyesOnly ? obj(eyeFields) : obj({ ...eyeFields, covered }),
+    execute: (eyes, api) =>
       act(api.taskId, '补画睁眼时的样子', async () => {
         if (job.current.steps.some((s) => s.task === api.taskId)) return portrait();
-        const eyes = { viewerLeft, viewerRight };
         let paid;
         try {
           paid = await draw(job, api.taskId, source, illustrator, { eyes }, signal, () =>
@@ -735,10 +747,11 @@ export function productionTools(
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Locate both eyes (lids but no brows) and lips in the latest face crop. Viewer left means image left. Use [top,left,bottom,right] in 0–1000 per box. For visible upper teeth mark mouthGap below them. Tightly box the visible iris if needed. On an already cut face, correct just the iris marks or just the mouthGap per step. Iris changes return a comparison before saving. Omit extra marks for a full recut.',
+      'Locate eyes (lids but no brows) and lips on the face crop, [top,left,bottom,right] in 0–1000. If ONE eye is fully hidden in an obscured source, identify its front layer with covered. Retain the same hidden box and cover after a paid study. Never turn a lid or foreground into a pupil. Mark mouthGap under visible upper teeth. On a cut face correct just the visible iris boxes or just mouthGap. Omit extra marks for a full recut.',
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
+      covered,
       mouth: mark,
       viewerLeftIris: opt(mark),
       viewerRightIris: opt(mark),
@@ -763,12 +776,14 @@ export function productionTools(
         let next: Active;
         try {
           const study = job.current.opening;
+          if (job.current.needsFace && !job.matchesEyeCover(boxes.covered))
+            throw new SelectionProblem(
+              '单眼被挡时，请指定实际盖住它的前景图层。不能用单眼取代原本可见的双眼。',
+            );
           if (
             !study &&
             job.current.needsFace &&
-            (job.current.eyesOnly ||
-              job.current.originalEyes === 'closed' ||
-              job.current.originalEyes === 'obscured')
+            (job.current.eyesOnly || job.current.originalEyes === 'closed')
           )
             throw new SelectionProblem('原稿未显示完整双眼，不能把闭眼线或遮挡当作虹膜。');
           const changes = study
@@ -998,9 +1013,7 @@ export function productionTools(
           ids.add(c.id);
           const settings = { ...w.figure.structure.bindings.get(c.id)! };
           if (settings.grip && (c.follow || c.role || c.x || c.y || c.scaleX || c.scaleY))
-            throw new ToolProblem(
-              'Release the hand contact before changing the object binding or position.',
-            );
+            throw new ToolProblem('Release the hand contact before changing the object binding or position.');
           if (c.role) settings.role = c.role;
           if (c.side && c.side !== 'auto') {
             if (!supportsSide(settings.role)) throw new ToolProblem(sideNote);

@@ -170,9 +170,40 @@ export class Production {
     details?: Map<number, ReturnType<typeof referencePaint>>;
   };
   unbound: string[] = [];
+  eyeCovers: { id: string; name: string }[] = [];
+  get canStudyCover() {
+    return (
+      !!this.current.needsFace &&
+      this.current.originalEyes === 'obscured' &&
+      this.faceInView &&
+      this.eyeCovers.length > 0 &&
+      !this.current.eyesOnly &&
+      !this.current.restoreOnly
+    );
+  }
+  matchesEyeCover(covered?: { layer: string }) {
+    if (this.current.originalEyes !== 'obscured') return !covered;
+    return !!covered && this.canStudyCover && this.eyeCovers.some((l) => l.id === covered.layer);
+  }
   canGrip = false;
   inspect(work: Active) {
     this.closedAtRest = !!work.figure.structure.motion.closedAtRest;
+    // These are choices for inspection only. A bounding box cannot prove
+    // that the eye stays under opaque paint in the exported motion.
+    this.eyeCovers = [];
+    if (this.current.needsFace && this.current.originalEyes === 'obscured' && work.doc.kind === 'psd') {
+      const { parts } = work.figure;
+      const index = parts.findIndex((p) => p.joint.role === 'face');
+      const face = parts[index]?.layer;
+      if (face)
+        this.eyeCovers = parts
+          .slice(index + 1)
+          .flatMap(({ layer: l }) =>
+            l.x < face.x + face.w && l.x + l.w > face.x && l.y < face.y + face.h && l.y + l.h > face.y
+              ? [{ id: l.id, name: l.name }]
+              : [],
+          );
+    }
     this.edgeReview = undefined;
     this.paintReview = undefined;
     this.canGrip = work.figure.parts.some(

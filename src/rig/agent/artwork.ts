@@ -123,9 +123,12 @@ export async function draw(
       let opening: NonNullable<Production['current']['painting']>['opening'];
       let patch: NonNullable<Production['current']['painting']>['patch'];
       if (taskPlan && 'eyes' in taskPlan) {
+        const cover = taskPlan.eyes.covered;
+        if (!job.matchesEyeCover(cover))
+          throw new Error('单眼补画需要确认另一只眼的遮挡位置和前景图层。');
         if (
           !current.needsFace ||
-          (!current.eyesOnly && current.originalEyes !== 'closed') ||
+          (!cover && !current.eyesOnly && current.originalEyes !== 'closed') ||
           !current.candidate?.fitted ||
           current.opening ||
           current.restoreOnly ||
@@ -139,7 +142,10 @@ export async function draw(
         mask = prepared.selection;
         opening = { eyes, target: current.candidate.digest };
         instruction =
-          'Paint the same character naturally opening both eyes inside the two white selections. Keep the corners, head angle, expression, perspective, lighting and brushwork. Fit a complete upper lash line, iris, pupil and visible whites within the paintable part of each eye. On the far side respect the nose and face outline. Preserve the original skin at mask edges. Do not paint on the mask boundary or change eyebrows, lips or surrounding face. Keep the exact square framing. ' +
+          (cover
+            ? 'Open only the visible closed eye inside the single white selection. Keep the other eye hidden and the object covering it intact. '
+            : 'Paint the same character naturally opening both eyes inside the two white selections. ') +
+          'Keep the corners, head angle, expression, perspective, lighting and brushwork. Fit a complete upper lash line, iris, pupil and visible whites within each white selection. Respect the nose and face outline. Preserve skin at mask edges. Do not paint on the mask boundary or change eyebrows, lips or surrounding face. Keep the exact square framing. ' +
           'Use the artist’s brief only to guide the gaze and eye details in this single still: ' +
           current.intent;
       } else if (taskPlan) {

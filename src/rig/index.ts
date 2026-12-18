@@ -985,6 +985,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     button('alignIris').hidden = button('hold').hidden = el('holdHint').hidden = true;
+    const eyeCover = button('eyeCover');
+    eyeCover.hidden = true;
     describeRedraw(l);
     editTool(selected.size > 1 ? 'shadeTool' : tool);
     button('none').disabled = !selected.size;
@@ -996,6 +998,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current || !l) return;
     const binding = current.figure.structure.bindings.get(l.id)!;
     const visible = current.figure.parts;
+    const cover = binding.coveredEye;
+    if (cover) {
+      const layer = visible.find((p) => p.layer.id === cover.layer)?.layer;
+      if (layer) {
+        eyeCover.hidden = false;
+        eyeCover.textContent = '查看' + (cover.side === 'left' ? '左' : '右') + '眼遮挡层 · ' + layerName(layer.name);
+        eyeCover.onclick = () => choose(layer.id);
+      }
+    }
     const eye = extractedEye(current, l.id);
     if (eye) {
       const align = button('alignIris');
@@ -2417,7 +2428,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           : ''),
     );
     if (remaining > 0 && verified.illustrator.mask && !seed && !prior?.restoreOnly)
-      note('闭眼原稿可能在额度内补画睁眼特写，新增眼形和瞳色由你确认。');
+      note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
     const more = document.createElement('details'),
       title = document.createElement('summary');
