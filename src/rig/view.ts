@@ -201,7 +201,7 @@ export const layout = `
     </details>
     <details id="takes"><summary>制作记录</summary>
       <select id="runs" aria-label="制作记录"></select>
-      <button id="retrieve">查看已保存进度</button>
+      <button id="retrieve">刷新进度</button>
       <button id="newReview" hidden>重新检查候选 · 不重绘</button>
       <button id="underpaint" hidden>检查并补画遮挡处</button>
     </details>

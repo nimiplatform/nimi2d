@@ -1992,9 +1992,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
     resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
   }
-  async function restoreProduction() {
-    if (!runs.value || jobAbort) return;
-    const id = runs.value;
+  async function readTake(id: string) {
     const s = await scope();
     const record = await Production.read(s, id, showReceipt);
     const [work, source] = await Promise.all([record.draft(), record.source()]);
@@ -2002,7 +2000,31 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       work && record.current.needsFace && !record.current.partition && !current
         ? await faceDetail(work, await decodeCanvas(source), await previousSelection(record))
         : undefined;
-    if (lifetime.signal.aborted || id !== runs.value || jobAbort) return;
+    return { record, work, source, selection };
+  }
+  const loadingTakes = new Map<string, ReturnType<typeof readTake>>();
+  let latestRead = 0;
+  async function restoreProduction() {
+    const id = runs.value;
+    if (!id || jobAbort) return;
+    const request = ++latestRead,
+      original = reference;
+    const wanted = () =>
+      !lifetime.signal.aborted &&
+      id === runs.value &&
+      !jobAbort &&
+      reference === original &&
+      request === latestRead;
+    // Opening the history and choosing its first row can overlap. Share
+    // the read here and keep the journal lock exclusive across windows.
+    const loading = loadingTakes.get(id) ?? readTake(id).finally(() => loadingTakes.delete(id));
+    loadingTakes.set(id, loading);
+    const loaded = await loading.catch((error) => {
+      if (wanted()) throw error;
+    });
+    if (!loaded || !wanted()) return;
+    const { record, work, source, selection } = loaded;
+    status('');
     invalidate();
     clearFilm();
     production = record;
@@ -2056,12 +2078,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('retrieve').onclick = () => void run(restoreProduction);
   runs.onchange = () => {
+    offer(undefined);
+    raw = undefined;
+    button('raw').hidden = true;
     button('underpaint').hidden =
       button('resume').hidden =
       button('newReview').hidden =
       button('useRegions').hidden =
         true;
     invalidate();
+    void restoreProduction().catch(fail);
   };
   el<HTMLDetailsElement>('takes').ontoggle = () => {
     if (el<HTMLDetailsElement>('takes').open && !runs.options.length) void listTakes().catch(fail);
