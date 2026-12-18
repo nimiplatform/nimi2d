@@ -72,6 +72,14 @@
   font-size: 12px;
   margin-right: 10px;
 }
+.rig-workspace #rig-framed:not([hidden]) {
+  display: flex;
+  align-items: center;
+}
+.rig-workspace #rig-framePreview {
+  width: auto;
+  color: var(--accent);
+}
 .rig-workspace #rig-export {
   padding: 5px 8px 5px 13px;
 }

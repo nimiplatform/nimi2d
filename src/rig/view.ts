@@ -8,7 +8,11 @@ export const layout = `
   <button id="copy" disabled>另存副本</button>
   <button id="export" class="primary" popovertarget="rig-exports">导出 <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
   <div id="exports" popover>
-    <button id="deliver" disabled>动画 · GLB<small>供其他播放器使用，保留动作和口型</small></button>
+    <button id="deliver" disabled>动画 · GLB<small>保留完整动作和口型</small></button>
+    <div id="framed" hidden>
+      <button id="framedFile">原画幅动画 · GLB<small>裁掉伸出画框的部分</small></button>
+      <button id="framePreview" aria-label="预览原画幅">预览</button>
+    </div>
     <button id="carry" disabled>工程 · NRIG<small>包含原稿、绑定和可撤销的编辑记录</small></button>
     <button id="sourceFile" disabled><span id="sourceKind"></span><small>用于绘图软件，不含后续编辑和动作</small></button>
   </div>
@@ -23,7 +27,7 @@ export const layout = `
 </aside>
 <section class="stage-area">
   <div class="row view-tools">
-    <select id="focus" aria-label="查看部位"><option value="all">全身</option><option value="face">面部</option><option value="chest">肩袖</option></select>
+    <select id="focus" aria-label="查看部位"><option value="all">全身</option><option value="page">原画幅</option><option value="face">面部</option><option value="chest">肩袖</option></select>
     <label><input id="original" type="checkbox"/>原稿</label>
     <label><input id="wire" type="checkbox"/>网格</label>
     <label><input id="solo" type="checkbox"/>隔离</label>

@@ -4,7 +4,7 @@ import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { edit, pack, start, unpack } from './document';
-import { exportGLB, Stage, type Figure } from './stage';
+import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
   hasSurface,
@@ -315,6 +315,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     b.onclick = () => inspect(b.dataset.pane!);
   for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-tool]'))
     b.onclick = () => editTool(b.dataset.tool!);
+  el('exports').addEventListener('beforetoggle', (e) => {
+    if (e.newState === 'open')
+      el('framed').hidden = !current || button('deliver').disabled || wholeTakeSpan(current.figure) <= 1;
+  });
   el('exports').onclick = () => el('exports').hidePopover();
   function currentLayer() {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
@@ -432,10 +436,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearTrial();
     draw();
   };
-  select('focus').onchange = () => {
+  function focusStage() {
     stage?.focus(select('focus').value);
     draw();
     showRange();
+  }
+  select('focus').onchange = focusStage;
+  button('framePreview').onclick = () => {
+    if (!current) return;
+    input('original').checked = input('compare').checked = false;
+    showReference();
+    select('focus').value = 'page';
+    focusStage();
+    select('focus').focus();
   };
   input('compare').onchange = () => {
     cancelSample();
@@ -1712,16 +1725,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       fail(e);
     }
   };
-  button('deliver').onclick = () =>
+  function deliver(cropToPage: boolean) {
     void run(async () => {
-      if (!current) return;
+      if (!current || trial) return;
       const w = current;
       status('正在烘焙网格和动作…');
-      const glb = await exportGLB(w.figure);
+      const glb = await exportGLB(w.figure, { cropToPage });
       lifetime.signal.throwIfAborted();
-      download(new Uint8Array(glb), w.doc.name + '.glb');
+      download(new Uint8Array(glb), w.doc.name + (cropToPage ? ' · 原画幅.glb' : '.glb'));
       status('请在系统窗口保存 GLB 动画。保留 NRIG 工程以继续编辑。');
     });
+  }
+  button('deliver').onclick = () => deliver(false);
+  button('framedFile').onclick = () => deliver(true);
   void listHistory().catch(() => {
     if (historyVersion === 1) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
   });
