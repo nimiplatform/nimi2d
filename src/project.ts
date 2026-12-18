@@ -245,8 +245,10 @@ export function makeSuggestion(
 export function conflict(m: Motion, c: Suggestion, op: Patch): string | null {
   const before = c.base.motion;
   if (op.kind === 'lean' || op.kind === 'nod') {
-    if (m[op.kind] !== before[op.kind] && m[op.kind] !== op.value) return '你已更改这个角度。';
-    if (m.locked && m[op.kind] !== op.value) return '已锁定局部眼球曲线，继续会改变注视位置。';
+    if (m[op.kind] === op.value) return null;
+    const edited = m[op.kind] !== before[op.kind] ? '你已更改这个角度。' : '';
+    if (m.locked) return edited + '眼球曲线已锁定，改变角度会影响注视位置。';
+    if (edited) return edited;
   }
   if (op.kind === 'hold') {
     const target = m.blinks.find((b) => b.id === op.id);

@@ -1,6 +1,15 @@
 import { MathUtils, Vector3 } from 'three';
 import type { Body } from './glb';
-import { endOf, expressionEnd, type Expression, type Motion, type Pose, type Preset } from './project';
+import {
+  endOf,
+  expressionEnd,
+  numericFields,
+  type Blink,
+  type Expression,
+  type Motion,
+  type Pose,
+  type Preset,
+} from './project';
 
 const { degToRad, radToDeg, clamp } = MathUtils;
 const xAxis = new Vector3(1, 0, 0);
@@ -34,8 +43,21 @@ export function posturePreviewTime(m: Motion) {
   return preview;
 }
 
+// Two different holds look identical at full closure. Compare at the
+// later opening, or when the shorter blink has fully reopened.
+export function blinkPreviewTime(blink: Blink, baseline?: Motion) {
+  const old = baseline?.blinks.find((b) => b.id === blink.id);
+  const closed = blink.start + blink.close;
+  if (
+    old && old.start === blink.start && old.close === blink.close &&
+    old.open === blink.open && old.hold !== blink.hold
+  )
+    return Math.min(closed + Math.max(old.hold, blink.hold), endOf(old), endOf(blink));
+  return Math.round(closed + blink.hold / 2);
+}
+
 // Work in normalized VRM space. The observer stays 1.2 m in front of the eyes at rest.
-function solve(body: Body, p: Pose, duration: number, t: number) {
+function solve(body: Body, p: Pose, duration: number, t: number, eyeRange = 1) {
   const eye = body.eye ?? body.head;
   const k = progress(p, duration, t);
   const spine = p.lean * k;
@@ -57,7 +79,7 @@ function solve(body: Body, p: Pose, duration: number, t: number) {
   // against the same eye limit even when the first correction went further than needed.
   let required = pitchFor(requested);
   const map = required < 0 ? negative : positive;
-  const limit = map.outputScale * Math.min(1, 85 / map.inputMaxValue);
+  const limit = map.outputScale * Math.min(1, 85 / map.inputMaxValue) * eyeRange;
   const boundary = clamp(required, -limit, limit);
   for (let i = 0; i < 8; i++) {
     const delta = required - boundary;
@@ -69,6 +91,23 @@ function solve(body: Body, p: Pose, duration: number, t: number) {
   const input = clamp((required * range.inputMaxValue) / range.outputScale, -85, 85);
   return { spine, head, input, required, headAssist: head - requested };
 }
+
+// Offer a head-assisted pose with the eyes in the inner third of this body's
+// range. Playback and export still use exactly the ordinary nod control.
+export function shareGaze(body: Body, motion: Motion): Motion | undefined {
+  if (motion.locked) return;
+  const before = atTime(body, motion, motion.enter);
+  if (before.required >= 0) return;
+  const { head } = solve(body, motion, motion.duration, motion.enter, 1 / 3);
+  if (head >= before.head) return;
+  const nod = Math.max(numericFields.angles.nod.minValue!, Math.round(head * 10) / 10);
+  if (nod >= before.head) return;
+  const option = { ...motion, nod };
+  const after = atTime(body, option, motion.enter);
+  if (Math.abs(after.required) >= Math.abs(before.required) || Math.abs(after.error) > 0.001) return;
+  return option;
+}
+
 function blinkAt(m: Motion, t: number) {
   const b = m.blinks.find((b) => b.start <= t && endOf(b) >= t);
   return b ? b.weight * Math.min(1, (t - b.start) / b.close, (endOf(b) - t) / b.open) : 0;

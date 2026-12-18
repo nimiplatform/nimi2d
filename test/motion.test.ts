@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
-import { inspectBody, parseGLB, sha256 } from '../src/glb';
-import { atTime, exportMotion, posturePreviewTime } from '../src/motion';
+import { inspectBody, parseGLB, sha256, type Body } from '../src/glb';
+import { atTime, blinkPreviewTime, exportMotion, expressionAt, posturePreviewTime, shareGaze } from '../src/motion';
 import { proposal } from '../src/partner';
 import {
   conflict,
@@ -57,6 +57,34 @@ test('numeric controls use the effective project bounds, independent of timing c
   );
   assert.throws(() => edit(p, { ...m, duration: 1200 }, 'edit'), /进入和回正.*1250 ms.*1200 ms/);
   assert.equal(p.revision, 1);
+});
+
+test('a hold comparison finds the opening edge of the same blink, even after an insertion', () => {
+  const m = start().current.motion;
+  const blink = m.blinks[1];
+  const prior = { ...m, blinks: [makeBlink(1), ...m.blinks] };
+  const closed = blink.start + blink.close;
+  assert.equal(blinkPreviewTime(blink, prior), closed + blink.hold / 2);
+  for (const hold of [20, 140, 300]) {
+    const next = { ...blink, hold };
+    // Compare at the point of greatest visible difference, in either direction.
+    const at = blinkPreviewTime(next, prior);
+    const weight = (b: typeof blink) => expressionAt({} as Body, { ...m, blinks: [b] }, at).blink;
+    const expected = Math.min(1, Math.abs(hold - blink.hold) / blink.open);
+    assert.ok(Math.abs(Math.abs(weight(next) - weight(blink)) - expected) < 1e-6);
+  }
+  assert.equal(blinkPreviewTime({ ...makeBlink(900), hold: 140 }, prior), 1060);
+});
+
+test('the same angle can conflict with both an edit and a locked gaze', () => {
+  const p = start();
+  const suggestion = makeSuggestion(p, 'Studio', 'lighter', [{ kind: 'lean', value: 4 }]);
+  const motion = { ...p.current.motion, lean: 12, locked: pose(p.current.motion) };
+  const issue = conflict(motion, suggestion, suggestion.changes[0]);
+  assert.match(issue!, /你已更改.*锁定.*注视/);
+  assert.equal(conflict({ ...motion, lean: 4 }, suggestion, suggestion.changes[0]), null);
+  assert.equal(motion.lean, 12);
+  assert.equal(motion.locked.lean, 10);
 });
 
 test('late AI edits the selected blink by ID after insertion and respects a newer manual change', () => {
@@ -159,6 +187,38 @@ test('rejects malformed body input before use', () => {
 });
 
 const sample = process.env.NIMI_TEST_VRM;
+test('head-assisted gaze only proposes a nod and does not displace signed-off timing or late edits', { skip: !sample }, () => {
+  const body = inspectBody(new Uint8Array(readFileSync(sample!)));
+  const p = start();
+  const original = p.current.motion;
+  const current = { ...original, blinks: [original.blinks[0], { ...original.blinks[1], hold: 140 }] };
+  const before = edit(p, current, 'extend');
+  const proposed = shareGaze(body, current)!;
+  assert.ok(proposed.nod < current.nod);
+  assert.deepEqual({ ...proposed, nod: current.nod }, current);
+  assert.equal(shareGaze(body, proposed), undefined);
+  assert.equal(shareGaze(body, { ...current, locked: pose(original) }), undefined);
+  assert.equal(shareGaze(body, { ...current, lean: 0 }), undefined);
+  assert.equal(shareGaze(body, { ...current, lean: 25, nod: -15 }), undefined);
+  const wide = { ...body, lookAt: { ...body.lookAt!, rangeMapVerticalDown: { inputMaxValue: 90, outputScale: 40 } } };
+  assert.equal(shareGaze(wide, current), undefined);
+  for (let time = 0; time <= current.duration; time += 10) {
+    const old = atTime(body, current, time);
+    const next = atTime(body, proposed, time);
+    assert.equal(old.blink, next.blink);
+    assert.equal(old.spine, next.spine);
+    assert.ok(Math.abs(next.error) < 0.001);
+    if (old.spine === current.lean) assert.ok(Math.abs(next.required) < Math.abs(old.required));
+  }
+  const candidate = makeSuggestion(before, 'AI', 'tilt', [{ kind: 'nod', value: 5 }]);
+  const pending = offer(before, candidate);
+  assert.equal(pending.current, before.current);
+  const accepted = reopened(edit(pending, proposed, '头眼配合'));
+  assert.equal(accepted.candidates[0].id, candidate.id);
+  assert.ok(conflict(accepted.current.motion, candidate, candidate.changes[0]));
+  assert.deepEqual(travel(accepted, 'past').current.motion, current);
+});
+
 test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock', { skip: !sample }, async () => {
   const raw = new Uint8Array(readFileSync(sample!));
   const body = inspectBody(raw),

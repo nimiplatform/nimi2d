@@ -4,8 +4,10 @@ import { ZodError, type ZodNumber } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
 import {
   atTime,
+  blinkPreviewTime,
   exportMotion,
   posturePreviewTime,
+  shareGaze,
   unavailableExpression,
   type ExpressionSupport,
 } from './motion';
@@ -19,6 +21,7 @@ import {
   travel,
   pose,
   makeBlink,
+  endOf,
   expressionEnd,
   makeExpression,
   faceLabel,
@@ -55,8 +58,9 @@ const describe = (op: Patch, m: Motion) => {
     case 'nod':
       return '低头 ' + m.nod + '° → ' + op.value + '°';
     case 'hold': {
-      const b = m.blinks.find((b) => b.id === op.id);
-      return b ? b.start + ' ms 眨眼 · ' + b.hold + ' → ' + op.value + ' ms' : '原眨眼已移除';
+      const index = m.blinks.findIndex((b) => b.id === op.id);
+      const b = m.blinks[index];
+      return b ? `第 ${index + 1} 次眨眼 · ${b.start} ms · 停顿 ${b.hold} → ${op.value} ms` : '原眨眼已移除';
     }
     case 'insert':
       return '在 ' + op.blink.start + ' ms 添加眨眼';
@@ -106,6 +110,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
+  let gazeTrial: { base: Project['current']; motion: Motion; split: boolean } | undefined;
   let previewTitle = '';
   let selectedExpression = '';
   let selected = '',
@@ -241,7 +246,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     if (!timelineChoice) time = posturePreviewTime(m);
     draw(m);
   }
-  function play() {
+  function play(until?: number) {
     if (playing) {
       pause();
       return;
@@ -249,15 +254,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     if (!session) return;
     timelineChoice++;
     const m = viewed ?? displayed();
+    const end = until ?? m.duration;
     if (time >= m.duration) time = 0;
     playing = true;
     button('play').ariaLabel = button('play').textContent = '暂停';
     let last = performance.now();
     function tick(now: number) {
-      time = Math.min(m.duration, time + Math.max(0, now - last) * Number(select('speed').value));
+      time = Math.min(end, time + Math.max(0, now - last) * Number(select('speed').value));
       last = now;
       draw();
-      if (time >= m.duration) pause();
+      if (time >= end) pause();
       else frame = requestAnimationFrame(tick);
     }
     frame = requestAnimationFrame(tick);
@@ -299,7 +305,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       await mount(project, bytes);
     });
   }
-  let track: 'body' | 'eye' | 'face' = 'body';
+  type Track = 'body' | 'eye' | 'face';
+  let track: Track = 'body';
+  let editPosition:
+    | { time: number; timelineChoice: number; track: Track; selected: string; selectedExpression: string }
+    | undefined;
   function panel(view: string) {
     for (const b of document.querySelectorAll<HTMLButtonElement>('#properties [data-view]')) {
       const show = b.dataset.view === view;
@@ -310,9 +320,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     document.querySelector('.propertyBody')!.scrollTop = 0;
     if (!get('telemetry').hidden) draw();
   }
-  function inspect(which: typeof track) {
+  function inspect(which: Track, reveal = true) {
     track = which;
-    panel('inspect');
+    if (reveal) panel('inspect');
     for (const b of document.querySelectorAll<HTMLButtonElement>('#inspect [data-track]')) {
       b.setAttribute('aria-pressed', String(b.dataset.track === which));
       get(b.dataset.track + 'Fields').hidden = b.dataset.track !== which;
@@ -346,6 +356,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     opened++;
     time = 0;
     timelineChoice = 0;
+    editPosition = undefined;
     draft = undefined;
     selected = project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
@@ -485,6 +496,47 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const tracks = get('faceTracks');
   const trackHint = get('trackHint');
   const defaultHint = trackHint.textContent;
+  const readOnly = document.createElement('legend');
+  readOnly.textContent = '对照数值 · 只读';
+  get('controls').prepend(readOnly);
+  const seePose = action('查看姿态', () => seek(posturePreviewTime(viewed ?? displayed())));
+  seePose.id = 'seePose';
+  seePose.title = '定位到动作中能看清眼神的姿态';
+  select('speed').after(seePose);
+  const tryGaze = action('试试头眼配合', () => {
+    if (!session || draft || viewed) return;
+    const motion = shareGaze(session.body, current());
+    if (!motion) return;
+    gazeTrial = { base: session.project.current, motion, split: input('split').checked };
+    input('split').checked = true;
+    select('compare').selectedIndex = -1;
+    show(motion, '头眼配合');
+    // Pause during reopening so the difference stays visible for review.
+    const holdsPose = (b: Blink) => b.start >= motion.enter && endOf(b) <= motion.duration - motion.leave;
+    const blink = motion.blinks.find((b) => b.id === selected && holdsPose(b)) ?? motion.blinks.find(holdsPose);
+    if (blink) {
+      seek(Math.max(0, blink.start - 2 * blink.close));
+      play(Math.round(endOf(blink) - blink.open / 2));
+    } else {
+      seek(0);
+      play(posturePreviewTime(motion));
+    }
+  });
+  tryGaze.id = 'tryGaze';
+  tryGaze.title = '并排试放。让头部配合，减少眨眼时露出的眼白。';
+  get('gaze').after(tryGaze);
+  const useGaze = action('采用头眼配合', () => {
+    const trial = gazeTrial;
+    if (!trial) return;
+    void run(async () => {
+      if (!session || gazeTrial !== trial || viewed !== trial.motion) return;
+      if (draft || trial.base !== session.project.current || current().locked)
+        throw new Error('动作已变化，请返回编辑后重新试放。');
+      await commit(edit(session.project, { ...current(), nod: trial.motion.nod }, '头眼配合'));
+    });
+  });
+  useGaze.className = 'primary';
+  button('returnEdit').after(useGaze);
   // Keep each hit target at its own time. Let narrow labels use a free
   // gap without covering a neighbour, or the hint line for dense tracks.
   function fitCaptions() {
@@ -561,12 +613,26 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function show(m?: Motion, title = '') {
     if (!session) return;
+    if (gazeTrial && gazeTrial.motion !== m) {
+      input('split').checked = gazeTrial.split;
+      gazeTrial = undefined;
+    }
+    useGaze.hidden = !gazeTrial;
+    // Exploring a candidate or an old revision must not change where the
+    // author was working, including when the compared clip is shorter.
+    if (m) editPosition ??= { time, timelineChoice, track, selected, selectedExpression };
+    else if (editPosition) {
+      ({ time, timelineChoice, selected, selectedExpression } = editPosition);
+      inspect(editPosition.track, false);
+      editPosition = undefined;
+    }
     viewed = m;
     previewTitle = title;
     if (!m) select('compare').value = 'current';
     pause();
     position++;
     get<HTMLFieldSetElement>('controls').disabled = !!m;
+    readOnly.hidden = !m;
     button('insert').disabled = !!m;
     button('addHappy').disabled = !!m || !session.support.happy;
     button('addAa').disabled = !!m || !session.support.aa;
@@ -579,6 +645,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     get('badge').hidden = !m;
     get('badge').textContent = m ? '对照 · ' + title : '';
     const clip = m ?? displayed();
+    fields(clip);
     input('scrub').max = String(clip.duration);
     const a = (1000 * clip.enter) / clip.duration,
       b = 1000 * (1 - clip.leave / clip.duration);
@@ -597,19 +664,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     );
     get('clips').replaceChildren(
       ...clip.blinks.map((b, i) => {
-        const mark = action(String(i + 1), () => {
-          if (!m) {
-            selected = b.id;
-            inspect('eye');
-            refresh();
-          }
-          seek(b.start + b.close + b.hold / 2);
-        });
+        const mark = action(String(i + 1), () => selectBlink(b));
         if (!m) dragClip(mark, b);
-        mark.title = '眨眼 ' + (i + 1) + ' · 闭合 ' + b.hold + ' ms';
+        mark.title = '第 ' + (i + 1) + ' 次眨眼 · 闭合停顿 ' + b.hold + ' ms';
+        mark.setAttribute('aria-label', mark.title);
         mark.style.left = (100 * b.start) / clip.duration + '%';
         mark.style.width = (100 * (b.open + b.close + b.hold)) / clip.duration + '%';
-        mark.setAttribute('aria-pressed', String(!m && track === 'eye' && b.id === selected));
+        mark.setAttribute('aria-pressed', String(track === 'eye' && b.id === selected));
         return mark;
       }),
     );
@@ -618,7 +679,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       ['trackHappy', 'happy'],
       ['trackAa', 'aa'],
     ] as const) {
-      button(id).disabled = !!m || !clip.expressions?.some((c) => c.preset === key);
+      button(id).disabled = !clip.expressions?.some((c) => c.preset === key);
       button(id).setAttribute(
         'aria-pressed',
         String(
@@ -628,10 +689,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       );
     }
     for (const e of clip.expressions ?? []) {
-      const marker = action('', () => {
-        if (!m) selectExpression(e);
-        else seek(e.start + e.enter + e.hold / 2);
-      });
+      const marker = action('', () => selectExpression(e));
       if (!m) dragClip(marker, e);
       marker.title = faceLabel[e.preset] + ' · ' + e.start + '–' + expressionEnd(e) + ' ms';
       marker.setAttribute('aria-label', marker.title);
@@ -641,7 +699,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       marker.dataset.preset = e.preset;
       marker.style.left = 'min(' + (e.start * 100) / clip.duration + '%, 100% - 8px)';
       marker.style.width = ((expressionEnd(e) - e.start) * 100) / clip.duration + '%';
-      marker.setAttribute('aria-pressed', String(!m && track === 'face' && e.id === selectedExpression));
+      marker.setAttribute('aria-pressed', String(track === 'face' && e.id === selectedExpression));
       tracks.append(marker);
     }
     fitCaptions();
@@ -742,10 +800,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     return valid;
   }
+  function selectBlink(b: Blink) {
+    selected = b.id;
+    inspect('eye');
+    show(viewed, previewTitle);
+    seek(blinkPreviewTime(b, viewed ? current() : undefined));
+  }
   function selectExpression(e: Expression) {
     selectedExpression = e.id;
     inspect('face');
-    refresh();
+    show(viewed, previewTitle);
     seek(Math.round(e.start + e.enter + e.hold / 2));
   }
   function addExpression(preset: Preset) {
@@ -835,13 +899,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function refresh(unchanged = false) {
     if (!session) return;
-    const p = session.project,
-      m = displayed();
-    if (!active()) selected = m.blinks.at(-1)!.id;
-    const b = active();
+    const p = session.project;
     button('undo').disabled = !p.past.length;
     button('redo').disabled = !p.future.length;
-    button('remove').disabled = m.blinks.length <= 1;
     const previousView = select('compare').value;
 
     select('compare').replaceChildren(
@@ -852,6 +912,18 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         .reverse()
         .map((v) => new Option(v.reason + ' · ' + new Date(v.time).toLocaleTimeString(), v.id)),
     );
+    input('auto').disabled = p.revision !== 1;
+    input('auto').parentElement!.hidden = p.revision !== 1;
+    if (input('auto').disabled) input('auto').checked = false;
+    if (viewed) select('compare').value = previousView;
+    show(viewed, previewTitle);
+    if (!unchanged) candidates();
+  }
+  function fields(m: Motion) {
+    if (!session) return;
+    const b = m.blinks.find((blink) => blink.id === selected) ?? m.blinks.at(-1)!;
+    selected = b.id;
+    button('remove').disabled = m.blinks.length <= 1;
     for (const [key, label, unit] of [
       ['lean', '前倾', '°'],
       ['nod', '低头', '°'],
@@ -881,6 +953,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       (m.locked
         ? '已锁定 · 视线偏离目标 ' + Math.abs(target.error).toFixed(2) + '°'
         : '保持注视 · 眼球补偿 ' + target.required.toFixed(2) + '°') + (effect ? ' · ' + effect : '');
+    tryGaze.hidden = !!viewed || !shareGaze(session.body, m);
+    if (gazeTrial) {
+      const prior = atTime(session.body, gazeTrial.base.motion, m.enter);
+      get('gaze').textContent =
+        `抬头 ${(prior.head - target.head).toFixed(1)}°，眼球上转 ${Math.abs(prior.required).toFixed(1)}° → ${Math.abs(target.required).toFixed(1)}°。` +
+        `注视偏差 ${Math.abs(target.error).toFixed(2)}°，眨眼时长不变。`;
+    }
     select('selectBlink').replaceChildren(
       ...m.blinks.map((b, i) => new Option('第 ' + (i + 1) + ' 次', b.id, false, b.id === selected)),
     );
@@ -906,12 +985,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         };
     }
     expressionControls(m);
-    input('auto').disabled = p.revision !== 1;
-    input('auto').parentElement!.hidden = p.revision !== 1;
-    if (input('auto').disabled) input('auto').checked = false;
-    if (viewed) select('compare').value = previousView;
-    show(viewed, previewTitle);
-    if (!unchanged) candidates();
   }
   function review(candidate: Suggestion, selected = candidate.changes.map((_, i) => i)) {
     return reviewChanges(session!.model, session!.body, current(), candidate, selected, {
@@ -1191,22 +1264,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       b.onclick = () => panel(b.dataset.view!);
     for (const b of document.querySelectorAll<HTMLButtonElement>('#inspect [data-track]'))
       b.onclick = () => {
-        inspect(b.dataset.track as typeof track);
-        if (!viewed) show();
+        inspect(b.dataset.track as Track);
+        show(viewed, previewTitle);
       };
     button('blinkTrack').onclick = () => {
-      if (viewed) return;
-      inspect('eye');
-      show();
-      seek(active().start + active().close);
+      const blink = (viewed ?? displayed()).blinks.find((b) => b.id === selected);
+      if (blink) selectBlink(blink);
     };
     for (const [id, key] of [
       ['trackHappy', 'happy'],
       ['trackAa', 'aa'],
     ] as const)
       button(id).onclick = () => {
-        if (viewed) return;
-        const clip = displayed().expressions?.find((e) => e.preset === key);
+        const clip = (viewed ?? displayed()).expressions?.find((e) => e.preset === key);
         if (clip) selectExpression(clip);
       };
     const timeline = get('tracks');
@@ -1228,10 +1298,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     };
     button('posture').onclick = button('bodyTrack').onclick = () => {
       inspect('body');
-      if (!viewed) {
-        show();
-        previewPosture(displayed());
-      }
+      show(viewed, previewTitle);
+      previewPosture(viewed ?? displayed());
     };
     button('returnEdit').onclick = () => {
       select('compare').value = 'current';
@@ -1319,7 +1387,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       });
     button('new').onclick = () => pick();
     button('reset').onclick = () => stage?.reset();
-    button('play').onclick = play;
+    button('play').onclick = () => play();
     button('stop').onclick = () => seek(0);
     input('scrub').oninput = () => seek(+input('scrub').value);
     input('split').oninput = () => draw();

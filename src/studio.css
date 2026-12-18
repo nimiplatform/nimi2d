@@ -465,6 +465,11 @@ input[type='checkbox'] {
   padding: 2px 5px;
   background: none;
 }
+#motion #seePose {
+  padding: 4px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 #clock {
   font-variant-numeric: tabular-nums;
   font-size: 13px;
@@ -668,6 +673,15 @@ input[type='checkbox'] {
   padding: 0;
   min-width: 0;
   margin-top: 20px;
+}
+#controls:disabled,
+#controls:disabled :is(input[type='number'], select) {
+  opacity: 1;
+}
+#controls legend {
+  color: var(--accent);
+  font-size: 12px;
+  padding: 0;
 }
 #properties h2 {
   font-size: 14px;
@@ -944,6 +958,11 @@ body:has(#motion:not([hidden]), #rig:not([hidden])) #top {
 }
 #properties #gaze.warn {
   color: #f5bf91;
+}
+#motion #tryGaze {
+  color: var(--accent);
+  padding: 5px 9px;
+  font-size: 12px;
 }
 #clips,
 #faceTracks {
