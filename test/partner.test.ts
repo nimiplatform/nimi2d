@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createNimiError } from '@nimiplatform/sdk/types';
 import { sha256 } from '../src/glb';
-import { askPartner, recoverPartner, WorkEnded, type Partner } from '../src/partner';
+import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from '../src/partner';
 import { conflict, createProject, decide, edit, offer, travel, type PartnerReceipt } from '../src/project';
 import { Archive, encode } from '../src/storage';
 
@@ -321,8 +322,43 @@ test('scope loss after acceptance prevents any reading or reuse of that session'
   assert.deepEqual(f.events, ['start']);
 });
 
+test('busy start refusal never probes, tracks or cancels another execution or retries', async () => {
+  for (const rejection of [
+    createNimiError({ reasonCode: 'AGENT_BUSY', message: 'private diagnostic' }),
+    Object.assign(new Error('private diagnostic'), { reasonCode: 'agent-busy' }),
+  ]) {
+    const f = workFixture();
+    Object.assign(f.scope.client.agentWork, {
+      async start() {
+        f.events.push('start');
+        throw rejection;
+      },
+      async status() {
+        f.events.push('status');
+        return { busy: true, ownExecutionId: f.execution.executionId };
+      },
+    });
+    await assert.rejects(
+      f.ask(() => {
+        f.events.push('tracked');
+      }),
+      (error) => error instanceof PartnerBusy && /^伙伴正忙.*未受理.*稍后再提交。$/.test(error.message),
+    );
+    assert.deepEqual(f.events, ['start']);
+  }
+});
+
 test('a lost start acknowledgement can follow only the matching execution, never start another one', async () => {
-  for (const matches of [true, false]) {
+  const uncertain = createNimiError({
+    reasonCode: 'AGENT_BUSY',
+    message: 'start acknowledgement lost',
+    interruption: { cause: 'runtime-restart', resubmitDisposition: 'outcome-uncertain' },
+  });
+  for (const [matches, rejection] of [
+    [true, new Error('AGENT_BUSY: start acknowledgement lost')],
+    [true, uncertain],
+    [false, uncertain],
+  ] as const) {
     const f = workFixture();
     const work = f.scope.client.agentWork;
     const original = work.start;
@@ -330,7 +366,7 @@ test('a lost start acknowledgement can follow only the matching execution, never
       async start(input: Parameters<typeof original>[0]) {
         await original(input);
         if (!matches) f.execution.workId = crypto.randomUUID();
-        throw new Error('start acknowledgement lost');
+        throw rejection;
       },
       async status() {
         f.events.push('status');
@@ -345,7 +381,7 @@ test('a lost start acknowledgement can follow only the matching execution, never
       assert.equal(candidate.id, f.execution.workId);
       assert.deepEqual(f.events, ['start', 'status', 'get', 'tracked', 'get']);
     } else {
-      await assert.rejects(done, /acknowledgement lost/);
+      await assert.rejects(done, (error) => error === rejection);
       assert.deepEqual(f.events, ['start', 'status', 'get']);
     }
   }

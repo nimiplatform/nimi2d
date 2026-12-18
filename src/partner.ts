@@ -71,9 +71,16 @@ export async function askPartner(
       },
     })
     .catch(async (error) => {
+      scope.signal.throwIfAborted();
+      // Only the direct or managed start refusal is decisive. SDK error
+      // extraction can also infer a reason from an unstructured message.
+      if (
+        (error?.reasonCode === 'AGENT_BUSY' || error?.reasonCode === 'agent-busy') &&
+        error.interruption?.resubmitDisposition !== 'outcome-uncertain'
+      )
+        throw new PartnerBusy('伙伴正忙，请求未受理。请稍后再提交。');
       // A lost start acknowledgement is recoverable only while this same
       // agent exposes our execution and its exact work ID can be confirmed.
-      scope.signal.throwIfAborted();
       const status = await work.status({ agentHandle }).catch(() => null);
       const id = status?.ownExecutionId;
       if (!id) throw error;
@@ -142,6 +149,7 @@ export async function askPartner(
 }
 
 type Execution = Awaited<ReturnType<Work['get']>>;
+export class PartnerBusy extends Error {}
 export class WorkEnded extends Error {}
 
 function digest(agent: Partner) {

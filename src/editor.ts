@@ -10,7 +10,7 @@ import {
   type ExpressionSupport,
 } from './motion';
 import { importBlinks } from './import-blinks';
-import { askPartner, recoverPartner, WorkEnded, type Partner } from './partner';
+import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from './partner';
 import {
   createProject,
   edit,
@@ -875,7 +875,11 @@ export function createEditor(scope: NimiAppScope) {
       });
     } catch (e) {
       if (scope.signal.aborted) return;
-      if (e instanceof WorkEnded && receipt) {
+      if (e instanceof PartnerBusy) {
+        const state = get('workState');
+        state.textContent = base.name + ' · ' + e.message;
+        if (before === position) state.scrollIntoView({ block: 'nearest' });
+      } else if (e instanceof WorkEnded && receipt) {
         await finish(receipt, base.name + ' · ' + e.message);
       } else {
         get('workState').textContent =
