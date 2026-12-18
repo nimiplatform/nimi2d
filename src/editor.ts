@@ -407,6 +407,38 @@ export function createEditor(scope: NimiAppScope) {
       seekTo.start + seekTo.close + seekTo.hold / 2,
     );
   }
+  const tracks = get('faceTracks');
+  const trackHint = get('trackHint');
+  const defaultHint = trackHint.textContent;
+  // Keep each hit target at its own time. Let narrow labels use a free
+  // gap without covering a neighbour, or the hint line for dense tracks.
+  function fitCaptions() {
+    trackHint.textContent = defaultHint;
+    if (!tracks.clientWidth) return;
+    const room = 36; // Two 12px glyphs, inline padding and a gap.
+    for (const preset of ['happy', 'aa']) {
+      const markers = Array.from(
+        tracks.querySelectorAll<HTMLButtonElement>('button[data-preset="' + preset + '"]'),
+        (button) => ({ button, start: button.offsetLeft, width: button.offsetWidth }),
+      );
+      let left = 0;
+      for (const [i, { button, start, width }] of markers.entries()) {
+        const end = start + width;
+        const right = markers[i + 1]?.start ?? tracks.clientWidth;
+        const side =
+          width >= room ? 'inside'
+          : right - end >= room ? 'after'
+          : start - left >= room ? 'before'
+          : 'compact';
+        button.dataset.caption = side;
+        left = end + (side === 'after' ? room : 0);
+        if (side === 'compact' && button.getAttribute('aria-pressed') === 'true')
+          trackHint.textContent = '已选片段 · ' + button.title;
+      }
+    }
+  }
+  const trackSize = new ResizeObserver(fitCaptions);
+  trackSize.observe(tracks);
   function show(m?: Motion, title = '') {
     if (!session) return;
     viewed = m;
@@ -442,21 +474,25 @@ export function createEditor(scope: NimiAppScope) {
         return mark;
       }),
     );
-    const tracks = get('faceTracks');
     tracks.replaceChildren();
     tracks.hidden = !clip.expressions?.length;
     for (const e of clip.expressions ?? []) {
-      const marker = action(faceLabel[e.preset], () => {
+      const marker = action('', () => {
         if (!m) selectExpression(e);
         else seek(e.start + e.enter + e.hold / 2);
       });
       marker.title = faceLabel[e.preset] + ' · ' + e.start + '–' + expressionEnd(e) + ' ms';
+      marker.setAttribute('aria-label', marker.title);
+      const label = document.createElement('span');
+      label.textContent = faceLabel[e.preset];
+      marker.append(label);
       marker.dataset.preset = e.preset;
-      marker.style.left = (e.start * 100) / clip.duration + '%';
+      marker.style.left = 'min(' + (e.start * 100) / clip.duration + '%, 100% - 8px)';
       marker.style.width = ((expressionEnd(e) - e.start) * 100) / clip.duration + '%';
       marker.setAttribute('aria-pressed', String(!m && e.id === selectedExpression));
       tracks.append(marker);
     }
+    fitCaptions();
     draw();
   }
   function field(parent: string, label: string, value: number, unit: string, change: (v: number) => void) {
@@ -1003,6 +1039,7 @@ export function createEditor(scope: NimiAppScope) {
       stopSharing();
       pause();
       task?.abort();
+      trackSize.disconnect();
       stage?.close();
       session = undefined;
       partners = [];

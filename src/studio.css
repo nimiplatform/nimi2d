@@ -283,13 +283,21 @@ dialog button.primary:hover {
   background: repeating-linear-gradient(90deg, var(--border) 0 1px, #21242a 1px 5%);
   margin: 6px 0;
 }
-#clips button {
+#motion :is(#clips, #faceTracks) button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
   position: absolute;
-  height: 32px;
   padding: 0;
-  min-width: 10px;
-  overflow: hidden;
-  font-size: 11px;
+  min-width: 8px;
+  height: 26px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  border-radius: 5px;
+}
+#motion #clips button {
+  height: 32px;
   background: #3d4553;
 }
 #properties {
@@ -499,20 +507,40 @@ body:has(#motion[hidden]) #notice:not(.error) {
 }
 #faceTracks {
   position: relative;
-  height: 44px;
+  height: 56px;
   margin-bottom: 6px;
 }
-#faceTracks button {
-  position: absolute;
+#motion #faceTracks button {
   top: 0;
-  height: 21px;
-  min-width: 8px;
-  padding: 0;
-  overflow: hidden;
-  font-size: 11px;
-  background: #5a4150;
+  background: #633c53;
 }
-#faceTracks [data-preset='aa'] {
-  top: 23px;
-  background: #344f68;
+#motion #faceTracks [data-preset='aa'] {
+  top: 30px;
+  background: #314d65;
+}
+#motion :is(#clips, #faceTracks) button[aria-pressed='true'] {
+  color: var(--accent);
+  background: #214538;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+#motion :is(#clips, #faceTracks) button:is(:hover, :focus-visible) {
+  outline: 1px solid var(--text);
+}
+#faceTracks button span {
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 100%;
+}
+#faceTracks [data-caption='after'] span {
+  position: absolute;
+  left: 100%;
+}
+#faceTracks [data-caption='before'] span {
+  position: absolute;
+  right: 100%;
+}
+#faceTracks [data-caption='compact'] span {
+  display: none;
 }
