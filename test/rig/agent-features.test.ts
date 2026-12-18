@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Layer } from '../../src/rig/rig';
 import { classify } from '../../src/rig/rig';
+import { neutral, poseMesh, structure, type Redraw } from '../../src/rig/rig';
+import { buildFigure } from '../../src/rig/stage';
 import { eyeLayers, mouthLayers } from '../../src/rig/agent/features';
 
 // This node-only canvas boundary copies actual pixels. Check the complete
@@ -136,6 +138,101 @@ test('the opening separates the original lip strokes around the real seam withou
     assert.ok(c[0] <= 170);
   });
   assert.ok(before > 0 && after > before * 2);
+});
+
+const smile = { x: 4, y: 6, w: 72, h: 32 };
+function profile(teeth?: number[]) {
+  return raster(80, 48, (x, y) => {
+    const u = (x - 40) / 36;
+    const dy = y - Math.round(22 + 4 * u - 7 * u * u);
+    if (dy === 0 || dy === 4) return [14, 7, 4, 255];
+    if (teeth && Math.abs(u) < 0.6 && dy > 0 && dy < 4) return teeth;
+    if (dy > 0 && dy < 4) return [62, 23, 16, 255];
+    if (dy > -5 && dy < 9) return [145, 60, 50, 255];
+    return [183, 123, 88, 255];
+  });
+}
+
+test('preserve the upper smile band, lip colour and a shaded cavity without whitening a toothless drawing', () => {
+  for (const enamel of [[234, 216, 191, 255], [143, 125, 114, 255], undefined]) {
+    const ink = profile(enamel);
+    const [rest, open] = mouthLayers(ink, smile);
+    const teeth: number[][] = [[], []];
+    const heights: number[][] = [[], []];
+    const inside = new Set<number>();
+    for (const [i, piece] of [rest, open].entries()) {
+      let lip = 0;
+      scan(piece, (x, y, c) => {
+        if (!i) assert.deepEqual(c, [...ink.getContext('2d')!.getImageData(x, y, 1, 1).data]);
+        if (c[0] === 145 && c[1] === 60) lip++;
+        if (c[0] === enamel?.[0] && c[1] === enamel[1]) {
+          teeth[i].push(x);
+          heights[i].push(y);
+        }
+        if (!enamel) assert.ok(c[2] <= 88);
+        if (i && x === 40 && c[0] > 14 && c[0] < 145) inside.add(c[0]);
+      });
+      assert.ok(lip > 0);
+    }
+    assert.deepEqual(teeth[1].sort(), teeth[0].sort());
+    if (enamel) {
+      assert.ok(teeth[0].length > 50);
+      assert.ok(Math.max(...heights[1]) < Math.max(...heights[0]));
+    }
+    assert.ok(inside.size > 4);
+  }
+});
+
+test('a one-pixel curved pen stroke in a tall crop keeps its original corners and opens without new white ink', () => {
+  const input = raster(80, 48, (x, y) =>
+    y === 22 - Math.round(((x - 40) / 14) ** 2) ? [20, 17, 13, 255] : [169, 99, 70, 255],
+  );
+  const [base, opened] = mouthLayers(input, smile);
+  const ends: number[][] = [[], []];
+  for (const [i, part] of [base, opened].entries())
+    scan(part, (x, y, c) => {
+      assert.ok(c[0] <= 169 && c[1] <= 99 && c[2] <= 70);
+      if (x === smile.x || x === smile.x + smile.w - 1) ends[i].push(y);
+    });
+  assert.equal(ends[0].length, 2);
+  assert.deepEqual(ends[1], ends[0]);
+  assert.ok(opened.h > base.h);
+});
+
+test('generated smile shares the same folded curve during a head turn and has no visible triangles at zero weight', () => {
+  const pieces = mouthLayers(profile([234, 216, 191, 255]), smile);
+  const layers = pieces.map((part, i) => ({ ...part, id: 'p' + i }));
+  const page = { w: 80, h: 48, warnings: [], layers };
+  const edits = layers.map(
+    (l): Redraw => ({
+      kind: 'redraw',
+      layer: l.id,
+      sourceName: l.name,
+      generated: true,
+      fromSelection: true,
+      bounds: [l.x, l.y, l.w, l.h],
+      png: '',
+      digest: 'a'.repeat(64),
+      keepShade: true,
+      settings: { role: classify(l.name) },
+    }),
+  );
+  const { parts } = buildFigure(page, structure(page, edits));
+  for (const turn of [-1, 0, 1]) {
+    const folds = parts.map(({ mesh, layer, joint }) => {
+      const mouth = joint.role === 'mouth' ? 0 : 1;
+      const xy = poseMesh(mesh, layer, joint, { ...neutral, turn, mouth }, 0);
+      for (let i = 0; i < mesh.triangles.length; i += 3) {
+        const [a, b, c] = mesh.triangles.slice(i, i + 3).map((j) => j * 2);
+        const area = (xy[b] - xy[a]) * (xy[c + 1] - xy[a + 1]) - (xy[c] - xy[a]) * (xy[b + 1] - xy[a + 1]);
+        assert.equal(Math.abs(area), 0);
+      }
+      return xy;
+    });
+    assert.deepEqual(folds[0], folds[1]);
+    const ys = folds[0].filter((_, i) => i % 2 === 1);
+    assert.ok(Math.max(...ys) - Math.min(...ys) > 4);
+  }
 });
 
 test('a blank, a gradient, an isolated stroke or invalid box do not qualify as a complete eye or mouth', () => {

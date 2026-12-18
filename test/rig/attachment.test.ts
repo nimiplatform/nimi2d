@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { armResponse } from '../../src/rig/agent/frames';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
 import {
   type Binding,
@@ -140,4 +141,21 @@ test('an accessory follows the selected region of the torso even when its own ro
   for (const ms of [780, 1460, 2220, 3200])
     assert.ok(distance(pose(attached, 'p1', ms), pose(attached, 'p8', ms), body, badge) < 0.001);
   assert.ok(distance(pose(attached, 'p8', 0), pose(attached, 'p8', 1460), badge, badge) > 1);
+});
+
+test('a glove on a coat cannot pass an independent arm test by retaining an arm label', () => {
+  const rest = buildFigure(page, structure(page, base));
+  const attached = buildFigure(page, structure(page, [...base, ...links]));
+  assert.ok(armResponse(rest).left! > 0);
+  assert.ok(armResponse(attached).left! > 0);
+  const rigid = buildFigure(
+    page,
+    structure(page, [
+      ...base,
+      bind('p2', { role: 'body' }),
+      bind('p3', { role: 'arm', follow: 'p2' }),
+      bind('p5', { role: 'arm', follow: 'p1' }),
+    ]),
+  );
+  assert.equal(armResponse(rigid).left, 0);
 });

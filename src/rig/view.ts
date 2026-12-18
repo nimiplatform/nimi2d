@@ -76,6 +76,7 @@ export const layout = `
     </div>
     <section class="block" id="layer" hidden>
       <h2 id="part">选择图层</h2>
+      <button id="split" hidden>把框选部分拆成新图层</button>
       <nav class="segments" id="editTools">
         <button data-tool="bind">绑定</button>
         <button data-tool="shadeTool">调色</button>

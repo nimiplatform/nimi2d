@@ -1,7 +1,7 @@
 import { importArtwork } from './artwork';
-import { matchBasis, start, type Basis, type Work } from './document';
+import { edit, matchBasis, start, type Basis, type Work } from './document';
 import { readRedraws, redrawPage, type Textures } from './redraw';
-import { structure, type Edit, type Page } from './rig';
+import { structure, type Edit, type Operation, type Page } from './rig';
 import { separateArtwork } from './separate';
 import { buildFigure, type Figure } from './stage';
 import { compareReference } from './visibility';
@@ -51,4 +51,13 @@ export async function matchArtwork(guide: Active, source: HTMLCanvasElement) {
   if (!psd) return { review: ['部分原画无法与分层稿对齐，请检查轮廓和图层'] };
   const work = await prepare(await start(psd, guide.doc.name, 'psd', guide.doc.generated));
   return { work, review: compareReference(work.figure, source, guide.page) };
+}
+export async function revise(work: Active, edits: Operation[]) {
+  if (!edits.length) throw new Error('没有可应用的图层修改。');
+  const doc = edit(work.doc, edits.length === 1 ? edits[0] : { kind: 'group', changes: edits });
+  const textures = edits.some((a) => a.kind === 'redraw')
+    ? await readRedraws(work.original.page, doc.past)
+    : work.textures;
+  const figure = buildRevision(work.original, doc.past, textures);
+  return { ...work, doc, figure, textures, page: figure.page };
 }

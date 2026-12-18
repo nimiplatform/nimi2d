@@ -34,6 +34,50 @@ export type Figure = {
 
 const drawable = new WeakMap<Mesh, Mesh>();
 const topology = new WeakMap<Layer, { width: number; mesh: Mesh }>();
+
+// An extracted pair shares its painted smile. Both surfaces fold onto
+// that same curve; each triangle spans just two columns so it disappears
+// completely when folded, including between the baked animation keys.
+function foldMouth(parts: Part[], structure: Structure) {
+  const lips = parts.find((p) => p.joint.role === 'lips');
+  const open = parts.find((p) => p.joint.role === 'mouth');
+  if (!lips || !open || lips.layer.x !== open.layer.x || lips.layer.w !== open.layer.w) return;
+  for (const { layer } of [lips, open]) {
+    if (!structure.redraws.get(layer.id)?.fromSelection || structure.bindings.get(layer.id)?.pivot) return;
+  }
+  const { data, width, height } = pixels(lips.layer.texture);
+  const segments = Math.min(width, 256);
+  const centre = new Float32Array(segments + 1);
+  for (let i = 0; i <= segments; i++) {
+    const x = Math.min(width - 1, Math.floor((i * width) / segments));
+    let top = 0,
+      bottom = height - 1;
+    while (top <= bottom && !data[(top * width + x) * 4 + 3]) top++;
+    if (top > bottom) return;
+    while (!data[(bottom * width + x) * 4 + 3]) bottom--;
+    centre[i] = lips.layer.y + ((top + bottom + 1) * lips.layer.h) / (2 * height);
+  }
+  // Suppress single-pixel steps in the silhouette, keeping both corners
+  // exactly where the artist placed them. Each column has two vertices.
+  const line = Float32Array.from({ length: 2 * centre.length }, (_, vertex) => {
+    const i = vertex >> 1;
+    return i === 0 || i === segments ? centre[i] : (centre[i - 1] + 2 * centre[i] + centre[i + 1]) / 4;
+  });
+  for (const part of [lips, open]) {
+    const { x, y, w, h } = part.layer;
+    const mesh: Mesh = { rest: [], uv: [], triangles: [] };
+    for (let i = 0; i <= segments; i++) {
+      const u = i / segments;
+      mesh.rest.push(x + w * u, y, x + w * u, y + h);
+      mesh.uv.push(u, 0, u, 1);
+      const k = i * 2;
+      if (i) mesh.triangles.push(k - 2, k - 1, k, k, k - 1, k + 1);
+    }
+    part.mesh = mesh;
+    part.joint.lipLine = line;
+  }
+}
+
 export function buildFigure(page: Page, structure: Structure, source?: Basis): Figure {
   const { bind, issues, face, body } = skeleton(page, structure);
   let changed = 0;
@@ -75,6 +119,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     }
     return { layer, joint, mesh, map };
   });
+  foldMouth(parts, structure);
   const lids = new Map<Layer, Float32Array>();
   for (const { joint } of parts) {
     const closed = joint.closed;

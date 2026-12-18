@@ -1,10 +1,29 @@
 import { canvas, pixels, tint } from '../artwork';
-import { duration, poseMesh, sample, type Pose } from '../rig';
+import { duration, poseMesh, sample, neutral, type Pose } from '../rig';
 import { Stage, type Figure } from '../stage';
 
 type Part = Figure['parts'][number];
 type Focus = 'all' | 'face' | 'chest';
 type LayerInfo = { id: string; name: string; role: string; bounds: [number, number, number, number] };
+
+// A name or a non-zero motion parameter doesn't prove the control still
+// reaches the mesh. In particular a rigid attachment can bypass the limb.
+export function armResponse(figure: Figure) {
+  const response: { left?: number; right?: number } = {};
+  for (const { mesh, layer, joint } of figure.parts) {
+    if (joint.role !== 'arm' && joint.role !== 'sleeve') continue;
+    const side = joint.dir > 0 ? 'left' : 'right';
+    const bent = poseMesh(mesh, layer, joint, { ...neutral, [side + 'Inward']: 1 }, 0);
+    const rest = poseMesh(mesh, layer, joint, neutral, 0);
+    let travel = 0;
+    for (const index of mesh.triangles) {
+      const k = index * 2;
+      travel = Math.max(travel, Math.hypot(bent[k] - rest[k], bent[k + 1] - rest[k + 1]));
+    }
+    response[side] = Math.max(response[side] ?? 0, Math.round(travel * 100) / 100);
+  }
+  return response;
+}
 
 // The compositor draws a clipped iris and its highlights with the white,
 // even when a later edit moved the eye as a group.

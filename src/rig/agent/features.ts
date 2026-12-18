@@ -41,9 +41,12 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
     for (let i = 0; i < bins.length; i++) if ((sum += bins[i]) >= n * q) return i;
     return 255;
   }
-  const low = level(0.05),
-    high = level(0.8),
-    range = high - low;
+  const high = level(0.8);
+  let low = level(0.05);
+  // A single drawn lip line can cover less than 5% of a padded box.
+  // The same continuous-seam check below still has to span half its width.
+  if (!eye && high - low < 24) low = level(Math.min(0.05, 0.5 / h));
+  const range = high - low;
   if (!n || range < 24) throw new Error(message);
   const at = (u: number, v: number) => luma[v * w + u];
   // Trace one continuous line of dark ink across the crop. A pupil, wrinkle
@@ -288,9 +291,28 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'):
   return [...layers, lash.finish(), closed.finish()];
 }
 
+function smileEdge(c: Region, x: number, bottom: number) {
+  const seam = c.path[x];
+  let peak = 0,
+    colourSpread = 0;
+  for (let y = seam + 1; y <= bottom; y++) {
+    const i = (y * c.w + x) * 4;
+    if (c.data[i + 3] < 128) break;
+    // Look for an enclosed light band in every colour channel. A red
+    // lower lip can be bright in luma without being part of the smile.
+    const light = Math.min(c.data[i], c.data[i + 1], c.data[i + 2]);
+    if (light > peak) {
+      peak = light;
+      colourSpread = Math.max(c.data[i], c.data[i + 1], c.data[i + 2]) - light;
+    }
+    if (peak - Math.max(c.at(x, seam), c.at(x, y)) > Math.max(colourSpread, c.range / 2)) return y - 1;
+  }
+  return seam;
+}
+
 export function mouthLayers(source: HTMLCanvasElement, box: Box): Piece[] {
   const c = read(source, box, false);
-  const { w, h, path, start, end } = c;
+  const { w, h, path, start, end, at, range, low, data } = c;
   const gap = Math.max(1, Math.round((end - start + 1) * 0.11));
   const line = path
     .map((y, x) => y * w + x)
@@ -298,19 +320,63 @@ export function mouthLayers(source: HTMLCanvasElement, box: Box): Piece[] {
     .sort((a, b) => c.luma[a] - c.luma[b]);
   const pigment = line[Math.floor(line.length / 5)];
   const lips = surface(c, 'mouth_closed'),
-    open = surface(c, 'mouth_open', gap);
-  for (let x = start; x <= end; x++) {
+    open = surface(c, 'mouth_open', 2 * gap);
+  const lining: number[] = [];
+  const openings = [];
+  const columns = Array.from({ length: end - start + 1 }, (_, i) => {
+    const x = start + i;
     const seam = path[x];
     const arc = Math.sin((Math.PI * (x - start)) / (end - start));
     const radius = Math.round(arc * h * 0.4);
-    const lift = Math.round(gap * arc);
-    for (let y = Math.max(0, seam - radius); y <= Math.min(h - 1, seam + radius); y++) {
-      lips.put(x, y, w * y + x);
-      open.put(x, y + (y > seam ? lift : -lift), w * y + x);
+    const bottom = Math.min(h - 1, seam + radius);
+    return { x, seam, arc, radius, bottom, edge: smileEdge(c, x, bottom) };
+  });
+  // Only a continuous horizontal band moves up. A narrow highlight
+  // between the lip and the chin must stay with that lip.
+  for (let i = 0; i < columns.length; ) {
+    const first = i;
+    let depth = 0;
+    while (i < columns.length && columns[i].edge > columns[i].seam) {
+      depth = Math.max(depth, columns[i].edge - columns[i].seam);
+      i++;
     }
-    // Separate the real upper and lower strokes. The dark interior inherits
-    // the seam colour rather than inventing teeth or tongue highlights.
-    for (let y = seam - lift + 1; y <= seam + lift; y++) open.put(x, y, pigment);
+    if (i - first < 2 * depth) for (let j = first; j < i; j++) columns[j].edge = columns[j].seam;
+    i++;
   }
-  return [lips.finish(), open.finish()];
+  for (const { x, seam, arc, radius, bottom, edge: split } of columns) {
+    // Existing enamel already occupies part of the aperture. Preserve
+    // its thickness without pushing a notch into the lower lip.
+    const aperture = Math.round(2 * gap * arc);
+    const height = Math.max(0, aperture - (split - seam));
+    const lift = Math.min(height, Math.round(aperture / 3));
+    for (let y = Math.max(0, seam - radius); y <= bottom; y++) {
+      lips.put(x, y, w * y + x);
+      open.put(x, y + (y > split ? height - lift : -lift), w * y + x);
+      if (y > split && at(x, y) > low + 0.15 * range && data[4 * (w * y + x) + 3] >= 128)
+        lining.push(w * y + x);
+    }
+    const top = split - lift + 1;
+    for (let y = top; y < top + height; y++) open.put(x, y, pigment);
+    if (height > 2) openings.push({ x, top, height, arc });
+  }
+  const opened = open.finish();
+  if (lining.length) {
+    // Keep both rim strokes. Reflected colour from the lower lip fades
+    // towards the corners and into the shadow beneath the upper lip.
+    lining.sort((a, b) => c.luma[a] - c.luma[b]);
+    const tint = lining[Math.floor(lining.length / 3)];
+    const context = opened.texture.getContext('2d')!;
+    const image = context.getImageData(0, 0, opened.w, opened.h);
+    for (const { x, top, height, arc } of openings) {
+      for (let row = 1; row < height - 1; row++) {
+        const t = row / (height - 1);
+        const light = arc * Math.sin(Math.PI * t) * (0.15 + 0.5 * t);
+        const offset = ((top + row + c.y - opened.y) * opened.w + c.x + x - opened.x) * 4;
+        for (let k = 0; k < 3; k++)
+          image.data[offset + k] = data[4 * pigment + k] * (1 - light) + data[4 * tint + k] * light;
+      }
+    }
+    context.putImageData(image, 0, 0);
+  }
+  return [lips.finish(), opened];
 }

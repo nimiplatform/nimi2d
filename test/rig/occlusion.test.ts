@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { covered, extendInk } from '../../src/rig/agent/occlusion';
+import { covered, extendInk } from '../../src/rig/occlusion';
 
 test('a hidden texel touching partial coverage or a second owner is not safe to recolour', () => {
   const width = 9;

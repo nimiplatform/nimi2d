@@ -60,6 +60,8 @@ export async function listProductions(scope: NimiAppScope) {
 // single compare-and-swap receipt. Only the editor can adopt a draft.
 export class Production {
   halted = '';
+  faceInView = false;
+  repairable = false;
   unbound: string[] = [];
   inspect(work: Active) {
     this.unbound = work.page.layers

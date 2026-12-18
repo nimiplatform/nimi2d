@@ -7,6 +7,7 @@ import { edit, pack, start, unpack } from './document';
 import { exportGLB, Stage, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
+  canFollow,
   classify,
   followTargets,
   duration,
@@ -37,7 +38,8 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
-import { prepare, matchArtwork, buildRevision, type Active } from './project';
+import { prepare, matchArtwork, buildRevision, revise, type Active } from './project';
+import { cutPart } from './cut';
 import './style.css';
 
 function download(data: Uint8Array<ArrayBuffer>, name: string) {
@@ -652,6 +654,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     viewport.classList.toggle('picking', picking);
     button('clear').disabled = !picking && !rect && !rgb;
     button('apply').disabled = !selected.size || picking || input('compare').checked;
+    const layer = currentLayer();
+    const role = layer && current?.figure.structure.bindings.get(layer.id)?.role;
+    button('split').hidden =
+      !rect ||
+      !role ||
+      !canFollow(role) ||
+      role === 'face' ||
+      !!rgb ||
+      picking ||
+      !!trial ||
+      input('original').checked ||
+      input('compare').checked;
   }
   function describeSelection() {
     describeShadeRange();
@@ -977,6 +991,51 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     status('');
     draw();
   };
+  button('split').onclick = () =>
+    void run(async () => {
+      const w = current,
+        layer = currentLayer(),
+        range = rect;
+      if (!w || !layer || !range || rgb || trial) return;
+      const { w: width, h: height } = w.page;
+      const [x, y, right, bottom] = range.map((value, i) => value * (i % 2 ? height : width));
+      const source = w.figure.structure.bindings.get(layer.id)!;
+      const follow = source.role === 'fixed' && !source.follow ? undefined : layer.id;
+      const changes = await cutPart(
+        w,
+        layer.id,
+        [
+          [x, y],
+          [right, y],
+          [right, bottom],
+          [x, bottom],
+        ],
+        layerName(layer.name).slice(0, 64) + ' · 局部',
+        { role: 'fixed', follow },
+        Math.ceil(Math.min(right - x, bottom - y) / 10),
+        false,
+      );
+      const next = await revise(w, changes);
+      pack(next);
+      lifetime.signal.throwIfAborted();
+      if (
+        w !== current ||
+        range !== rect ||
+        currentLayer() !== layer ||
+        trial ||
+        rgb ||
+        input('compare').checked ||
+        input('original').checked
+      )
+        throw new Error('选区已改变，请重新框选。');
+      current = next;
+      clearRange();
+      renderLayers(next);
+      choose(changes[1].layer);
+      refresh();
+      editTool('bind');
+      status(follow ? '新图层跟随原层。可以改绑或撤销。' : '已拆出新图层，请为它选择部位。');
+    });
   button('apply').onclick = () => {
     if (
       !rect &&
@@ -1316,7 +1375,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     try {
       if (current) {
         download(pack(current), current.doc.name + '.nrig');
-        status('已生成可继续编辑的 NRIG 工程。');
+        status('请在系统窗口选择 NRIG 的保存位置。取消不会另存文件。');
       }
     } catch (e) {
       fail(e);
@@ -1330,7 +1389,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const glb = await exportGLB(w.figure);
       lifetime.signal.throwIfAborted();
       download(new Uint8Array(glb), w.doc.name + '.glb');
-      status('已生成独立 GLB · Listening。保留 .nrig 工程以继续编辑。');
+      status('请在系统窗口保存 GLB 动画。保留 NRIG 工程以继续编辑。');
     });
   void listHistory().catch(() => {
     if (historyVersion === 1) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
@@ -1590,8 +1649,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
-    button('newReview').hidden =
-      !r.candidate?.fitted || !!r.painting || r.status === 'ready' || r.id !== runs.value;
+    button('newReview').hidden = !r.candidate?.fitted || !!r.painting || !r.waiting || r.id !== runs.value;
     const resume = button('resume');
     resume.hidden =
       r.status === 'ready' ||
@@ -1680,6 +1738,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       (prior && (prior !== production?.current || prior.id !== runs.value))
     )
       return;
+    if (
+      prior &&
+      !seed &&
+      prior.candidate?.fitted &&
+      !prior.painting &&
+      (prior.directorRevision !== verified.director.revision ||
+        prior.illustrationRevision !== verified.illustrator.revision ||
+        prior.director !== verified.director.provider ||
+        prior.illustrator !== verified.illustrator.provider)
+    ) {
+      seed = 'candidate';
+    }
     reviewSource = seed;
     choice = verified;
     previousRun = prior?.id ?? '';

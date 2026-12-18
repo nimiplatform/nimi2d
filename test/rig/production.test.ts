@@ -6,10 +6,10 @@ import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
 import { Production } from '../../src/rig/agent/record';
-import { available, faceTimes, productionTools, revise } from '../../src/rig/agent/tools';
+import { available, faceTimes, productionTools } from '../../src/rig/agent/tools';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { describe, type Choice } from '../../src/rig/illustrate';
-import type { Active } from '../../src/rig/project';
+import { revise, type Active } from '../../src/rig/project';
 import { defaultMotion, sample, structure, type Page } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
 

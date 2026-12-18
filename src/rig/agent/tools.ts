@@ -6,10 +6,11 @@ import {
 } from '@earendil-works/pi-durable';
 import { arr, bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { canvas, pixels, svgLayerBounds } from '../artwork';
-import { edit, pack, unpack } from '../document';
-import { type Active, buildRevision, prepare } from '../project';
-import { makeRedraw, readRedraws } from '../redraw';
-import { type Operation, type Layer, roles, type Role } from '../rig';
+import { cutPart, CutIssue } from '../cut';
+import { pack, unpack } from '../document';
+import { type Active, revise, prepare } from '../project';
+import { makeRedraw } from '../redraw';
+import { type Operation, type Layer, type Point, roles, type Role } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
@@ -18,7 +19,7 @@ import { planSchema, maskRoles, partition } from './partition';
 import { regionView, mapBytes } from './artwork';
 import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
-import { filmstrip, inspectLayers } from './frames';
+import { filmstrip, inspectLayers, armResponse } from './frames';
 import { inspectSeams } from './seams';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
@@ -46,21 +47,27 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (r.partition) return name === 'assign_regions';
   if (name === 'assign_regions') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
+  if (name === 'complete_underlap' && !job.repairable) return false;
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
     return (
       !r.painting &&
+      (!r.candidate?.fitted || r.needsFace || r.candidate.number === r.checked) &&
       r.drawings < r.maxDrawings &&
       r.failedDrawing !== format &&
       (!choice || choice.formats.includes(format))
     );
   }
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
-  if (name === 'mark_features' || name === 'inspect_portrait') return !!r.candidate?.fitted && !r.guide;
+  if (name === 'mark_features') return job.faceInView;
+  if (name === 'inspect_portrait') return !!r.candidate?.fitted && !r.guide && !job.faceInView;
   if (name === 'fit_source') return !!r.guide && !r.candidate?.fitted;
   if (!r.candidate) return false;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
-  if (job.unbound.length) return name === 'adjust_parts' || name === 'view_motion' || name === 'finish_take';
+  if (job.unbound.length)
+    return (
+      name === 'adjust_parts' || name === 'view_motion' || name === 'finish_take' || name === 'split_part'
+    );
   if (name === 'check_face') return r.checked !== r.candidate.number;
   return true;
 }
@@ -82,6 +89,7 @@ export function plots(figure: Active['figure']) {
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
     motion: figure.structure.motion,
+    armControlTravelPx: armResponse(figure),
   };
 }
 
@@ -93,6 +101,9 @@ export function issues(work: Active, source: HTMLCanvasElement, fitted: boolean,
     ...compareReference(work.figure, source),
   ];
   if (!fitted) findings.push('分层稿尚未对齐原画，当前仅保留分层候选。');
+  const arms = armResponse(work.figure);
+  if (arms.left === 0) findings.push('左臂内收不能带动网格，请检查跟随关系。');
+  if (arms.right === 0) findings.push('右臂内收不能带动网格，请检查跟随关系。');
   if (work.figure.missedMasks.size) findings.push('调色没有命中目标，请检查材质。');
   return [...new Set(findings)];
 }
@@ -108,16 +119,6 @@ function part(work: Active, key: string) {
   const layer = work.page.layers.find((l) => l.id === key);
   if (!layer) throw new ToolProblem('找不到图层 ' + key);
   return layer;
-}
-
-export async function revise(work: Active, edits: Operation[]) {
-  if (!edits.length) throw new ToolProblem('No part was changed.');
-  const doc = edit(work.doc, edits.length === 1 ? edits[0] : { kind: 'group', changes: edits });
-  const textures = edits.some((a) => a.kind === 'redraw')
-    ? await readRedraws(work.original.page, doc.past)
-    : work.textures;
-  const figure = buildRevision(work.original, doc.past, textures);
-  return { ...work, doc, figure, textures, page: figure.page };
 }
 
 // Edits land on the candidate's own texture. The local artwork and shared
@@ -160,6 +161,7 @@ export function productionTools(
   const current = async () => requireDraft((take ??= await job.draft()));
   const portrait = async (marks?: Marks) => {
     const view = await faceDetail(await current(), source, marks);
+    job.faceInView = true;
     show?.(view.sample, '眼口选区');
     return view;
   };
@@ -175,11 +177,13 @@ export function productionTools(
     const detail = seam ? seams[seam - 1] : undefined;
     if (seam && !detail) throw new ToolProblem('Choose a seam number from the latest take.');
     const sample = await filmstrip(work.figure, detail ? 'all' : view, times, layers, detail?.bounds);
+    job.faceInView = false;
     show?.(sample, detail ? '接缝特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     const exposed: ExposedArea[] = [];
     const checks = issues(work, source, !!candidate?.fitted, exposed);
     const gaps = inspectUnderlap(work.figure);
+    job.repairable = gaps.length > 0;
     return {
       text: {
         take: candidate!.number,
@@ -237,7 +241,7 @@ export function productionTools(
       const message =
         error instanceof ArtworkIssue && error.invalidOutput
           ? 'The drawing service returned a confirmed invalid output. Do not retry the same drawing. A different tool is possible within your remaining budget.'
-          : error instanceof ToolProblem
+          : error instanceof ToolProblem || error instanceof CutIssue
             ? error.message
             : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
       if (!job.current.steps.some((s) => s.task === task))
@@ -611,7 +615,45 @@ export function productionTools(
           if (c.shade) edits.push({ kind: 'shade', stain: { layers: [c.id], shade: c.shade } });
         }
         if (!edits.length) throw new ToolProblem('没有指定部件改动。');
-        return save(await revise(w, edits));
+        const next = await revise(w, edits);
+        const before = armResponse(w.figure),
+          after = armResponse(next.figure);
+        for (const side of ['left', 'right'] as const)
+          if (before[side] && !after[side])
+            throw new ToolProblem(
+              'This disables the ' +
+                side +
+                ' arm control. Keep articulated limbs independent. Use split_part to separate a sleeve from a coat and attach accessories to the correct parent.',
+            );
+        return save(next);
+      }),
+  });
+  const split = defineTool({
+    name: 'split_part',
+    description:
+      'Separate a sleeve, accessory or limb painted on the same layer as another part. Give a closed polygon on the full neutral canvas, enclosing only the desired paint on that one layer. Keeps the other layers unchanged and fills the overlap behind this cut. Returns the changed motion. A fixed prop needs a moving parent in follow.',
+    parameters: obj({
+      id,
+      polygon: arr(num({ minimum: 0, maximum: 8192 }), {
+        minItems: 6,
+        maxItems: 96,
+        description: 'Flat [x1,y1,x2,y2,x3,y3,...] original canvas pixels.',
+      }),
+      name: str({ minLength: 1, maxLength: 60 }),
+      role: oneOf(['body', 'hair', 'arm', 'sleeve', 'leg', 'skirt', 'collar', 'fixed']),
+      follow: opt(id),
+      overlap: int({ minimum: 0, maximum: 96, description: 'Underpaint depth in pixels.' }),
+      reason,
+    }),
+    execute: ({ reason, id, polygon, name, role, follow, overlap }, api) =>
+      act(api.taskId, reason, async () => {
+        if (polygon.length % 2 !== 0) throw new ToolProblem('Use complete x,y pairs.');
+        const w = await current();
+        const path: Point[] = [];
+        for (let i = 0; i < polygon.length; i += 2) path.push([polygon[i], polygon[i + 1]]);
+        if (role === 'fixed' && !follow) throw new ToolProblem('Specify the moving parent of the prop.');
+        const changes = await cutPart(w, id, path, name, { role, follow }, overlap, true);
+        return save(await revise(w, changes));
       }),
   });
   const paint = defineTool({
@@ -695,6 +737,7 @@ export function productionTools(
         checkFace,
         pose,
         adjust,
+        split,
         paint,
         fill,
         finish,

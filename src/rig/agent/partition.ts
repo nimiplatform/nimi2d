@@ -1,5 +1,5 @@
 import { writePsd } from 'ag-psd';
-import { covered, extendInk } from './occlusion';
+import { regionTexture } from '../occlusion';
 import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { subjectPixels } from '../foreground';
@@ -297,40 +297,7 @@ export async function partition(
       height = Math.min(h, box.bottom + pad) - top;
     used += width * height;
     if (used > 36e6) throw new Error('分区结果过大，请减少图层。');
-    const texture = canvas(width, height);
-    const context = texture.getContext('2d')!;
-    const image = context.createImageData(width, height);
-    const distance = new Int16Array(width * height).fill(-1),
-      queue = new Uint32Array(width * height);
-    let end = 0;
-    const index = (p: number) => (top + Math.floor(p / width)) * w + left + (p % width);
-    for (let j = 0; j < width * height; j++) {
-      const p = index(j);
-      if (labels[p] !== id) continue;
-      image.data.set(matte.subarray(p * 4, p * 4 + 4), j * 4);
-      if (matte[p * 4 + 3] === 255) {
-        distance[j] = 0;
-        queue[end++] = j;
-      }
-    }
-    const firstHidden = end;
-    // Continue pigment only behind a nearer opaque layer. The original
-    // alpha and the untouched side of every contour stay fixed.
-    for (let k = 0; k < end; k++) {
-      const j = queue[k];
-      if (distance[j] >= pad) break;
-      for (const n of [j - 1, j + 1, j - width, j + width]) {
-        if (distance[n] !== -1 || Math.abs((n % width) - (j % width)) > 1) continue;
-        const p = index(n);
-        if (order[labels[p]] <= i + 1 || matte[p * 4 + 3] !== 255) continue;
-        image.data.copyWithin(n * 4, j * 4, j * 4 + 4);
-        distance[n] = distance[j] + 1;
-        queue[end++] = n;
-      }
-    }
-    const hidden = queue.subarray(firstHidden, end).filter((p) => covered(index(p), w, labels, matte));
-    extendInk(image, distance, hidden);
-    context.putImageData(image, 0, 0);
+    const texture = regionTexture(w, matte, labels, id, order, { x: left, y: top, w: width, h: height }, pad);
     layers.push({ name: item.label, x: left, y: top, w: width, h: height, texture });
   }
   const work = await start(toPsd(w, h, layers, composite), name, 'psd', true);

@@ -399,6 +399,7 @@ export function skeleton(page: Page, structure: Structure) {
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   seam?: Float32Array;
   eyelid?: Float32Array;
+  lipLine?: Float32Array;
   mount?: { rest: Float32Array; frame: ReturnType<typeof surfaceFrame> };
 };
 
@@ -510,6 +511,9 @@ export function mountAttachments(parts: Surface[], bindings: Map<string, Binding
 
 // Cover occupied texels, retaining transparent gutters at the silhouette.
 // Independent UVs allow the author to change the outline without stretching neighbours.
+export function restU(u: number, v: number, breadth: number) {
+  return u + (u - 0.5) * (breadth - 1) * ease((v - 0.08) / 0.8);
+}
 export function triangulate(
   l: Box,
   alpha: Uint8ClampedArray,
@@ -549,10 +553,7 @@ export function triangulate(
   }
   if (!points.length) throw new Error('图层中没有可见像素');
   const triangles = Array.from(Delaunator.from(points).triangles);
-  const rest = points.flatMap(([u, v]) => [
-    l.x + l.w * (u + (u - 0.5) * (breadth - 1) * ease((v - 0.08) / 0.8)),
-    l.y + l.h * v,
-  ]);
+  const rest = points.flatMap(([u, v]) => [l.x + l.w * restU(u, v, breadth), l.y + l.h * v]);
   return { rest, uv: points.flat(), triangles };
 }
 
@@ -702,12 +703,14 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       }
       axis = center(eye)[0];
     }
-    if (role === 'mouth') {
+    if (j.lipLine) {
+      const line = j.lipLine[i / 2];
+      y = line + (y - line) * mouthScale;
+    } else if (role === 'mouth') {
       const top = j.mouth ? center(j.mouth)[1] : layer.y;
       y = top + (y - top) * mouthScale;
       aperture = mouthScale;
-    }
-    if (role === 'lips') {
+    } else if (role === 'lips') {
       y = py + (y - py) * mouthScale;
       aperture = mouthScale;
       axis = px;
