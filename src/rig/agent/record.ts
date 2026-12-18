@@ -107,8 +107,8 @@ export function canRequestEyes(r: Receipt) {
     !r.opening &&
     !r.partition &&
     !r.painting &&
-    !r.waiting &&
-    r.status !== 'working' &&
+    r.originalEyes === 'closed' &&
+    (r.status === 'paused' || r.status === 'review') &&
     !r.restoreOnly
   );
 }

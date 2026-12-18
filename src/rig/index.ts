@@ -1705,7 +1705,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   function outcome(r: Receipt) {
     if (r.waiting) {
-      job('上一步还没有收到回执，未重复提交。请先核对费用。', undefined, r.result);
+      const failed = r.status === 'paused' && r.timings?.at(-1)?.phase === 'failed' && r.result;
+      job(
+        failed ? failed + '未自动重发。' : '上一步的云端结果未确认，可能已计费。未自动重发。',
+        undefined,
+        failed ? undefined : r.result,
+      );
     } else if (r.status === 'ready') {
       job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
       el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
@@ -1990,13 +1995,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
-    button('underpaint').textContent = r.needsFace ? '为闭眼原稿补画睁眼' : '检查并补画遮挡处';
+    button('underpaint').textContent = r.needsFace ? '另建睁眼候选' : '检查并补画遮挡处';
     button('underpaint').hidden =
       !r.candidate?.fitted ||
       !!r.painting ||
       !!r.partition ||
       (!!r.needsFace && !canRequestEyes(r)) ||
-      !!r.waiting ||
+      (r.waiting && !r.needsFace) ||
       r.id !== runs.value;
     button('newReview').hidden =
       !r.candidate?.fitted || !!r.painting || (!r.waiting && r.status !== 'ready') || r.id !== runs.value;
@@ -2146,13 +2151,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
     const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
     el('choice').textContent =
+      (seed && prior?.waiting ? '上次请求的云端结果未确认，仍可能计费。这是独立的新任务，费用另计。' : '') +
       (seed === 'eyes'
         ? '仅适合原稿双眼闭合的角色。补画睁眼时的样子，另存候选供你核对眼形和瞳色。'
         : seed === 'occlusion'
           ? '只补画被遮住的部分。另存候选，保留当前动作、绑定和原稿。'
           : seed
-            ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') +
-              '这次检查另存为新候选，原记录不会改变。'
+            ? '这次检查另存为新候选，原记录不会改变。'
             : '') +
       verified.director.provider +
       ' 会查看原画、要求和动作画面，最多再调用 ' +
@@ -2173,13 +2178,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         : '沿用已有分层，不重新绘图。') +
       '请仅提交获准的素材。按服务实际用量计费，金额未知，停止后仍可能计费。';
     button('send').textContent =
-      seed === 'occlusion' || seed === 'eyes'
-        ? '同意检查，最多补画一次'
-        : seed
-          ? '同意并开始检查'
-          : prior
-            ? '同意并继续制作'
-            : '同意并开始制作';
+      seed === 'eyes' && prior?.waiting
+        ? '同意另计费用，新建睁眼候选'
+        : seed === 'occlusion' || seed === 'eyes'
+          ? '同意检查，最多补画一次'
+          : seed
+            ? '同意并开始检查'
+            : prior
+              ? '同意并继续制作'
+              : '同意并开始制作';
     button('send').disabled = button('send').hidden = false;
     button('verify').hidden = true;
     job('');

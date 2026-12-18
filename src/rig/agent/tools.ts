@@ -594,20 +594,14 @@ export function productionTools(
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
-      instruction: str({
-        minLength: 4,
-        maxLength: 480,
-        description: 'Natural gaze and materials for the new eyes only. At most 480 characters.',
-      }),
-      reason,
     }),
-    execute: ({ viewerLeft, viewerRight, instruction, reason }, api) =>
-      act(api.taskId, reason, async () => {
+    execute: ({ viewerLeft, viewerRight }, api) =>
+      act(api.taskId, '补画睁眼时的样子', async () => {
         if (job.current.steps.some((s) => s.task === api.taskId)) return portrait();
         const eyes = { viewerLeft, viewerRight };
         let paid;
         try {
-          paid = await draw(job, api.taskId, source, illustrator, { eyes, instruction }, signal, () =>
+          paid = await draw(job, api.taskId, source, illustrator, { eyes }, signal, () =>
             progress('正在补画睁眼时的样子…'),
           );
         } catch (error) {
@@ -624,7 +618,7 @@ export function productionTools(
             },
           };
         }
-        await completeDrawing(job, source, paid, reason);
+        await completeDrawing(job, source, paid, '补画睁眼时的样子');
         if (job.current.opening?.request !== paid.id)
           throw new ToolProblem('The eye study could not be used. The original is unchanged. Return review.');
         return portrait();
@@ -1179,7 +1173,15 @@ export function productionTools(
     name: 'finish_take',
     description:
       'End this attempt. Report visible results and remaining problems in the artist’s language. Use ready only after examining the complete take and the matching face frames including open and closed eyes, the turn and the return to rest. Otherwise use review. Only the author can adopt a work.',
-    parameters: obj({ verdict: oneOf(['ready', 'review']), summary: str({ minLength: 1, maxLength: 480 }) }),
+    parameters: obj({
+      verdict: oneOf(['ready', 'review']),
+      summary: str({
+        minLength: 1,
+        maxLength: 480,
+        description:
+          'Write one brief paragraph for the artist, under 480 characters. Name the most important visible defect first.',
+      }),
+    }),
     execute: ({ verdict, summary: report }, api) =>
       act(api.taskId, '检查可编辑工程和独立动画', async () => {
         const w = await current();

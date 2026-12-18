@@ -598,6 +598,8 @@ test('closed lids cannot stand in for a visible iris and an eye drawing cannot m
   assert.equal(available(job, 'paint_open_eyes', slot), false);
   await job.update({ calls: 2, status: 'review' });
   assert.equal(canRequestEyes(job.current), true);
+  assert.equal(canRequestEyes({ ...job.current, originalEyes: 'obscured' }), false);
+  assert.equal(canRequestEyes({ ...job.current, originalEyes: 'open' }), false);
   job.draft = async () => work;
   const review = await job.reviewFrom(
     'eyes',
@@ -635,6 +637,34 @@ test('closed lids cannot stand in for a visible iris and an eye drawing cannot m
   assert.equal(resumed.current.opening, undefined);
   await assert.rejects(readOpening(review, work, source), /分层不符/);
   assert.deepEqual(submits, []);
+});
+
+test('a new eye study starts from the saved cut without resolving or replaying a previous text call', async () => {
+  const { job, choice, submits, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true, { needsFace: true, originalEyes: 'closed' });
+  await job.update({ status: 'paused', calls: 3, drawings: 1, waiting: true });
+  const prior = (await reopen()).current;
+  await assert.rejects(job.reserveDecision(job.scope.signal), /回执不明/);
+  job.draft = async () => work;
+  const review = await job.reviewFrom(
+    'eyes',
+    { director: { revision: '1', provider: '视觉' }, illustrator: choice },
+    noop,
+  );
+  assert.notEqual(review.current.id, prior.id);
+  assert.equal(review.current.originalEyes, 'closed');
+  assert.equal(review.current.eyesOnly, true);
+  assert.equal(review.current.waiting, false);
+  assert.equal(review.current.calls, 0);
+  assert.equal(review.current.drawings, 0);
+  assert.deepEqual((await reopen()).current, prior);
+  assert.deepEqual(submits, []);
+  const tools = productionTools(review, source, choice, job.scope.signal, noop, () => false)
+    .snapshot()
+    .tools();
+  const paint = tools.find((t) => t.tool.name === 'paint_open_eyes')!.tool;
+  assert.deepEqual(Object.keys(paint.parameters.properties).sort(), ['viewerLeft', 'viewerRight']);
 });
 
 test('hidden paint requires a fitted target, a mask-capable slot and a matching saved take', async () => {

@@ -69,7 +69,7 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
 }
 
 export type PaintPlan = { base: string; covers: string[]; instruction: string };
-export type EyePlan = { eyes: ClosedEyeMarks; instruction: string };
+export type EyePlan = { eyes: ClosedEyeMarks };
 
 function fitCanvas(input: HTMLCanvasElement, w: number, h: number, mask = false) {
   if (input.width === w && input.height === h) return input;
@@ -134,7 +134,8 @@ export async function draw(
         opening = { eyes, target: current.candidate.digest };
         instruction =
           'Edit only the two white eye openings in this portrait. Paint the same character with both eyes naturally open, matching the original head angle, individual lid shapes, perspective, lighting and brushwork. Keep the corners in place. Include the actual iris, pupil and visible whites. Do not alter eyebrows, lips or the face outside these areas. Keep the exact square framing. ' +
-          taskPlan.instruction;
+          'Use the artist’s brief only to guide the gaze and eye details in this single still: ' +
+          current.intent;
       } else if (taskPlan) {
         const draft = requireDraft(await job.draft());
         if (!choice.mask || !current.candidate?.fitted || current.needsFace)
