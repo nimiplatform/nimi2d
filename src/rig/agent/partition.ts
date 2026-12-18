@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { mappedSubject, registeredScene } from '../scene';
 import { restoreInk, inkOptions } from './ink-gaps';
+import { applyReferencePaint, type referencePaint } from './reference-paint';
 import { tolerance as colourNoise } from '../foreground';
 import { edit, start } from '../document';
 import { prepare, revise } from '../project';
@@ -411,26 +412,25 @@ export function toPsd(w: number, h: number, layers: Piece[], composite: HTMLCanv
   );
 }
 
+export function restoreRegions(plate: Awaited<ReturnType<typeof readMap>>, regions?: number[]) {
+  if (!regions?.length) return;
+  const { original, labels, ink, registered } = plate;
+  restoreInk(original, labels, ink, inkOptions(original, labels, ink, registered), regions);
+}
+
 export async function partition(
   source: HTMLCanvasElement,
   mapBytes: Uint8Array<ArrayBuffer>,
   parts: Assignment[],
   name: string,
-  choice?: { acceptCrop?: boolean; restore?: number[] },
+  choice?: { acceptCrop?: boolean; restore?: number[]; patch?: ReturnType<typeof referencePaint> },
 ) {
   const { width: w, height: h } = source;
   const plate = await readMap(source, mapBytes);
   if (plate.crop && !choice?.acceptCrop) throw new Error('请先对照原画，确认分区没有裁掉角色。');
   const { ink: matte, regions, labels, boxes, original } = plate;
-  if (choice?.restore?.length) {
-    restoreInk(
-      original,
-      labels,
-      matte,
-      inkOptions(original, labels, matte, plate.registered),
-      choice.restore,
-    );
-  }
+  restoreRegions(plate, choice?.restore);
+  if (choice?.patch) applyReferencePaint(original, labels, matte, choice.patch);
   const keys = parts.map((p) => p.region);
   if (
     new Set(keys).size !== regions.length ||

@@ -285,10 +285,11 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
   return {
     reference: pngPreview(review?.board ?? image),
     details: {
-      task: 'Compare to the source. In assign_regions use each actual printed region number once, not its position in the plan. Exclude backdrop.',
+      task: 'Compare to the source. Use actual printed numbers once, not positions in the plan. Exclude backdrop.',
+      canvas: [source.width, source.height],
       comparison: review && {
         columns:
-          'Top: numbered map, current cut. Each lower row: region number with original, cut, proposed recovery. Use restore only on rows that recover real ink. Preserve real openings.',
+          'Top: numbered map, current cut. Rows: region, original, cut, recovery. Choose restore for lost ink, never real openings. If a face, pupil or other fine detail was cut away, inspect_ink before assign_regions to magnify and recover remaining strokes.',
         restore: review.options,
         possibleMissingInk: review.areas,
         crop: plate.crop

@@ -16,10 +16,11 @@ import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
-import { planSchema, maskRoles, partition } from './partition';
+import { planSchema, maskRoles, partition, readMap } from './partition';
+import { inspectInk } from './map-review';
 import { regionView, mapBytes } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
-import { portraitPreview, readOpening } from './eye-art';
+import { encodePNG, portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
   filmstrip,
@@ -57,6 +58,8 @@ export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
   if (r.partition) {
     if (name === 'assign_regions') return true;
+    if (name === 'inspect_ink')
+      return job.mapReview?.id === r.partition && !r.painting && r.maxCalls - r.calls >= 5;
     return (
       name === 'separate_ink' &&
       job.mapReview?.id === r.partition &&
@@ -67,7 +70,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       !!choice?.formats.includes('png')
     );
   }
-  if (name === 'assign_regions') return false;
+  if (name === 'assign_regions' || name === 'inspect_ink') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
   if (name === 'paint_open_eyes')
     return (
@@ -414,7 +417,9 @@ export function productionTools(
         (r.maxCalls - r.calls === 1
           ? 'finish_take now.'
           : r.partition
-            ? 'Read the map. Use assign_regions with the printed numbers and check any proposed repairs.'
+            ? available(job, 'inspect_ink')
+              ? 'Read the numbered map. For lost fine detail, inspect_ink before assigning. If the recovery rows are sufficient, assign_regions now.'
+              : 'Use assign_regions with the printed numbers. Check any proposed repairs.'
             : r.needsFace
               ? r.opening
                 ? 'Inspect the new open eyes, then mark_features or return review.'
@@ -490,6 +495,66 @@ export function productionTools(
         return palette();
       }),
   });
+  const rows = opt(
+    arr(int({ minimum: 1, maximum: 16 }), {
+      minItems: 1,
+      maxItems: 3,
+      description:
+        'Optional region numbers from restore rows only. Recover the shown missing original ink. Omit for true openings, gaps between limbs, or uncertain edges.',
+    }),
+  );
+  let inkPreview:
+    | {
+        task: number;
+        plate: NonNullable<Production['mapReview']>;
+        patch: ReturnType<typeof inspectInk>['patch'];
+        restore?: number[];
+      }
+    | undefined;
+  const inspectCut = defineTool({
+    name: 'inspect_ink',
+    replay: 'safe',
+    description:
+      'Magnify a local loss BEFORE assigning the map. Select a single material within one region, e.g. missing eyebrow and eye. Include all restore rows you intend to keep. Compare the additional original strokes with the actual cut. No drawing or edit.',
+    parameters: obj({
+      region: int({ minimum: 1, maximum: 16 }),
+      polygon: arr(int({ minimum: 0 }), {
+        minItems: 6,
+        maxItems: 96,
+        description:
+          'A tight simple polygon in original canvas pixels [x1,y1,x2,y2,...]. Avoid real holes and background.',
+      }),
+      restore: rows,
+      reason,
+    }),
+    execute: ({ region, polygon, restore, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        inkPreview = undefined;
+        const review = job.mapReview;
+        const bytes = await mapBytes(job);
+        if (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
+          throw new ToolProblem('Inspect the current plate first.');
+        const plate = await readMap(source, bytes);
+        let result: ReturnType<typeof inspectInk>;
+        try {
+          result = inspectInk(plate, { region, polygon }, restore);
+        } catch {
+          throw new ToolProblem(
+            'No supported strokes in this selection. Check the region, polygon and restore rows, or assign without a local repair.',
+          );
+        }
+        const { board, patch } = result;
+        const sample = new Uint8Array(await (await encodePNG(board)).arrayBuffer());
+        show?.(sample, '原笔触对照');
+        inkPreview = { task: api.taskId, plate: review, patch, restore };
+        return {
+          sample,
+          text: { region, restore, previewId: api.taskId, xywh: patch.bounds, pixels: patch.pixels },
+          preview:
+            'Top: original and cut with chosen restore rows. Bottom: local recovery and its exact footprint in cyan. Only if faithful, use assign_regions with this inkPreviewId next. That includes the same restore rows. Otherwise omit the ID and choose restore separately.',
+        };
+      }),
+  });
   const assign = defineTool({
     name: 'assign_regions',
     description:
@@ -505,12 +570,12 @@ export function productionTools(
             'Only if a comparison requests it. Confirm the registered crop preserves all essential visible parts of the subject.',
         }),
       ),
-      restore: opt(
-        arr(int({ minimum: 1, maximum: 16 }), {
-          minItems: 1,
-          maxItems: 3,
+      restore: rows,
+      inkPreviewId: opt(
+        int({
+          minimum: 0,
           description:
-            'Optional region numbers from restore rows only. Recover the shown missing original ink. Omit for true openings, gaps between limbs, or uncertain edges.',
+            'Accept the last inspect_ink comparison including its selected restore rows. Omit restore when using the ID.',
         }),
       ),
       parts: arr(
@@ -537,7 +602,7 @@ export function productionTools(
       ),
       reason,
     }),
-    execute: ({ parts, reason, acceptCrop, restore, originalEyes }, api) =>
+    execute: ({ parts, reason, acceptCrop, restore, originalEyes, inkPreviewId }, api) =>
       act(api.taskId, reason, async () => {
         if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
         const plan = planSchema.safeParse(
@@ -548,7 +613,7 @@ export function productionTools(
         try {
           const review = job.mapReview;
           if (
-            (acceptCrop || restore) &&
+            (acceptCrop || restore || inkPreviewId !== undefined) &&
             (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
           )
             throw new ToolProblem('Inspect the current plate before accepting repairs.');
@@ -556,7 +621,23 @@ export function productionTools(
             throw new ToolProblem(
               'Compare the proposed crop to the full original before accepting or requesting a different separation.',
             );
-          take = await partition(source, bytes, parts, job.current.name, { acceptCrop, restore });
+          const selected = inkPreviewId !== undefined ? inkPreview : undefined;
+          if (
+            inkPreviewId !== undefined &&
+            (!selected ||
+              restore ||
+              selected.task !== inkPreviewId ||
+              selected.plate !== review ||
+              selected.task !== job.current.steps.at(-1)?.task)
+          )
+            throw new ToolProblem(
+              'The local preview must be on this plate, from the previous step, with no separate restore rows. Inspect again or assign without the preview.',
+            );
+          take = await partition(source, bytes, parts, job.current.name, {
+            acceptCrop,
+            restore: selected?.restore ?? restore,
+            patch: selected?.patch,
+          });
         } catch (error) {
           const view = await palette();
           return {
@@ -579,6 +660,7 @@ export function productionTools(
           acceptCrop: !!(job.mapReview?.crop && acceptCrop),
         });
         job.mapReview = undefined;
+        inkPreview = undefined;
         return portrait();
       }),
   });
@@ -1228,6 +1310,7 @@ export function productionTools(
       name: 'artwork',
       tools: [
         divide,
+        inspectCut,
         assign,
         create,
         align,

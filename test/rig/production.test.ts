@@ -420,6 +420,27 @@ test('a replacement separation requires a reviewed problem on this plate and a r
   assert.deepEqual(submits, []);
 });
 
+test('a local ink comparison needs this plate and leaves time to assign, cut, check and finish without new drawing', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const canCompare = () => available(job, 'inspect_ink', choice);
+  assert.equal(canCompare(), false);
+  const partition = crypto.randomUUID();
+  await job.update({ partition, calls: 3, drawings: 2 });
+  assert.equal(canCompare(), false);
+  job.mapReview = { id: crypto.randomUUID(), crop: false, digest: 'other' };
+  assert.equal(canCompare(), false);
+  job.mapReview = { id: partition, crop: false, digest: 'this' };
+  assert.ok(canCompare());
+  assert.equal(available(job, 'separate_ink', choice), false);
+  assert.equal(available(await reopen(), 'inspect_ink', choice), false);
+  await job.update({ calls: 4 });
+  assert.equal(canCompare(), false);
+  assert.ok(available(job, 'assign_regions', choice));
+  await job.update({ partition: undefined });
+  assert.equal(canCompare(), false);
+  assert.deepEqual(submits, []);
+});
+
 test('a paint comparison never authorizes a stale patch after reopening or switching layers', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();
