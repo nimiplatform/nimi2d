@@ -181,28 +181,34 @@ function expressionKeys(body: Body, m: Motion, preset: Preset): Key[] {
   if (protectedSmile)
     for (const b of m.blinks)
       range(b.start, b.close, b.hold, endOf(b), body.preset?.happy?.overrideBlink === 'block');
-  const at = (t: number) => expressionAt(body, m, t)[preset];
+  return linearKeys(
+    [...times].sort((a, b) => a - b),
+    (t) => expressionAt(body, m, t)[preset],
+    protectedSmile ? 1e-5 : undefined,
+  );
+}
+
+// Preserve authored boundaries and refine curved intervals. A smooth turn
+// can cross the chord at its midpoint, so check the quarter points too.
+function linearKeys(times: number[], at: (t: number) => number, tolerance?: number): Key[] {
   const keys: Key[] = [[0, 0]];
   function add(t: number, v: number) {
     const [prev, a] = keys.at(-1)!;
-    if (protectedSmile && t - prev > 1) {
-      const mid = Math.floor((t + prev) / 2),
-        b = at(mid);
-      // A protected smile is the product of up to three overlapping ramps.
-      // Preserve each boundary and refine only intervals with curvature.
+    if (tolerance !== undefined && t - prev > 1) {
+      const mid = Math.floor((t + prev) / 2);
       if (
         [mid, Math.floor((prev + mid) / 2), Math.ceil((mid + t) / 2)].some(
-          (time) => Math.abs(at(time) - (a + ((v - a) * (time - prev)) / (t - prev))) > 1e-5,
+          (time) => Math.abs(at(time) - (a + ((v - a) * (time - prev)) / (t - prev))) > tolerance,
         )
       ) {
-        add(mid, b);
+        add(mid, at(mid));
         add(t, v);
         return;
       }
     }
     keys.push([t, v]);
   }
-  for (const t of [...times].sort((a, b) => a - b)) if (t) add(t, at(t));
+  for (const t of times) if (t) add(t, at(t));
   return keys;
 }
 const quaternion = (deg: number) => [Math.sin(degToRad(deg / 2)), 0, 0, Math.cos(degToRad(deg / 2))];
@@ -322,26 +328,18 @@ export function exportMotion(
     presets[preset] = { node };
     track(node, expressionKeys(body, m, preset), 'translation');
   }
-  function sample(p: Pose) {
-    const times = new Set([0, p.enter, m.duration - p.leave, m.duration]);
-    for (let t = 33; t < m.duration; t += 33) times.add(t);
-    return [...times].sort((a, b) => a - b).map((t) => ({ t, ...solve(body, p, m.duration, t) }));
+  // Sample each rotation independently. Changing the head must not move
+  // torso keys, and a locked LookAt retains its original timing and values.
+  function sample(p: Pose, channel: 'spine' | 'head' | 'input') {
+    return linearKeys(
+      [p.enter, m.duration - p.leave, m.duration],
+      (t) => solve(body, p, m.duration, t)[channel],
+      0.0005, // degrees, before float32 quantization
+    );
   }
-  const frames = sample(m);
-  // Adding a timing key from the edited torso would change a locked LINEAR eye curve.
-  const eyes = m.locked ? sample(m.locked) : frames;
-  track(
-    humanBones.spine.node,
-    frames.map((f) => [f.t, f.spine]),
-  );
-  track(
-    humanBones.head.node,
-    frames.map((f) => [f.t, f.head]),
-  );
-  track(
-    lookAt,
-    eyes.map((f) => [f.t, f.input]),
-  );
+  track(humanBones.spine.node, sample(m, 'spine'));
+  track(humanBones.head.node, sample(m, 'head'));
+  track(lookAt, sample(m.locked ?? m, 'input'));
   const json = {
     asset: {
       version: '2.0',

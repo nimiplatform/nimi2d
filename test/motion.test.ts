@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import type { QuaternionKeyframeTrack } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
 import { inspectBody, parseGLB, sha256, type Body } from '../src/glb';
@@ -219,6 +220,38 @@ test('head-assisted gaze only proposes a nod and does not displace signed-off ti
   assert.deepEqual(travel(accepted, 'past').current.motion, current);
 });
 
+function pitchAt(track: QuaternionKeyframeTrack, ms: number) {
+  const q = track.InterpolantFactoryMethodLinear().evaluate(ms / 1000);
+  return (2 * Math.atan2(q[0], q[3]) * 180) / Math.PI;
+}
+
+test('export preserves eased head and eye motion between keys on a quick glance', { skip: !sample }, async () => {
+  const bytes = new Uint8Array(readFileSync(sample!));
+  const body = inspectBody(bytes);
+  const motion = { ...start().current.motion, nod: -6.9, enter: 100, leave: 120, targetCm: 20 };
+  const hash = await sha256(bytes);
+  const loader = new GLTFLoader().register((p) => new VRMAnimationLoaderPlugin(p));
+  async function load(nod: number): Promise<VRMAnimation> {
+    const binary = exportMotion(body, hash, { ...motion, nod });
+    return (await loader.parseAsync(binary.buffer, '')).userData.vrmAnimations[0];
+  }
+  const clip = await load(motion.nod);
+  const before = (await load(0)).humanoidTracks.rotation.get('spine')!;
+  const after = clip.humanoidTracks.rotation.get('spine')!;
+  assert.deepEqual(after.times, before.times);
+  assert.deepEqual(after.values, before.values);
+  for (let i = 0; i <= 120; i++) {
+    for (const ms of [i, motion.duration - i]) {
+      const expected = atTime(body, motion, ms);
+      for (const name of ['spine', 'head'] as const) {
+        const actual = pitchAt(clip.humanoidTracks.rotation.get(name)!, ms);
+        assert.ok(Math.abs(actual - expected[name]) < 0.01, name + ' at ' + ms + ' ms');
+      }
+      assert.ok(Math.abs(pitchAt(clip.lookAtTrack!, ms) - expected.input) < 0.01, 'eyes at ' + ms + ' ms');
+    }
+  }
+});
+
 test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock', { skip: !sample }, async () => {
   const raw = new Uint8Array(readFileSync(sample!));
   const body = inspectBody(raw),
@@ -252,8 +285,7 @@ test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock
       blink.values[i] === 1 && blink.values[i + 1] === 1 ? [Math.round((blink.times[i + 1] - t) * 1000)] : [],
     );
     assert.deepEqual(intervals, [60, motion === m ? 60 : 140]);
-    const rotations = clip.humanoidTracks.rotation.get('spine')!.values;
-    assert.equal(Math.round((2 * Math.asin(rotations[4 * 40]) * 180) / Math.PI), motion.lean);
+    assert.equal(Math.round(pitchAt(clip.humanoidTracks.rotation.get('spine')!, motion.enter)), motion.lean);
     assert.equal(atTime(body, motion, 3600).spine, 0);
   }
   assert.notDeepEqual(clips[0].lookAtTrack!.values, clips[1].lookAtTrack!.values);
