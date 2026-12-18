@@ -358,17 +358,18 @@ test('switching author position during hashing or an unacknowledged initial writ
       archive = storage.open();
     const opened = await archive.save(f.project);
     const suggestion = await f.ask((r) => archive.track(r));
+    const [receipt] = await archive.outstanding(f.project);
     const adopted = offer(f.project, suggestion, { initialRevision: 1, untouched: true, validated: true });
     const pending = offer(f.project, suggestion);
-    let checks = 0;
-    const result = await archive.saveInitial(opened, adopted, pending, () => {
-      checks++;
-      return when === 'unchanged' || (when === 'write' && checks === 1);
-    });
     const path = 'motion/projects/' + f.project.id + '.json';
+    const result = await archive.saveInitial(opened, adopted, pending, () => {
+      const stored = JSON.parse(new TextDecoder().decode(storage.files.get(path)));
+      return when === 'unchanged' || (when === 'write' && stored.revision === 1);
+    });
+    if (!result.deferred) await archive.forget(receipt);
     const actual = await storage.open().open(path);
     assert.deepEqual(result.project, actual.project);
-    assert.equal(actual.project.revision, when === 'unchanged' ? 3 : when === 'write' ? 4 : 2);
+    assert.equal(actual.project.revision, when === 'hash' ? 2 : 3);
     assert.equal(actual.project.current.motion.lean, when === 'unchanged' ? 3 : 10);
     assert.equal(actual.project.candidates.length, when === 'unchanged' ? 0 : 1);
     assert.equal(actual.project.decisions.length, when === 'unchanged' ? 1 : 0);
@@ -377,12 +378,12 @@ test('switching author position during hashing or an unacknowledged initial writ
   }
 });
 
-test('reverting an initial offer to review never overwrites a concurrent document revision', async () => {
+test('an unconfirmed initial draft never overwrites a concurrent document revision', async () => {
   const f = workFixture(),
     storage = archiveFixture(),
     archive = storage.open();
   const opened = await archive.save(f.project);
-  const suggestion = await f.ask(() => {});
+  const suggestion = await f.ask((r) => archive.track(r));
   const adopted = offer(f.project, suggestion, { initialRevision: 1, untouched: true, validated: true });
   const pending = offer(f.project, suggestion);
   const concurrent = edit(adopted, { ...adopted.current.motion, lean: 7 }, 'Manual revision');
@@ -397,4 +398,69 @@ test('reverting an initial offer to review never overwrites a concurrent documen
     /revision conflict/,
   );
   assert.deepEqual((await storage.open().open(path)).project, concurrent);
+});
+
+test('exiting after a committed draft but before acknowledgement stays in review over repeated reopens', async () => {
+  const f = workFixture(),
+    storage = archiveFixture(),
+    archive = storage.open();
+  const initial = await archive.save(f.project);
+  const c = await f.ask((r) => archive.track(r));
+  const pending = offer(initial.project, c);
+  const automatic = offer(initial.project, c, { initialRevision: 1, untouched: true, validated: true });
+  const path = 'motion/projects/' + f.project.id + '.json';
+  await assert.rejects(
+    archive.saveInitial(initial, automatic, pending, () => {
+      if (JSON.parse(new TextDecoder().decode(storage.files.get(path))).revision > 1)
+        throw new Error('session ended');
+      return true;
+    }),
+    /session ended/,
+  );
+  for (let i = 0; i < 2; i++) {
+    const next = storage.open(),
+      { project } = await next.open(path);
+    assert.deepEqual(project.current, initial.project.current);
+    assert.equal(project.candidates.length, 1);
+    assert.equal(project.candidates[0].id, c.id);
+    assert.equal(project.past.length, 0);
+    assert.equal(project.decisions.length, 0);
+    assert.deepEqual(await next.outstanding(project), []);
+    assert.doesNotMatch(new TextDecoder().decode(encode(project)), /initialDigest|executionId/);
+  }
+  const next = await archive.open(path);
+  const manual = edit(next.project, { ...next.project.current.motion, lean: 7 }, 'manual');
+  await archive.save(manual, next);
+  const reopened = await storage.open().open(path);
+  assert.deepEqual(reopened.project, manual);
+  assert.deepEqual(await archive.outstanding(reopened.project), []);
+  assert.equal(storage.files.size, 1);
+  assert.equal(f.events.filter((x) => x === 'start').length, 1);
+});
+
+test('an explicit decision after recovery is not undone by the unresolved receipt of a prior draft', async () => {
+  const f = workFixture(),
+    storage = archiveFixture(),
+    archive = storage.open();
+  const origin = await archive.save(f.project);
+  const c = await f.ask((r) => archive.track(r));
+  const pending = offer(f.project, c);
+  const automatic = offer(f.project, c, { initialRevision: 1, untouched: true, validated: true });
+  const path = 'motion/projects/' + f.project.id + '.json';
+  const saved = await archive.saveInitial(
+    origin,
+    automatic,
+    pending,
+    () => JSON.parse(new TextDecoder().decode(storage.files.get(path))).revision === 1,
+  );
+  assert.ok(saved.deferred);
+  const restored = await storage.open().open(path);
+  const author = decide(restored.project, c.id, [0], false);
+  await archive.save(author, restored);
+  const reopened = await storage.open().open(path);
+  assert.equal(reopened.project.current.motion.lean, 3);
+  assert.deepEqual(reopened.project.decisions, author.decisions);
+  assert.equal(reopened.project.candidates.length, 0);
+  assert.deepEqual(await archive.outstanding(reopened.project), []);
+  assert.equal(storage.files.size, 1);
 });

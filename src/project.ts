@@ -95,6 +95,8 @@ export const partnerReceipt = z.strictObject({
   workId: id,
   executionId: z.string().min(1).max(256),
   ownerDigest: z.hash('sha256'),
+  // Only a matching, unconfirmed initial write can be returned to review.
+  initialDigest: z.hash('sha256').optional(),
   base: version,
   request: z.string().min(1).max(1600),
 });
