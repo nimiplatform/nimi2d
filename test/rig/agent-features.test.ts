@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Layer } from '../../src/rig/rig';
-import { classify } from '../../src/rig/rig';
-import { neutral, poseMesh, structure, type Redraw } from '../../src/rig/rig';
-import { buildFigure } from '../../src/rig/stage';
+import { classify, editSchema, neutral, poseMesh, structure, type Layer, type Redraw } from '../../src/rig/rig';
+import { bakeSurface, buildFigure } from '../../src/rig/stage';
+import { rasterize } from '../../src/rig/seam';
+import { refillFace } from '../../src/rig/agent/portrait';
 import { eyeLayers, irisLayers, mouthLayers } from '../../src/rig/agent/features';
 
 // This node-only canvas boundary copies actual pixels. Check the complete
@@ -43,7 +43,11 @@ test.before(() => {
             putImageData: (image: ImageData) => {
               bitmap = image;
             },
-            getImageData: () => bitmap,
+            scale: () => {},
+            getImageData: (_x: number, _y: number, width: number, height: number) =>
+              bitmap
+                ? { ...bitmap, data: bitmap.data.slice() }
+                : { width, height, data: new Uint8ClampedArray(width * height * 4) },
           }),
         };
       },
@@ -211,6 +215,122 @@ test('the opening separates the original lip strokes around the real seam withou
 });
 
 const smile = { x: 4, y: 6, w: 72, h: 32 };
+
+function smilingFace(visible = true, gap = false): Layer {
+  const texture = raster(96, 86, (x, y) => {
+    if (gap && x === 40 && y === 47) return [0, 0, 0, 0];
+    const v = y + Math.round(((x - 40) / 14) ** 2);
+    if (x >= 4 && x < 76) {
+      if (v === 15 || v === 27) return [14, 7, 4, 255];
+      if ((v >= 11 && v < 15) || (v > 27 && v <= 33)) return [165, 45, 33, 255];
+      if (visible && x >= 20 && x <= 60 && v >= 16 && v < 21) return [225, 215, 192, 255];
+      if (visible && x >= 32 && x <= 48 && v === 25) return [185, 174, 168, 255];
+      if (v > 15 && v < 27) return [28, 17, 14, 255];
+    }
+    return [205, 169, 125, 255];
+  });
+  return { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture };
+}
+
+test('a marked smile keeps both rows of teeth, moves the jaw, and exports one synchronized control', () => {
+  const face = smilingFace();
+  const pieces = mouthLayers(face.texture, smile, { point: [40, 23], face });
+  const layers = [face, ...pieces.map((p, i) => ({ ...p, id: 'p' + (i + 1) }))];
+  const page = { w: 96, h: 86, layers, warnings: [] };
+  const edits = layers.slice(1).map(
+    (p): Redraw => ({
+      kind: 'redraw',
+      layer: p.id,
+      sourceName: p.name,
+      generated: true,
+      fromSelection: true,
+      jaw: p.jaw,
+      bounds: [p.x, p.y, p.w, p.h],
+      png: '',
+      digest: 'a'.repeat(64),
+      settings: { role: classify(p.name) },
+      keepShade: true,
+    }),
+  );
+  const saved = editSchema.parse(JSON.parse(JSON.stringify({ kind: 'group', changes: edits })));
+  const fig = buildFigure(page, structure(page, [saved]));
+  const mobile = fig.parts.filter((p) => p.joint.jaw);
+  assert.equal(mobile.length, 2);
+  const read = (t: HTMLCanvasElement) => t.getContext('2d')!.getImageData(0, 0, t.width, t.height);
+  const at = (mouth: number) => {
+    const output = read(face.texture).data;
+    for (const { joint, layer, mesh, map } of mobile) {
+      const xy = poseMesh(mesh, layer, joint, { ...neutral, mouth, reduceLipOverlap: true }, 0);
+      const image = read(map);
+      rasterize({ mesh, image, xy }, { x: 0, y: 0, w: 96, h: 86 }, 96, 86, (to, from) => {
+        output.set(image.data.subarray(from * 4, from * 4 + 4), to * 4);
+      });
+    }
+    return output;
+  };
+  assert.deepEqual(at(0), read(face.texture).data);
+  for (const amount of [0.05, 0.28, 0.72, 1]) {
+    const data = at(amount);
+    const red = (y: number) => data[4 * (y * 96 + 40)];
+    assert.deepEqual([16, 17, 18, 19, 20].map(red), [225, 225, 225, 225, 225]);
+    const lower = Array.from({ length: 86 }, (_, i) => i).filter((y) => red(y) === 185);
+    assert.deepEqual(lower, [25 + Math.round(amount * 8)]);
+    assert.equal(red(65), 205);
+  }
+  for (const p of mobile) {
+    const { mesh } = bakeSurface(p, fig, 0);
+    const dict = mesh.morphTargetDictionary!;
+    assert.equal('mouthClose' in dict, false);
+    assert.equal(mesh.morphTargetInfluences![dict.jawOpen], 0);
+    assert.ok(mesh.geometry.morphAttributes.position[dict.jawOpen].array.some((v) => v !== 0));
+  }
+  assert.throws(() => structure(page, [edits[0]]), /相配/);
+  assert.throws(() => structure(page, [{ ...edits[0], fromSelection: undefined }, edits[1]]), /下颌/);
+  const fresh = structure(page, [saved, { ...edits[0], jaw: undefined, fromSelection: undefined }]);
+  assert.equal(buildFigure(page, fresh).parts.filter((p) => p.joint.jaw).length, 2);
+  assert.throws(
+    () => buildFigure({ ...page, layers: [smilingFace(true, true), ...layers.slice(1)] }, fresh),
+    /露齿/,
+  );
+  assert.throws(
+    () => buildFigure({ ...page, layers: [face, layers[1], { ...layers[2], x: 5 }] }, fresh),
+    /露齿/,
+  );
+});
+
+test('a smile marker cannot force a closed drawing, exposed tooth, or interrupted jaw onto a live face', () => {
+  const face = smilingFace();
+  const closed = smilingFace(false);
+  for (const point of [
+    [40, 18],
+    [40, 15],
+    [40, 27],
+    [2, 23],
+    [40, 46],
+    [40.5, 23],
+  ] as [number, number][]) {
+    assert.throws(() => mouthLayers(face.texture, smile, { point, face }), /口腔/);
+  }
+  assert.throws(() => mouthLayers(closed.texture, smile, { point: [40, 23], face: closed }), /口腔/);
+  assert.throws(
+    () => mouthLayers(face.texture, smile, { point: [40, 23], face: smilingFace(true, true) }),
+    /分区/,
+  );
+  const parts = mouthLayers(face.texture, smile, { point: [40, 23], face });
+  assert.throws(() => refillFace(smilingFace(true, true), face, [], parts), /笔触/);
+  const ink = face.texture.getContext('2d')!;
+  const point = (x: number, y: number) => [...ink.getImageData(x, y, 1, 1).data];
+  const author = {
+    ...face,
+    texture: raster(96, 86, (x, y) => (x === 42 && y === 3 ? [11, 23, 52, 255] : point(x, y))),
+  };
+  const kept = refillFace(author, face, [], parts);
+  const rgba = kept.texture.getContext('2d')!.getImageData(0, 0, 96, 86).data;
+  const at = (x: number, y: number) => [...rgba.slice(4 * (y * 96 + x), 4 * (y * 96 + x + 1))];
+  assert.deepEqual(at(42, 3), [11, 23, 52, 255]);
+  assert.deepEqual(at(40, 17), point(40, 17));
+  assert.notDeepEqual(at(40, 25), point(40, 25));
+});
 function profile(teeth?: number[]) {
   return raster(80, 48, (x, y) => {
     const u = (x - 40) / 36;

@@ -29,6 +29,11 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
   const first = action('mark_features', boxes);
   const eye = { ...boxes, viewerRightIris: [228, 602, 309, 699] };
   assert.deepEqual(lastMarks([action('mark_features', eye), first]), eye);
+  const smile = { ...boxes, mouthGap: [641, 510] };
+  assert.deepEqual(lastMarks([action('mark_features', smile), first]), smile);
+  for (const mouthGap of [[620], [-1, 300], [1001, 400], [601.3, 505], [620, 501, 550]]) {
+    assert.equal(lastMarks([action('mark_features', { ...boxes, mouthGap }), first]), undefined);
+  }
   assert.equal(
     lastMarks([action('mark_features', { ...eye, viewerLeftIris: [100, 400, 50, 410] })]),
     undefined,

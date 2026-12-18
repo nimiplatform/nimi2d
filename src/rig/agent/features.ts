@@ -1,5 +1,6 @@
 import { canvas, pixels } from '../artwork';
-import type { Box, Layer } from '../rig';
+import type { Box, Layer, Point } from '../rig';
+import { jawColumn, jawDepth, mouthSupport } from '../jaw';
 
 type Piece = Omit<Layer, 'id'>;
 const missingEye = '无法分清睫缘、虹膜和眼白，请框住一只完整的睁眼，避开眉毛。';
@@ -52,12 +53,7 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   return { x, y, w, h, data, luma, at, low, range };
 }
 
-function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
-  const c = pigment(source, box, eye);
-  const { w, h, data, at, low, range } = c;
-  const message = eye ? missingEye : missingMouth;
-  // Trace one continuous line of dark ink across the crop. A pupil, wrinkle
-  // or earring alone cannot supply a coherent lid or lip seam.
+function trace(w: number, h: number, penalty: (x: number, y: number) => number, message: string) {
   const cost = new Float32Array(w * h),
     last = new Int8Array(w * h);
   for (let u = 0; u < w; u++) {
@@ -72,16 +68,32 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
             last[i] = delta;
           }
         }
-      cost[i] = score + (at(u, v) - low) / range + 1.25 * ((v + 0.5) / h - (eye ? 0.36 : 0.5)) ** 2;
+      cost[i] = score + penalty(u, v);
     }
   }
   const path: number[] = new Array(w);
   let row = 0;
   for (let i = 1; i < h; i++) if (cost[(i + 1) * w - 1] < cost[(row + 1) * w - 1]) row = i;
+  if (!Number.isFinite(cost[(row + 1) * w - 1])) throw new Error(message);
   for (let i = w - 1; i >= 0; i--) {
     path[i] = row;
     row += last[row * w + i];
   }
+  return path;
+}
+
+function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
+  const c = pigment(source, box, eye);
+  const { w, h, data, at, low, range } = c;
+  const message = eye ? missingEye : missingMouth;
+  // Trace one continuous line of dark ink across the crop. A pupil, wrinkle
+  // or earring alone cannot supply a coherent lid or lip seam.
+  const path = trace(
+    w,
+    h,
+    (u, v) => (at(u, v) - low) / range + 1.25 * ((v + 0.5) / h - (eye ? 0.36 : 0.5)) ** 2,
+    message,
+  );
   const ink = low + 0.46 * range;
   let start = 0,
     end = -1,
@@ -440,10 +452,125 @@ function smileEdge(c: Region, x: number, bottom: number) {
   return seam;
 }
 
-export function mouthLayers(source: HTMLCanvasElement, box: Box): Piece[] {
+const missingGap = '无法找到上牙下方的口腔暗线，请在牙齿下缘与下唇之间标一点。';
+
+function lipColumns(c: Region) {
+  return Array.from({ length: c.end - c.start + 1 }, (_, i) => {
+    const x = c.start + i,
+      seam = c.path[x];
+    const arc = Math.sin((Math.PI * i) / (c.end - c.start));
+    const radius = Math.round(arc * c.h * 0.4);
+    const top = Math.max(0, seam - radius),
+      bottom = Math.min(c.h - 1, seam + radius);
+    return { x, seam, arc, top, bottom, mid: (top + bottom) / 2 };
+  });
+}
+
+// A dark upper outline can be as continuous as the inside of a smile.
+// Guide the whole seam below the upper teeth, keeping both corners fixed.
+function smilePath(c: Region, point: Point, gap: number) {
+  const { start, end, h, at, low, range } = c;
+  const x = point[0] - c.x,
+    y = point[1] - c.y;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x <= start || x >= end || y <= 0 || y >= h - 1)
+    throw new Error(missingGap);
+  const bounds = lipColumns(c);
+  // The normalized marker may round onto the adjacent row. Require a
+  // dark gap with a light band above it, not skin or a bright lower lip.
+  const dark = (v: number) => at(x, v) < low + 0.46 * range;
+  const mark = [y, y - 1, y + 1].find(dark);
+  if (mark === undefined) throw new Error(missingGap);
+  const enamel = (u: number) => {
+    let upper = 255;
+    let seen = false,
+      below = false;
+    for (let v = bounds[u - start].top; v < mark; v++) {
+      const j = 4 * (v * c.w + u);
+      const r = c.data[j],
+        g = c.data[j + 1],
+        b = c.data[j + 2];
+      const min = Math.min(r, g, b),
+        spread = Math.max(r, g, b) - min;
+      if (min - Math.max(upper, at(u, mark)) > Math.max(spread, range * 0.23)) {
+        // A second bright band separated by shadow is the lower row.
+        // Opening beneath it would move both rows with the upper lip.
+        if (below) return false;
+        seen = true;
+      } else if (seen && at(u, v) < low + 0.46 * range) below = true;
+      upper = Math.min(upper, at(u, v));
+    }
+    return seen;
+  };
+  if (!enamel(x) || (!enamel(x - 1) && !enamel(x + 1))) throw new Error(missingGap);
+  const anchor = bounds[x - start];
+  const offset = (mark - anchor.mid) / anchor.arc;
+  const path = trace(
+    bounds.length,
+    h,
+    (i, v) => {
+      const { x: u, top, bottom, mid, arc } = bounds[i];
+      if (v < top || v > bottom || (u === x && v !== mark) || c.data[4 * (v * c.w + u) + 3] !== 255)
+        return Infinity;
+      return (at(u, v) - low) / range + Math.abs(v - mid - offset * arc) / gap;
+    },
+    missingGap,
+  );
+  return { path, bottom: Math.max(...bounds.map((b) => b.bottom)) };
+}
+
+function smileLayers(c: Region, point: Point, face: Layer, gap: number): Piece[] {
+  const { path, bottom } = smilePath(c, point, gap);
+  const x = c.x + c.start,
+    w = path.length,
+    y = c.y + Math.min(...path) + 1;
+  const shoulder = c.y + bottom + 1 + gap;
+  const { owns, base } = mouthSupport(face);
+  const samples = path.map((v, i) => v * c.w + c.start + i).sort((a, b) => c.luma[a] - c.luma[b]);
+  const pigment = 4 * samples[Math.floor(samples.length / 5)];
+  const cavity = c.data.subarray(pigment, pigment + 4);
+  function piece(name: string, h: number) {
+    const texture = canvas(w, h),
+      ctx = texture.getContext('2d')!;
+    const layer: Piece = { x, y, w, h, texture, name, jaw: true };
+    const image = ctx.createImageData(w, h);
+    return {
+      data: image.data,
+      finish() {
+        ctx.putImageData(image, 0, 0);
+        return layer;
+      },
+    };
+  }
+  const lower = piece('mouth_closed', shoulder - y + 2 * gap);
+  const inside = piece('mouth_open', c.y + Math.max(...path) + 1 + gap - y);
+  for (const [i, v] of path.entries()) {
+    const top = c.y + v + 1;
+    const { taper } = jawColumn(i, w, gap);
+    for (let row = top; row < shoulder + taper; row++) {
+      if (!owns(x + i, row)) throw new Error('无法找到下唇移动所需的完整脸部区域，请检查遮挡和分区。');
+      const from = 4 * (x + i - face.x + (row - face.y) * base.width),
+        to = 4 * (i + (row - y) * w);
+      lower.data.set(base.data.subarray(from, from + 4), to);
+      if (row < top + gap) {
+        const edge = 4 * (v * c.w + c.start + i);
+        const mix = Math.sin((Math.PI * (row - top + 0.5)) / gap);
+        for (let k = 0; k < 3; k++) inside.data[to + k] = c.data[edge + k] * (1 - mix) + cavity[k] * mix;
+        inside.data[to + 3] = 255;
+      }
+    }
+  }
+  return [lower.finish(), inside.finish()];
+}
+
+export function mouthLayers(
+  source: HTMLCanvasElement,
+  box: Box,
+  smile?: { point: Point; face: Layer },
+): Piece[] {
   const c = read(source, box, false);
-  const { w, h, path, start, end, at, range, low, data } = c;
-  const gap = Math.max(1, Math.round((end - start + 1) * 0.11));
+  const { w, path, start, end, at, range, low, data } = c;
+  const gap = jawDepth(end - start + 1);
+  if (smile) return smileLayers(c, smile.point, smile.face, gap);
   const line = path
     .map((y, x) => y * w + x)
     .slice(start, end + 1)
@@ -453,14 +580,7 @@ export function mouthLayers(source: HTMLCanvasElement, box: Box): Piece[] {
     open = surface(c, 'mouth_open', 2 * gap);
   const lining: number[] = [];
   const openings = [];
-  const columns = Array.from({ length: end - start + 1 }, (_, i) => {
-    const x = start + i;
-    const seam = path[x];
-    const arc = Math.sin((Math.PI * (x - start)) / (end - start));
-    const radius = Math.round(arc * h * 0.4);
-    const bottom = Math.min(h - 1, seam + radius);
-    return { x, seam, arc, radius, bottom, edge: smileEdge(c, x, bottom) };
-  });
+  const columns = lipColumns(c).map((column) => ({ ...column, edge: smileEdge(c, column.x, column.bottom) }));
   // Only a continuous horizontal band moves up. A narrow highlight
   // between the lip and the chin must stay with that lip.
   for (let i = 0; i < columns.length; ) {
@@ -473,13 +593,13 @@ export function mouthLayers(source: HTMLCanvasElement, box: Box): Piece[] {
     if (i - first < 2 * depth) for (let j = first; j < i; j++) columns[j].edge = columns[j].seam;
     i++;
   }
-  for (const { x, seam, arc, radius, bottom, edge: split } of columns) {
+  for (const { x, seam, arc, top: first, bottom, edge: split } of columns) {
     // Existing enamel already occupies part of the aperture. Preserve
     // its thickness without pushing a notch into the lower lip.
     const aperture = Math.round(2 * gap * arc);
     const height = Math.max(0, aperture - (split - seam));
     const lift = Math.min(height, Math.round(aperture / 3));
-    for (let y = Math.max(0, seam - radius); y <= bottom; y++) {
+    for (let y = first; y <= bottom; y++) {
       lips.put(x, y, w * y + x);
       open.put(x, y + (y > split ? height - lift : -lift), w * y + x);
       if (y > split && at(x, y) > low + 0.15 * range && data[4 * (w * y + x) + 3] >= 128)

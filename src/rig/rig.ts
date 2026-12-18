@@ -25,7 +25,13 @@ export const roles = {
 } as const;
 export type Role = keyof typeof roles;
 export type Box = { x: number; y: number; w: number; h: number };
-export type Layer = Box & { id: string; name: string; texture: HTMLCanvasElement; sourceBounds?: Box };
+export type Layer = Box & {
+  id: string;
+  name: string;
+  texture: HTMLCanvasElement;
+  sourceBounds?: Box;
+  jaw?: true;
+};
 export type Page = { w: number; h: number; layers: Layer[]; warnings: string[]; review?: string[] };
 export type Point = [number, number];
 export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
@@ -76,6 +82,8 @@ const redraw = z.strictObject({
   generated: z.boolean(),
   // Identifies the extraction that local brush edits were made against.
   fromSelection: z.literal(true).optional(),
+  // The lower lip and the cavity of an already open smile share one jaw.
+  jaw: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
   png: z.base64().max(12 * 1024 * 1024),
   digest: z.hash('sha256'),
@@ -292,6 +300,7 @@ export function structure(
   const order = page.layers.map((l) => l.id);
   const stains: Stain[] = [];
   const redraws = new Map<string, Redraw>();
+  const jaw = new Set<string>();
   const additions = new Map<string, Redraw>();
   let motion = initial?.motion ?? defaultMotion;
   for (const edit of operations(edits)) {
@@ -307,6 +316,17 @@ export function structure(
         break;
       }
       case 'redraw':
+        if (
+          edit.jaw &&
+          (!edit.fromSelection || !edit.generated || !['lips', 'mouth'].includes(edit.settings.role))
+        )
+          throw new Error('下颌绑定需要从原画提取的唇部与口腔。');
+        // Keep the articulation across local brush work. Only a new
+        // selection may replace the cut and its movement together.
+        if (edit.fromSelection) {
+          if (edit.jaw) jaw.add(edit.layer);
+          else jaw.delete(edit.layer);
+        }
         if (edit.insert) {
           const anchor = order.indexOf(edit.insert.anchor);
           if (anchor < 0 || bindings.has(edit.layer)) throw new Error('补层的画序参照缺失或图层编号重复');
@@ -341,7 +361,13 @@ export function structure(
     if (binding.follow && (!canFollow(binding.role) || !validFollow(bindings, id, binding.follow)))
       throw new Error('跟随目标不可用。请选择同一工程里的可动部件，避免跟随自身或形成循环。');
   }
-  return { bindings, motion, stains, redraws, order, additions };
+  if (
+    jaw.size &&
+    (jaw.size !== 2 ||
+      !['lips', 'mouth'].every((role) => [...jaw].some((id) => bindings.get(id)?.role === role)))
+  )
+    throw new Error('下颌绑定缺少相配的唇部或口腔。');
+  return { bindings, motion, stains, redraws, order, additions, jaw };
 }
 export type Structure = ReturnType<typeof structure>;
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
@@ -447,6 +473,7 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   seam?: Float32Array;
   eyelid?: Float32Array;
   lipLine?: Float32Array;
+  jaw?: { rest: number[]; travel: number[] };
   mount?: { rest: Float32Array; frame: ReturnType<typeof surfaceFrame> };
 };
 
@@ -768,7 +795,9 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       }
       axis = center(eye)[0];
     }
-    if (j.lipLine) {
+    if (j.jaw) {
+      y = j.jaw.rest[i / 2] + j.jaw.travel[i / 2] * pose.mouth;
+    } else if (j.lipLine) {
       const line = j.lipLine[i / 2];
       y = line + (y - line) * mouthScale;
     } else if (role === 'mouth') {
@@ -783,7 +812,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     if (isHead) {
       const u = (x - headX) / head.w;
       const projection = Math.max(0, 1 - 3.1 * u * u);
-      const depth = role === 'hair' ? 0.045 : role === 'face' ? 0.075 : 0.095;
+      const depth = role === 'hair' ? 0.045 : role === 'face' || j.jaw ? 0.075 : 0.095;
       x += head.w * pose.turn * gain * (depth * projection - 0.046 * u * pose.turn);
       const tilt = u * aperture + ((axis - headX) / head.w) * (1 - aperture);
       y += head.h * pose.turn * gain * tilt * 0.018;

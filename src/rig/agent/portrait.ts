@@ -1,5 +1,5 @@
 import { canvas, pixels } from '../artwork';
-import { classify, operations, type Box, type Layer, type Redraw } from '../rig';
+import { classify, operations, type Box, type Layer, type Point, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
 import { eyeLayers, irisLayers, mouthLayers } from './features';
@@ -16,6 +16,7 @@ const selection = z.object({
   viewerLeft: rectangle,
   viewerRight: rectangle,
   mouth: rectangle,
+  mouthGap: z.array(z.int().min(0).max(1000)).length(2).optional(),
   viewerLeftIris: rectangle.optional(),
   viewerRightIris: rectangle.optional(),
 });
@@ -46,7 +47,7 @@ export async function faceDetail(work: Active, source: HTMLCanvasElement, marks?
       previousBoxes: marks,
       currentIrisBounds: irisBounds(work),
       focus:
-        'The last picture is a tight crop of the ORIGINAL face. Locate both eyes and lip line within this crop in 0..1000 normalized [top,left,bottom,right]. Use mark_features, including lashes but NOT eyebrows. The dashed yellow boxes show the current iris cut. If one is on an eye corner instead of the pupil, supply just that eye’s tighter iris coordinates alongside the original eye and lip boxes. Do not move reflected highlights.',
+        'The last picture is a tight crop of the ORIGINAL face. Locate both eyes and lip line within this crop in 0..1000 normalized [top,left,bottom,right]. Use mark_features, including lashes but NOT eyebrows. If upper teeth are already visible, mark mouthGap [y,x] on the dark gap directly under the centre of the upper teeth. The dashed yellow boxes show the current iris cut. If one is on an eye corner instead of the pupil, supply just that eye’s tighter iris coordinates alongside the original eye and lip boxes. Do not move reflected highlights.',
     },
   };
 }
@@ -109,6 +110,13 @@ export function featureBox(rect: Box, coordinates: number[]) {
   };
 }
 
+function gapPoint(rect: Box, coordinates: number[]): Point {
+  if (coordinates.length !== 2 || coordinates.some((n) => !Number.isInteger(n) || n < 0 || n > 1000))
+    throw new SelectionProblem('请在口腔暗线标出一个完整的坐标。');
+  const [y, x] = coordinates;
+  return [rect.x + Math.floor((rect.w * x) / 1000), rect.y + Math.floor((rect.h * y) / 1000)];
+}
+
 function portraitInput(work: Active, source: HTMLCanvasElement) {
   const layer = faceOf(work),
     { w, h } = work.page;
@@ -161,6 +169,13 @@ export function portraitView(work: Active, source: HTMLCanvasElement, marks?: Ma
         (h * (bottom - top)) / 1000,
       );
     }
+    if (marks.mouthGap) {
+      const [y, x] = marks.mouthGap;
+      ctx.strokeStyle = '#fc6cbb';
+      ctx.beginPath();
+      ctx.arc((x * w) / 1000, (y * h) / 1000, 5, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
   }
   ctx.setLineDash([4, 3]);
   ctx.strokeStyle = '#ffdb61';
@@ -186,7 +201,7 @@ export function behindFeatures(layer: Layer, features: Piece[]) {
   ctx.scale(w / layer.w, h / layer.h);
   for (const p of features) {
     const role = classify(p.name);
-    if (role === 'blink' || role === 'mouth') continue;
+    if (role === 'blink' || role === 'mouth' || p.jaw) continue;
     ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
   }
   const alpha = pixels(mask).data;
@@ -200,6 +215,19 @@ export function behindFeatures(layer: Layer, features: Piece[]) {
     if (!alpha[i * 4 + 3]) continue;
     level[i] = -1;
     for (const d of neighbors) if (nearby(i, i + d)) level[i + d] = -1;
+  }
+  // The articulated lower lip is present at every opening. Fill only
+  // its interior, leaving the edge exact, including the upper teeth.
+  for (const p of features) {
+    if (!p.jaw || classify(p.name) !== 'lips') continue;
+    const ink = pixels(p.texture).data;
+    for (let y = 1; y < p.h - 1; y++)
+      for (let x = 1; x < p.w - 1; x++) {
+        const i = y * p.w + x;
+        if ([0, -1, 1, -p.w, p.w].every((d) => ink[4 * (i + d) + 3] === 255)) {
+          level[(p.y - layer.y + y) * w + p.x - layer.x + x] = -1;
+        }
+      }
   }
   let end = 0;
   for (let i = 0; i < level.length; i++) {
@@ -241,20 +269,31 @@ export function behindFeatures(layer: Layer, features: Piece[]) {
 // Restore the original before filling a corrected selection. Pixels changed
 // since the previous fill are local edits, not part of the old selection.
 export function refillFace(layer: Layer, original: Layer, previous: Piece[], parts: Piece[]) {
-  if (!previous.length) return behindFeatures(layer, parts);
+  const jaw = parts.find((p) => p.jaw && classify(p.name) === 'lips');
+  if (!previous.length && !jaw) return behindFeatures(layer, parts);
   if (
     (['x', 'y', 'w', 'h'] as const).some((k) => layer[k] !== original[k]) ||
     layer.texture.width !== original.texture.width ||
     layer.texture.height !== original.texture.height
   )
     throw new SelectionProblem('脸部轮廓已经改变，请先检查眼口与原画的位置。');
-  const prior = pixels(behindFeatures(original, previous).texture).data;
+  const prior = pixels(previous.length ? behindFeatures(original, previous).texture : original.texture).data;
   const actual = pixels(layer.texture).data;
   const clean = pixels(original.texture).data;
   const next = behindFeatures(original, parts);
   const corrected = pixels(next.texture);
   const diff = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
     a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3];
+  if (jaw) {
+    const lower = pixels(jaw.texture).data;
+    for (let i = 0; i < lower.length; i += 4) {
+      if (!lower[i + 3]) continue;
+      const x = jaw.x + ((i / 4) % jaw.w) - layer.x,
+        y = jaw.y + Math.floor(i / 4 / jaw.w) - layer.y;
+      if (diff(prior, actual, 4 * (x + layer.texture.width * y)))
+        throw new SelectionProblem('下颌移动区域与已有脸部笔触重叠，请保留原稿或由作者确认。');
+    }
+  }
   for (let i = 0; i < actual.length; i += 4) {
     if (!diff(prior, actual, i)) continue;
     if (diff(corrected.data, clean, i) && diff(corrected.data, actual, i))
@@ -280,14 +319,19 @@ export async function featureEdits(
     if (op.kind === 'redraw' && op.fromSelection) extracted.set(op.layer, op);
   const previous = [...extracted.values()].map((r) => {
     const [x, y, w, h] = r.bounds;
-    return { id: r.layer, name: r.sourceName, x, y, w, h, texture: work.textures.get(r.digest)! };
+    return { id: r.layer, name: r.sourceName, x, y, w, h, jaw: r.jaw, texture: work.textures.get(r.digest)! };
   });
   const parts: Piece[] = [];
   const missing: string[] = [];
-  const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris);
+  const gap = 'mouth' in hints && hints.mouthGap ? gapPoint(crop, hints.mouthGap) : undefined;
+  const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris || gap);
   const full = !correcting && 'viewerLeft' in hints ? hints : undefined;
   if (!full && !correcting) throw new SelectionProblem('请先分别框选完整的眼睛和嘴唇。');
-  const lip = full && featureBox(crop, full.mouth);
+  const lip = (full || gap) && 'mouth' in hints && featureBox(crop, hints.mouth);
+  if (gap && lip && !full && previous.some((p) => classify(p.name) === 'white' && lip.y < p.y + p.h))
+    throw new SelectionProblem('口部选区覆盖原有眼部，请重新框选嘴唇。');
+  const original = work.original.page.layers.find((l) => l.id === layer.id);
+  if (!original) throw new SelectionProblem('脸部缺少对应的原稿图层。');
   if (full && lip) {
     const left = featureBox(crop, full.viewerLeft),
       right = featureBox(crop, full.viewerRight);
@@ -317,7 +361,7 @@ export async function featureEdits(
   }
   if (lip) {
     try {
-      parts.push(...mouthLayers(plate, lip));
+      parts.push(...mouthLayers(plate, lip, gap ? { point: gap, face: original } : undefined));
     } catch (error) {
       if (!(error instanceof Error && /^无法找到/.test(error.message))) throw error;
       missing.push('mouth ' + error.message);
@@ -330,10 +374,14 @@ export async function featureEdits(
     if (!parts.some((p) => p.name === prev.name))
       throw new SelectionProblem('新选区没有保留原有眼部高光，请检查对应的眼角和瞳孔。');
   }
-  if (full) {
-    const original = work.original.page.layers.find((l) => l.id === layer.id);
-    if (!original) throw new SelectionProblem('脸部缺少对应的原稿图层。');
-    const base = refillFace(layer, original, previous, parts);
+  if (full || gap) {
+    const next = full
+      ? parts
+      : [
+          ...previous.filter((p) => !['mouth', 'lips'].includes(classify(p.name))),
+          ...parts.filter((p) => p.jaw),
+        ];
+    const base = refillFace(layer, original, previous, next);
     edits.push(await makeRedraw(base, layer, binding.get(layer.id)!, true, true));
   }
   let anchor = layer.id;
@@ -358,9 +406,13 @@ export async function featureEdits(
       found ? undefined : { anchor, position: 'front' },
     );
     const baseline = extracted.get(piece.id);
+    if (p.jaw) patch.jaw = true;
+    if (p.jaw && found && !baseline) throw new SelectionProblem('口部包含独立手稿，请保留原稿或由作者确认。');
     if (baseline) {
       const same = (p: Redraw) =>
-        p.digest === baseline.digest && p.bounds.every((n, i) => n === baseline.bounds[i]);
+        p.jaw === baseline.jaw &&
+        p.digest === baseline.digest &&
+        p.bounds.every((n, i) => n === baseline.bounds[i]);
       if (!full && role === 'light' && !same(patch))
         throw new SelectionProblem('新框会移动已有反光，请保留原画的高光位置。');
       // Re-extracting another part must leave an edited iris or lip alone.
@@ -375,6 +427,7 @@ export async function featureEdits(
     edits.push({ ...patch, fromSelection: true });
     anchor = piece.id;
   }
+  if (gap && edits.length === 1) throw new SelectionProblem('下颌选区与当前工程相同，未改动工程。');
   if (!edits.length) throw new SelectionProblem('选中的虹膜已在当前位置，未改动工程。');
   return edits;
 }

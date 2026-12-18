@@ -5,6 +5,7 @@ import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, typ
 import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { mountGrips } from './grip';
+import { articulateJaw } from './jaw';
 import {
   type Layer,
   type Box,
@@ -44,6 +45,20 @@ const topology = new WeakMap<Layer, { width: number; mesh: Mesh }>();
 function foldMouth(parts: Part[], structure: Structure) {
   const lips = parts.find((p) => p.joint.role === 'lips');
   const open = parts.find((p) => p.joint.role === 'mouth');
+  if (structure.jaw.size) {
+    const face = parts.find((p) => p.layer === lips?.joint.head);
+    if (
+      !lips ||
+      !open ||
+      !face ||
+      !structure.jaw.has(lips.layer.id) ||
+      !structure.jaw.has(open.layer.id) ||
+      [lips, open].some((p) => structure.bindings.get(p.layer.id)?.pivot) ||
+      parts.filter((p) => p.joint.role === 'mouth' || p.joint.role === 'lips').length !== 2
+    )
+      throw new Error('露齿动作需要同一张脸上的一对唇部、口腔图层。');
+    return articulateJaw(lips, open, face);
+  }
   if (!lips || !open || lips.layer.x !== open.layer.x || lips.layer.w !== open.layer.w) return;
   for (const { layer } of [lips, open]) {
     if (!structure.redraws.get(layer.id)?.fromSelection || structure.bindings.get(layer.id)?.pivot) return;
@@ -601,7 +616,9 @@ export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
   geometry.morphTargetsRelative = true;
   const base = geometry.getAttribute('position').array;
   const role = part.joint.role;
-  const speech = role === 'lips' || role === 'mouth' ? role : null;
+  // Both edges of an already open smile follow jawOpen. A second,
+  // independently timed mouthClose would tear them apart during speech.
+  const speech = part.joint.jaw ? 'mouth' : role === 'lips' || role === 'mouth' ? role : null;
   let delta: Float32Array | undefined;
   if (speech) {
     const open = positions(part, f, { ...neutral, mouth: 1 }, z);
@@ -617,7 +634,7 @@ export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
   const targets: THREE.BufferAttribute[] = [];
   for (const [frame, ms] of times.entries()) {
     const pose = sample(motion, ms);
-    const amount = speech ? mouthWeight(speech, pose) : 0;
+    const amount = part.joint.jaw ? pose.mouth : speech ? mouthWeight(speech, pose) : 0;
     if (speech) weights[frame * stride + count] = amount;
     if (frame === 0 || frame === times.length - 1) continue;
     weights[frame * stride + frame - 1] = 1;
