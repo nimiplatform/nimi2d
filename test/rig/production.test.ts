@@ -441,6 +441,28 @@ test('a local ink comparison needs this plate and leaves time to assign, cut, ch
   assert.deepEqual(submits, []);
 });
 
+test('a later iris preview cannot silently include a jaw edit in the same approval', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  const base = job.current.candidate;
+  job.draft = async () => work;
+  job.faceInView = true;
+  const response = await invoke(job, choice, 12, 'mark_features', {
+    viewerLeft: [320, 240, 450, 408],
+    viewerLeftIris: [345, 271, 410, 315],
+    viewerRight: [305, 610, 435, 757],
+    mouth: [675, 324, 789, 641],
+    mouthGap: [708, 433],
+    reason: '分开核对眼神和口型',
+  });
+  assert.ok(response.isError);
+  assert.match(JSON.stringify(response.output), /separately/);
+  assert.equal(available(job, 'keep_patch'), false);
+  assert.deepEqual((await reopen()).current.candidate, base);
+  assert.deepEqual(submits, []);
+});
+
 test('a paint comparison never authorizes a stale patch after reopening or switching layers', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();

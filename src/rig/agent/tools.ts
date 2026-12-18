@@ -8,6 +8,7 @@ import { arr, bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-sc
 import { sha256 } from '../../glb';
 import { canvas, pixels, svgLayerBounds } from '../artwork';
 import { cutPart, CutIssue } from '../cut';
+import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
@@ -336,6 +337,11 @@ export function productionTools(
     take = work;
     return summary('all');
   };
+  function offerPatch(task: number, layer: string, base: Active, proposed: Active) {
+    if (job.unbound.length || job.current.maxCalls - job.current.calls < 3) return;
+    job.paintReview = { task, layer, base, proposed };
+    return task;
+  }
   type Result = {
     text: object;
     sample?: Uint8Array;
@@ -732,7 +738,7 @@ export function productionTools(
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Locate both eyes (including lids, no brows) and lips in the latest FACE CROP. Viewer left means image left. Use [top,left,bottom,right] in 0–1000 per box. For an already open smile with upper teeth, include mouthGap. If needed, tightly box a visible iris. On a previously cut face extra marks change only the indicated irises or the mouth. Omit extra marks for a full recut.',
+      'Locate both eyes (lids but no brows) and lips in the latest face crop. Viewer left means image left. Use [top,left,bottom,right] in 0–1000 per box. For visible upper teeth mark mouthGap below them. Tightly box the visible iris if needed. On an already cut face, correct just the iris marks or just the mouthGap per step. Iris changes return a comparison before saving. Omit extra marks for a full recut.',
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
@@ -752,6 +758,11 @@ export function productionTools(
     execute: ({ reason, ...boxes }, api) =>
       act(api.taskId, reason, async () => {
         const w = await current();
+        const calibrating = !job.current.needsFace && (boxes.viewerLeftIris || boxes.viewerRightIris);
+        if (calibrating && boxes.mouthGap)
+          throw new ToolProblem(
+            'Correct the irises and the jaw separately to keep their previews independent.',
+          );
         let next: Active;
         try {
           const study = job.current.opening;
@@ -781,9 +792,42 @@ export function productionTools(
               ...view.text,
               message: context,
               correction:
-                'Your last boxes are marked. Correct only the failing regions. Use the printed ticks and visual context. Each eye box should be wider than high. No parts changed.',
+                'No parts changed. Correct only the reported regions. The 0–1000 axes have different scales. Use faceSizePx [width,height] and the actual pigment. Do not trim a pupil, discard a reflection or repeat an ineffective cut to satisfy dimensions.',
             },
             error: true,
+          };
+        }
+        if (calibrating) {
+          const eyes = reviewIrises(w.figure, next.figure);
+          if (!eyes.length)
+            throw new ToolProblem('No changed iris partition. The current take is unchanged.');
+          const layer = eyes[0].id;
+          const board = irisComparison(
+            w.figure,
+            next.figure,
+            eyes.map((eye) => eye.id),
+          );
+          const sample = new Uint8Array(await (await encodePNG(board)).arrayBuffer());
+          signal.throwIfAborted();
+          job.faceInView = false;
+          const shadeConflict = eyes.some((eye) => eye.shadeChanged);
+          const previewId = shadeConflict ? undefined : offerPatch(api.taskId, layer, w, next);
+          show?.(sample, '虹膜分层与视线');
+          return {
+            text: {
+              take: job.current.candidate!.number,
+              layer,
+              previewId,
+              applied: false,
+              eyes,
+              rows: 'Current and proposed for each eye. Columns: isolated iris, gaze left, gaze right. A layer-only edit does not change the visible gaze.',
+            },
+            sample,
+            preview: shadeConflict
+              ? 'This would move existing color edits. Leave affected eyes to the author. Inspect again for an independent change.'
+              : previewId === undefined
+                ? 'No edit saved. Resolve bindings and leave time for the final check before changing an iris.'
+                : 'Only keep_patch on this previewId and layer next can apply the shown changes together. Preserve reflections. Do not claim gaze improved if only the partition changed.',
           };
         }
         await job.checkpoint(next, job.current.candidate!.fitted, {
@@ -1087,8 +1131,7 @@ export function productionTools(
         signal.throwIfAborted();
         if (!change) return save(proposed);
         const { sample, ms, rest, motion } = change;
-        const canKeep = job.current.maxCalls - job.current.calls >= 3;
-        if (canKeep) job.paintReview = { task: api.taskId, layer: id, base, proposed };
+        const previewId = offerPatch(api.taskId, id, base, proposed);
         show?.(sample, '原画笔触对照');
         return {
           text: {
@@ -1101,20 +1144,21 @@ export function productionTools(
             rows: ['at rest', ms + ' ms'],
             columns: ['current', 'proposed', 'changed pixels'],
             outside: 'Number of changes outside this crop. Inspect the full take after applying.',
-            previewId: canKeep ? api.taskId : undefined,
+            previewId,
             ...plots(base.figure),
           },
           sample,
-          preview: canKeep
-            ? 'Nothing changed yet. If real contours or texture would be lost, abandon this preview by choosing another tool. Only keep_patch on this previewId and layer next can save it.'
-            : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
+          preview:
+            previewId !== undefined
+              ? 'Nothing changed yet. If real contours or texture would be lost, abandon this preview by choosing another tool. Only keep_patch on this previewId and layer next can save it.'
+              : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
         };
       }),
   });
   const keep = defineTool({
     name: 'keep_patch',
     description:
-      'Save only the last visible repair you inspected. Reject it by using another tool. Never cover original strokes with flat colour.',
+      'Save only the visible repair or iris calibration just previewed. Use its layer and previewId. Reject it by using another tool. Never cover original strokes with flat colour.',
     parameters: obj({ id, previewId: int({ minimum: 0 }), reason }),
     execute: ({ id, previewId, reason }, api) =>
       act(api.taskId, reason, async () => {

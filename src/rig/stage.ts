@@ -409,13 +409,13 @@ export class Stage {
     this.overlay.renderOrder = 2;
   }
 
-  load(figure: Figure) {
+  load(figure: Figure, maxEdge = 4096) {
     this.scene.clear();
     this.meshes.forEach(release);
     this.outlines.forEach((m) => m.material.dispose());
     this.figure = figure;
     const { w, h } = figure.page;
-    const scale = Math.min(2, 4096 / Math.max(w, h));
+    const scale = Math.min(2, Math.min(maxEdge, 4096) / Math.max(w, h));
     this.renderer.setSize(Math.round(w * scale), Math.round(h * scale), false);
     this.viewport.style.aspectRatio = w + '/' + h;
     this.camera.left = -w / h;

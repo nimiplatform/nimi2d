@@ -1,8 +1,9 @@
 import { faceOf, faceWindow, featureEdits, SelectionProblem } from './agent/portrait';
 import { canvas } from './artwork';
+import { irisPreview, reviewIrises, type IrisReview } from './iris-review';
 import { revise, type Active } from './project';
-import { neutral, operations, type Box, type Point } from './rig';
-import { Stage, type Figure } from './stage';
+import { operations, type Box, type Point } from './rig';
+import type { Figure } from './stage';
 
 export function extractedEye(work: Active, id: string) {
   return work.figure.parts.find(
@@ -73,10 +74,14 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
   const ctx = input.getContext('2d')!;
   ctx.scale(input.width / frame.w, input.height / frame.h);
   ctx.translate(-frame.x, -frame.y);
-  const stage = new Stage(result);
+  const display = irisPreview(result);
+  const acknowledge = document.createElement('input');
+  acknowledge.type = 'checkbox';
+  const consent = document.createElement('label');
+  consent.append(acknowledge, ' 我已核对调色范围');
   const bounds = eye.lens!.find((p) => p.joint.role === 'iris')!.layer;
   let selection: Box = bounds;
-  let start: Point | undefined, candidate: Active | undefined, loaded: Figure | undefined;
+  let start: Point | undefined, candidate: Active | undefined, review: IrisReview | undefined;
   let revision = 0;
 
   function mark() {
@@ -93,22 +98,31 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
     }
   }
   function preview() {
-    const prior = compare.getAttribute('aria-pressed') === 'true';
-    compare.textContent = prior ? '查看校准后' : '对照原眼神';
-    const shown = !candidate || prior ? work.figure : candidate.figure;
-    if (loaded !== shown) {
-      stage.load(shown);
-      const { x, y, w, h } = box;
-      stage.focus({ x: x - w / 2, y: y - h, w: w * 2, h: h * 3 });
-      loaded = shown;
+    const white = compare.getAttribute('aria-pressed') === 'true';
+    compare.textContent = white ? '看虹膜分层' : '看眼白分层';
+    result.setAttribute(
+      'aria-label',
+      (candidate ? '校准前后' : '当前') + (white ? '眼白' : '虹膜') + '与注视效果',
+    );
+    try {
+      display.draw(work.figure, candidate?.figure, [box.id], slider.valueAsNumber, white);
+      return true;
+    } catch {
+      candidate = undefined;
+      compare.disabled = confirm.disabled = true;
+      status.classList.add('warn');
+      status.textContent = '眼神预览中断，请关闭后重新校准。';
+      return false;
     }
-    stage.draw({ ...neutral, gaze: slider.valueAsNumber });
   }
   function change(text: string) {
     revision++;
     compare.disabled = confirm.disabled = true;
     compare.setAttribute('aria-pressed', 'false');
     candidate = undefined;
+    review = undefined;
+    acknowledge.checked = false;
+    confirm.textContent = '采用校准';
     status.textContent = text;
     status.classList.remove('warn');
     mark();
@@ -128,10 +142,25 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
       const edits = await featureEdits(work, source, { [side]: bounds });
       const next = await revise(work, edits);
       if (revision !== token || !dialog.open) return;
+      review = reviewIrises(work.figure, next.figure).find((p) => p.id === box.id);
+      if (!review) throw new SelectionProblem('虹膜分层没有变化。');
       candidate = next;
-      preview();
-      status.textContent = '拖动视线，检查虹膜是否跟随。另一只眼和原动作保持不变。';
-      compare.disabled = confirm.disabled = false;
+      if (review.gazeChanged && slider.valueAsNumber === 0)
+        slider.value = String(work.figure.structure.motion.gaze || 1);
+      if (!preview()) return;
+      const hint = review.layerOnly
+        ? '只改变分层，眼神保持原样。'
+        : review.gazeChanged
+          ? '视线移动的幅度会改变。拖动滑杆对照两版眼神。'
+          : '眼睛的外观会改变，视线移动的幅度不变。';
+      status.textContent = (review.glintAdded ? '高光可单独编辑。' : '') + hint;
+      if (review.layerOnly) confirm.textContent = '采用分层';
+      if (review.shadeChanged) {
+        status.classList.add('warn');
+        status.append('原有调色会落在不同的笔触上。', document.createElement('br'), consent);
+      }
+      compare.disabled = false;
+      confirm.disabled = review.shadeChanged;
     } catch (e) {
       if (revision !== token || !dialog.open) return;
       status.classList.add('warn');
@@ -218,6 +247,13 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
   );
   slider.value = '0';
   slider.addEventListener('input', preview, options);
+  acknowledge.addEventListener(
+    'change',
+    () => {
+      confirm.disabled = !candidate || !acknowledge.checked;
+    },
+    options,
+  );
   compare.addEventListener(
     'click',
     () => {
@@ -232,12 +268,14 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
     dialog.showModal();
     change('框线标出了当前会移动的部分。请在睁眼图上拖框选中虹膜。');
     await new Promise<void>((resolve) => dialog.addEventListener('close', () => resolve(), { once: true }));
-    if (dialog.returnValue === 'apply' && !confirm.disabled) return candidate;
+    if (dialog.returnValue === 'apply' && !confirm.disabled && (!review?.shadeChanged || acknowledge.checked))
+      return candidate;
   } finally {
     revision++;
     events.abort();
-    stage.dispose();
-    result.replaceWith(result.cloneNode(false));
+    display.dispose();
+    status.textContent = '';
+    result.width = 1;
     input.width = 1;
   }
 }

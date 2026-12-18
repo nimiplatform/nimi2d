@@ -37,7 +37,7 @@ An arm crossing the body or a pair of crossed legs can confuse automatic side as
 
 Choose **场景道具（静止）** in **绑定** for furniture and other props that stay in place. Attach carried items to the moving part that holds them. A layer marked **未绑定** still needs a decision before animation export.
 
-If a glance looks off, select the white or iris of an eye cut from the source. Choose **校准虹膜** and draw a box around the iris. Move the gaze slider and compare both versions. Applying the change keeps the other eye, lids, lips and motion intact. You can do this locally after reopening an NRIG.
+If a glance looks off, select the white or iris of an eye cut from the source. Choose **校准虹膜** and draw a box around the iris. Toggle between the iris and the white of the eye. Move the slider to compare both versions. Some edits change only the layers. If a color adjustment will affect different strokes, check the preview and confirm it before applying. The other eye, lids, lips and motion curves stay intact. You can repeat this locally after reopening an NRIG.
 
 If both eyes are closed in your source, the assistant can use an approved drawing to propose open eyes. Only the selected eye regions are used. Check the proposed shape and iris color. Hair or props hiding an eye may need your help. **闭眼开始** starts the motion with closed eyes, opens them, blinks and returns to rest.
 
