@@ -15,6 +15,7 @@ import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
 import {
   completeSclera,
+  EyeSelectionIssue,
   eyeLayers,
   irisLayers,
   mouthLayers,
@@ -98,6 +99,22 @@ function eye(center: number, lit: boolean) {
     return [166, 132, 184, 255];
   });
 }
+
+test('an unusable selection reports the actual pixel constraint and distinguishes it from missing ink', () => {
+  const src = eye(16, true);
+  const [white] = eyeLayers(src, box, 'R');
+  const tall = () => eyeLayers(src, { x: 8, y: 10, w: 7, h: 8 }, 'R');
+  assert.throws(tall, (e) => e instanceof EyeSelectionIssue && /宽 7、高 8/.test(e.message));
+  const broad = () => irisLayers(src, white, box, 'R');
+  assert.throws(
+    broad,
+    (e) =>
+      e instanceof EyeSelectionIssue && e.message.includes('2 至 ' + Math.floor(white.w * 0.65) + ' 像素'),
+  );
+  const blank = raster(60, 40, () => [124, 28, 48, 255]);
+  assert.throws(() => eyeLayers(blank, box, 'R'), /明暗对比/);
+  assert.throws(() => irisLayers(src, white, { x: 0, y: 0, w: 4, h: 4 }, 'R'), /眼孔之外/);
+});
 
 test('both views keep real off-center iris ink, the sclera under every pupil pixel and the original reflection', () => {
   for (const [center, side] of [

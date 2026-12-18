@@ -6,6 +6,10 @@ type Piece = Omit<Layer, 'id'>;
 const missingEye = '无法分清睫缘、虹膜和眼白，请框住一只完整的睁眼，避开眉毛。';
 const missingMouth = '无法找到完整唇线，请框住左右嘴角，避开鼻子和下巴。';
 
+// The next decision needs the failed measurement, not a guess about which
+// of the eye and iris boxes to shrink. These refer to the document grid.
+export class EyeSelectionIssue extends Error {}
+
 function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const x = Math.floor(box.x),
     y = Math.floor(box.y),
@@ -14,15 +18,18 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const message = eye ? missingEye : missingMouth;
   if (
     ![x, y, w, h].every(Number.isSafeInteger) ||
-    w < 6 ||
-    h < 3 ||
     x < 0 ||
     y < 0 ||
     x + w > source.width ||
-    y + h > source.height ||
-    w < h
+    y + h > source.height
   )
     throw new Error(message);
+  if (w < 6 || h < 3 || w < h) {
+    if (!eye) throw new Error(message);
+    throw new EyeSelectionIssue(
+      '眼孔实际宽 ' + w + '、高 ' + h + ' 像素。需要至少 6 × 3 像素，宽度不能小于高度。请保留两侧眼角。',
+    );
+  }
   const { data } = source.getContext('2d')!.getImageData(x, y, w, h);
   const luma = new Uint8Array(w * h);
   const bins = new Uint32Array(256);
@@ -48,7 +55,10 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   // The same continuous-seam check below still has to span half its width.
   if (!eye && high - low < 24) low = level(Math.min(0.05, 0.5 / h));
   const range = high - low;
-  if (!n || range < 24) throw new Error(message);
+  if (!n || range < 24) {
+    if (!eye) throw new Error(message);
+    throw new EyeSelectionIssue('眼孔缺少明暗对比。请检查是否能同时看见睫缘和眼白。');
+  }
   const at = (u: number, v: number) => luma[v * w + u];
   return { x, y, w, h, data, luma, at, low, range };
 }
@@ -119,7 +129,14 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
       }
     if (above && below) supported++;
   }
-  if (end - start + 1 < w * 0.5 || supported < 0.25 * w) throw new Error(message);
+  if (end - start + 1 < w * 0.5 || supported < 0.25 * w) {
+    if (!eye) throw new Error(message);
+    throw new EyeSelectionIssue(
+      end - start + 1 < w * 0.5
+        ? '眼孔里没有连续的上睫缘。请沿眼角核对范围，避开眉毛和镜框。'
+        : '睫缘附近没有足够的亮色来区分眼白。请检查眼孔是否截掉了眼白，保留原有高光。',
+    );
+  }
   // A short catchlight can break the line at a corner. Pick up adjacent
   // ink without following a detached hair or wrinkle into the crop.
   const reach = Math.max(1, Math.round(h / 4));
@@ -235,20 +252,29 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
   if (
     ![x, y, w, h, hint.x, hint.y, hint.w, hint.h].every(Number.isInteger) ||
     texture.width !== w ||
-    texture.height !== h ||
-    hint.w < 2 ||
-    hint.h < 2 ||
-    hint.w > w * 0.65
+    texture.height !== h
   )
     throw new Error(missingEye);
   const { data: original } = pixels(texture);
   const c = pigment(source, aperture, true);
+  const maxWidth = Math.floor(w * 0.65);
+  if (hint.w < 2 || hint.h < 2 || hint.w > maxWidth)
+    throw new EyeSelectionIssue(
+      '虹膜框实际宽 ' +
+        hint.w +
+        '、高 ' +
+        hint.h +
+        ' 像素。当前眼孔允许的虹膜宽度为 2 至 ' +
+        maxWidth +
+        ' 像素，高度至少 2 像素。',
+    );
   const active = (i: number) => original[4 * i + 3] >= 128 && c.data[4 * i + 3] >= 128;
   const x0 = hint.x - x,
     y0 = hint.y - y;
   const cx = x0 + Math.floor(hint.w / 2),
     cy = y0 + Math.floor(hint.h / 2);
-  if (cx < 0 || cx >= w || cy < 0 || cy >= h || !active(cy * w + cx)) throw new Error(missingEye);
+  if (cx < 0 || cx >= w || cy < 0 || cy >= h || !active(cy * w + cx))
+    throw new EyeSelectionIssue('虹膜框中心落在可见眼孔之外。请对准瞳孔。');
   const left = Math.max(0, x0),
     right = Math.min(w, x0 + hint.w) - 1;
   const shade = c.low + 0.57 * c.range;
@@ -275,7 +301,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
     for (let u = first; u <= last; u++) if (active(v * w + u)) mask[v * w + u] = 1;
   }
   if (dark < 0 || span < hint.w * 0.5 || rows < Math.max(2, hint.h * 0.5) || !mask[cy * w + cx])
-    throw new Error(missingEye);
+    throw new EyeSelectionIssue('虹膜框内没有连成片的瞳孔。请避开眼睑并保留深色虹膜。');
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i] && active(i) && c.luma[i] > shade && (bright < 0 || c.luma[i] > c.luma[bright])) bright = i;
   }
@@ -340,7 +366,8 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
     // surrounding rim inside the selection. A solid lash alone cannot pass.
     left = Math.max(start + 1, hint.x - c.x);
     right = Math.min(end - 1, hint.x + hint.w - c.x - 1);
-    if (hint.x < c.x || hint.x + hint.w > c.x + w || right <= left) throw new Error(missingEye);
+    if (hint.x < c.x || hint.x + hint.w > c.x + w || right <= left)
+      throw new EyeSelectionIssue('虹膜框超出眼孔或窄于两列像素。请在两侧眼角之间框选。');
     const flanks = depth
       .slice(start, left)
       .concat(depth.slice(right + 1, end + 1))
@@ -355,7 +382,8 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
       if (last >= first) visible++;
       peak = Math.max(peak, support[x]);
     }
-    if (visible * 2 < right - left + 1) throw new Error(missingEye);
+    if (visible * 2 < right - left + 1)
+      throw new EyeSelectionIssue('虹膜框内的睫缘下方没有足够的瞳孔笔触。请核对眼睑与虹膜位置。');
   } else {
     const inset = Math.max(1, Math.round((end - start) * 0.16));
     let mid = start + inset;

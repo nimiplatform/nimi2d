@@ -3,7 +3,14 @@ import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import { classify, operations, type Box, type Layer, type Operation, type Point, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
-import { completeSclera, eyeLayers, irisLayers, mouthLayers, openedEyeLayers } from './features';
+import {
+  completeSclera,
+  eyeLayers,
+  EyeSelectionIssue,
+  irisLayers,
+  mouthLayers,
+  openedEyeLayers,
+} from './features';
 import { innerLid, lidStudyPixels, traceClosedLid } from './lid-bounds';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
@@ -51,9 +58,11 @@ export async function faceDetail(work: Active, source: HTMLCanvasElement, marks?
   const blob = await new Promise<Blob | null>((done) => crop.toBlob(done, 'image/png'));
   if (!blob) throw new Error('无法生成面部特写。');
   const sample = new Uint8Array(await blob.arrayBuffer());
+  const { w, h } = faceWindow(faceOf(work), work.page.w, work.page.h);
   return {
     sample,
     text: {
+      faceSizePx: [w, h],
       previousBoxes: marks,
       currentIrisBounds: irisBounds(work),
       focus:
@@ -343,7 +352,12 @@ export async function openEyeEdits(
       for (const part of layers) check(part);
       parts.push(...assertEyeOwnership(work, layers));
     } catch (error) {
-      if (!(error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message)))
+      if (
+        !(
+          error instanceof EyeSelectionIssue ||
+          (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
+        )
+      )
         throw error;
       throw new SelectionProblem(eye + ' ' + error.message);
     }
@@ -723,7 +737,13 @@ export async function featureEdits(
       } else continue;
       parts.push(...assertEyeOwnership(work, cut));
     } catch (error) {
-      if (!(error instanceof Error && /^(无法分清|需要完整)/.test(error.message))) throw error;
+      if (
+        !(
+          error instanceof EyeSelectionIssue ||
+          (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
+        )
+      )
+        throw error;
       missing.push(name + (hint ? 'Iris ' : ' ') + error.message);
     }
   }
