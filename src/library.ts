@@ -1,6 +1,7 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive } from './storage';
 import { ProjectShelf } from './rig/shelf';
+import { artworkPreview, coverLimit, preview } from './library-cover';
 import type { Motion } from './project';
 
 type Assets = NimiAppScope['client']['storage']['assets'];
@@ -12,22 +13,23 @@ type Entry = {
   revision?: number;
   detail: string;
   motion?: Motion;
-  cover?: () => Promise<Blob>;
+  cover?: () => Promise<string>;
   key?: string;
 };
 
 // Only request the small embedded portrait or static original visible in the library.
 // Full, verified project reads stay with each editor on open.
 async function slice(assets: Assets, relativePath: string, sha: string, offset: number, length: number) {
-  if (
-    !Number.isSafeInteger(offset) ||
-    !Number.isSafeInteger(length) ||
-    length <= 0 ||
-    length > 3 * 1024 * 1024
-  )
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length <= 0 || length > coverLimit)
     throw Error('无缩略图');
   const { asset, body, range } = await assets.read({ relativePath, offset, length });
-  if (asset.sha256 !== sha || range.offset !== offset || range.length !== length) throw Error('原稿已改变');
+  if (
+    asset.relativePath !== relativePath ||
+    asset.sha256 !== sha ||
+    range.offset !== offset ||
+    range.length !== length
+  )
+    throw Error('原稿已改变');
   const bytes = new Uint8Array(length);
   let at = 0;
   for await (const part of body) {
@@ -50,22 +52,6 @@ async function portrait(assets: Assets, hash: string) {
   return new Blob([await read(28 + length + (view.byteOffset ?? 0), view.byteLength)], {
     type: image.mimeType,
   });
-}
-
-async function preview(blob: Blob) {
-  const image = new Image();
-  image.src = URL.createObjectURL(blob);
-  try {
-    await image.decode();
-    const cover = document.createElement('canvas');
-    const scale = Math.min(540 / image.width, 460 / image.height, 1);
-    cover.width = Math.round(image.width * scale);
-    cover.height = Math.round(image.height * scale);
-    cover.getContext('2d')!.drawImage(image, 0, 0, cover.width, cover.height);
-    return cover.toDataURL('image/webp', 0.94);
-  } finally {
-    URL.revokeObjectURL(image.src);
-  }
 }
 
 export function projectTitle(name: string) {
@@ -137,7 +123,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       visible.unobserve(item.target);
       const entry = rows.get(item.target);
       if (!entry?.cover || !entry.key) continue;
-      const cover = covers.get(entry.key) ?? entry.cover().then(preview);
+      const cover = covers.get(entry.key) ?? entry.cover();
       covers.set(entry.key, cover);
       void cover
         .then((url) => {
@@ -212,7 +198,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
             revision: p.revision,
             motion: m,
             key: p.bodySha256,
-            cover: () => portrait(assets, p.bodySha256),
+            cover: () => portrait(assets, p.bodySha256).then(preview),
             detail: [
               m.duration / 1000 + ' 秒',
               m.blinks.length + ' 次眨眼',
@@ -243,18 +229,11 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
           heading: { sourceOffset },
         } = item;
         entry.key = sha256;
-        entry.cover = async () => {
-          const bytes = await slice(
-            assets,
-            item.relativePath,
-            sha256,
-            sourceOffset,
-            sizeBytes - sourceOffset,
-          );
-          const { parseSVG } = await import('./rig/artwork');
-          const { root } = parseSVG(new TextDecoder().decode(bytes));
-          return new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' });
-        };
+        entry.cover = () =>
+          artworkPreview(sizeBytes - sourceOffset, (offset, length) => {
+            scope.signal.throwIfAborted();
+            return slice(assets, item.relativePath, sha256, sourceOffset + offset, length);
+          });
       }
       entries.push(entry);
     }
