@@ -13,6 +13,7 @@ import {
   duration,
   mouthReviewTime,
   roles,
+  supportsSide,
   sample,
   type Edit,
   type Layer,
@@ -806,7 +807,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       host.replaceChildren();
       host.dataset.group = group;
     }
-    el('armOrder').hidden = true;
+    el('sideRow').hidden = el('armOrder').hidden = true;
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     button('alignIris').hidden = button('hold').hidden = el('holdHint').hidden = true;
@@ -862,6 +863,26 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         : roles.fixed;
     role.value = binding.role;
     role.disabled = !!binding.grip;
+    if (supportsSide(binding.role)) {
+      el('sideRow').hidden = false;
+      button('sideAuto').textContent =
+        !binding.side && side ? '自动 · ' + (side.dir > 0 ? '左' : '右') : '自动';
+      for (const [key, value] of [
+        ['sideAuto', undefined],
+        ['sideLeft', 'left'],
+        ['sideRight', 'right'],
+      ] as const) {
+        const item = button(key);
+        item.setAttribute('aria-pressed', String(binding.side === value));
+        item.onclick = () => {
+          if (binding.side === value) return;
+          const settings = { ...binding };
+          if (value) settings.side = value;
+          else delete settings.side;
+          commit({ kind: 'bind', layer: l.id, settings });
+        };
+      }
+    }
     const holding = button('hold');
     holding.hidden = !binding.grip && !canHold(current.figure, l.id);
     holding.textContent = binding.grip ? '解除握持' : '双手握持';
@@ -897,7 +918,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const next = role.value as Role;
       // Keep the committed role visible if a dependent layer blocks the change.
       role.value = binding.role;
-      commit({ kind: 'bind', layer: l.id, settings: { role: next } });
+      const side = supportsSide(next) ? binding.side : undefined;
+      commit({ kind: 'bind', layer: l.id, settings: { role: next, ...(side ? { side } : {}) } });
     };
     const keepBottom = input('keepBottom');
     el('cutRow').hidden =

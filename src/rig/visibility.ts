@@ -121,7 +121,12 @@ export function reviewFigure(
     if (!['arm', 'leg', 'sleeve', 'white', 'blink', 'lash'].includes(joint.role)) continue;
     const side = layer.name.match(/(?:^|[_-])(L|R)(?=$|[_-])/i)?.[1]?.toUpperCase();
     if (side && side !== (joint.dir > 0 ? 'L' : 'R'))
-      warn('side', '左右命名与画面位置不符，请复核 ' + layer.name + ' 等图层');
+      warn(
+        'side',
+        (joint.side ? '左右命名与指定侧别不符，请复核 ' : '左右命名与画面位置不符，请复核 ') +
+          layer.name +
+          ' 等图层',
+      );
   }
   const inputs = parts.map((part) => {
     const image = pixels(part.map);

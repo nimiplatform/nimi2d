@@ -14,7 +14,7 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 
 ## Animate artwork
 
-To start with a PNG on a transparent or solid background, choose **让原画动起来** and describe the movement you want. If you have a layered SVG of the same composition, use **选择分层 SVG** to extract the drawing locally. The SVG supplies closed eyes, the open mouth and details hidden behind other parts. Check the eyes, lips, collar and wrists in motion before saving. Keep both source files for further edits.
+Choose **让原画动起来** and describe the motion you want for your PNG. Transparent or solid backgrounds are easier to separate. For a character in a scene, check for missing hair tips, openings and props. If you have a layered SVG of the same composition, use **选择分层 SVG** to extract the drawing locally. The SVG supplies closed eyes, the open mouth and details hidden behind other parts. Check the eyes, lips, collar and wrists in motion before saving. Keep both source files for further edits.
 
 Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.
 
@@ -33,11 +33,13 @@ If the original PNG is still linked to the current take, select one to four laye
 
 For a rigid object held in both hands, keep each hand, each cuff or forearm and the object on separate layers. Select the object, choose **双手握持** in **绑定**, then pick each hand and its cuff. Scrub and switch between the original and the preview at the same instant. Check the wrists and any paint revealed behind the object. Applying the grip replaces the object's previous attachment and preserves the motion curves. Choose **解除握持** to release it.
 
+A hand crossing the body can confuse automatic left and right assignment. Select its arm or sleeve, open **绑定** and choose **左侧** or **右侧** from the character’s perspective. Scrub to see how the hand meets the cuff. Choose **自动** to infer the side from its position again.
+
 Choose **场景道具（静止）** in **绑定** for furniture and other props that stay in place. Attach carried items to the moving part that holds them. A layer marked **未绑定** still needs a decision before animation export.
 
 If a glance looks off, select the white or iris of an eye cut from the source. Choose **校准虹膜** and draw a box around the iris. Move the gaze slider and compare both versions. Applying the change keeps the other eye, lids, lips and motion intact. You can do this locally after reopening an NRIG.
 
-The assistant inspects surfaces revealed during motion and can undo its most recent local edit. Submitted drawings still count against the drawing limit. **制作记录** keeps the assistant’s observations alongside the details you need to check.
+In **分区和原画对照**, the numbered map and the cutout appear above close-ups of the original, the cut and the proposed recovery. The assistant checks which strokes to keep and previews visible repairs before applying them. Look for real openings around cuffs, collars and fingers. The assistant can undo its most recent local edit. Submitted drawings still count against the drawing limit. **制作记录** keeps the assistant’s observations alongside the details you need to check.
 
 With a single PNG, choose **让原画动起来** and describe the movement. Select a vision model with tool support and a drawing model that accepts reference images and can produce PNG region maps or layered SVG. Each model step can take up to five minutes. Reasoning may consume part of its output limit. Set a limit, check the charges and choose **同意并开始制作**. The assistant can cut out the original brushwork with a region map, separate facial features or use a layered drawing. Switch between **原画** and **试放画面** to check turns and blinks. When **局部对照** appears, each row of three views compares the original, rest pose and movement at the same spot. Reopening a saved take for this comparison runs locally without a model call.
 

@@ -90,6 +90,14 @@ export const layout = `
       <div class="tool" id="bind">
         <small>绑定部位</small>
       <select id="role" aria-label="绑定部位"></select>
+      <div id="sideRow" hidden>
+        <small>角色的哪一侧</small>
+        <div id="armSide" class="segments" role="group" aria-label="角色的哪一侧">
+          <button id="sideAuto">自动</button>
+          <button id="sideLeft">左侧</button>
+          <button id="sideRight">右侧</button>
+        </div>
+      </div>
       <button id="hold" hidden>双手握持</button>
       <button id="alignIris" hidden>校准虹膜</button>
       <small id="holdHint" hidden></small>

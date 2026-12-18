@@ -11,7 +11,7 @@ import { cutPart, CutIssue } from '../cut';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
-import { type Operation, type Layer, type Point, roles, type Role } from '../rig';
+import { type Operation, type Layer, type Point, roles, type Role, supportsSide } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
@@ -40,6 +40,9 @@ import type { Production } from './record';
 
 const id = str({ pattern: '^p[0-9]+$', description: 'Stable part ID in the current take.' });
 const partRole = oneOf(Object.keys(roles) as Role[]);
+const sideNote =
+  'For arm or sleeve only. Anatomical side of the character, not image side. Follow the shoulder when a hand crosses the torso.';
+const armSide = opt(oneOf(['left', 'right'], { description: sideNote }));
 const unit = num({ minimum: 0, maximum: 1 });
 const signed = num({ minimum: -1, maximum: 1 });
 const focus = oneOf(['all', 'face', 'chest']);
@@ -153,6 +156,17 @@ export function plots(figure: Active['figure']) {
     .map((p) => [p.id, p.name]);
   return {
     canvas: [figure.page.w, figure.page.h],
+    armSides: figure.parts.flatMap(({ joint, layer }) =>
+      supportsSide(joint.role)
+        ? [
+            [
+              layer.id,
+              joint.dir > 0 ? 'left' : 'right',
+              figure.structure.bindings.get(layer.id)?.side ? 'marked' : 'inferred',
+            ],
+          ]
+        : [],
+    ),
     possibleGrips: parts.filter((p) => p.role === 'fixed' && canHold(figure, p.id)).map((p) => p.id),
     grips: parts.flatMap(({ id }) => {
       const grip = figure.structure.bindings.get(id)?.grip;
@@ -267,7 +281,7 @@ export function productionTools(
     if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     const exposed: ExposedArea[] = [];
-    const checks = issues(work, source, !!candidate?.fitted, exposed);
+    const checks = issues(work, job.reference(work, source), !!candidate?.fitted, exposed);
     const gaps = inspectUnderlap(work.figure);
     job.repairable = gaps.length > 0;
     return {
@@ -471,6 +485,7 @@ export function productionTools(
             description: 'Short Chinese name of the part, including the anatomical side if relevant.',
           }),
           role: oneOf(maskRoles),
+          side: armSide,
           overlap: int({
             minimum: 0,
             maximum: 100,
@@ -483,7 +498,10 @@ export function productionTools(
     }),
     execute: ({ parts, reason, acceptCrop, restore }, api) =>
       act(api.taskId, reason, async () => {
-        const plan = planSchema.safeParse(parts.map(({ region, ...part }) => part));
+        if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
+        const plan = planSchema.safeParse(
+          parts.map(({ label, role, overlap }) => ({ label, role, overlap })),
+        );
         if (!plan.success) throw new ToolProblem('Assign one face and a torso first.');
         const bytes = await mapBytes(job);
         try {
@@ -512,7 +530,12 @@ export function productionTools(
             error: true,
           };
         }
-        await job.checkpoint(take, true, { partition: undefined, needsFace: true, guide: undefined });
+        await job.checkpoint(take, true, {
+          partition: undefined,
+          needsFace: true,
+          guide: undefined,
+          acceptCrop: !!(job.mapReview?.crop && acceptCrop),
+        });
         job.mapReview = undefined;
         return portrait();
       }),
@@ -705,6 +728,11 @@ export function productionTools(
         obj({
           id,
           role: opt(partRole),
+          side: opt(
+            oneOf(['left', 'right', 'auto'], {
+              description: sideNote + ' Use auto to return to position-based assignment.',
+            }),
+          ),
           x: opt(num()),
           y: opt(num()),
           scaleX: opt(num({ minimum: 0.25, maximum: 3 })),
@@ -746,6 +774,10 @@ export function productionTools(
               'Release the existing two-hand grip before changing the object binding or position.',
             );
           if (c.role) settings.role = c.role;
+          if (c.side && c.side !== 'auto') {
+            if (!supportsSide(settings.role)) throw new ToolProblem(sideNote);
+            settings.side = c.side;
+          } else if (!supportsSide(settings.role) || c.side === 'auto') delete settings.side;
           if (c.follow === 'none') delete settings.follow;
           else if (c.follow) settings.follow = c.follow;
           if (c.keepBottom) {
@@ -780,6 +812,7 @@ export function productionTools(
             edits.push(await makeRedraw(target, layer, settings, true, true));
           } else if (
             c.role ||
+            c.side ||
             c.follow ||
             c.keepBottom !== undefined ||
             c.gain !== undefined ||
@@ -816,18 +849,28 @@ export function productionTools(
       }),
       name: str({ minLength: 1, maxLength: 60 }),
       role: oneOf(['body', 'hair', 'arm', 'sleeve', 'leg', 'skirt', 'collar', 'fixed', 'stationary']),
+      side: armSide,
       follow: opt(id),
       overlap: int({ minimum: 0, maximum: 96, description: 'Underpaint depth in pixels.' }),
       reason,
     }),
-    execute: ({ reason, id, polygon, name, role, follow, overlap }, api) =>
+    execute: ({ reason, id, polygon, name, role, follow, overlap, side }, api) =>
       act(api.taskId, reason, async () => {
         if (polygon.length % 2 !== 0) throw new ToolProblem('Use complete x,y pairs.');
         const w = await current();
         const path: Point[] = [];
         for (let i = 0; i < polygon.length; i += 2) path.push([polygon[i], polygon[i + 1]]);
         if (role === 'fixed' && !follow) throw new ToolProblem('Specify the moving parent of the prop.');
-        const changes = await cutPart(w, id, path, name, { role, follow }, overlap, true);
+        if (side && !supportsSide(role)) throw new ToolProblem(sideNote);
+        const changes = await cutPart(
+          w,
+          id,
+          path,
+          name,
+          { role, follow, ...(side ? { side } : {}) },
+          overlap,
+          true,
+        );
         return save(await revise(w, changes));
       }),
   });
@@ -1060,7 +1103,7 @@ export function productionTools(
             throw new ToolProblem('Use check_face on this version before choosing ready.');
         }
         const reopened = await prepare(await unpack(pack(w)));
-        const findings = issues(reopened, source, !!candidate?.fitted);
+        const findings = issues(reopened, job.reference(reopened, source), !!candidate?.fitted);
         if (job.current.needsFace) findings.push('原画还未分出可动的眼睛和嘴唇。');
         if (checked !== candidate!.number) findings.push('本版尚未完整检查睁眼、闭眼和回正。');
         if (!reopened.figure.issues.length) await exportGLB(reopened.figure);

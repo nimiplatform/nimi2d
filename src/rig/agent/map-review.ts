@@ -6,7 +6,7 @@ import type { readMap } from './partition';
 // score can coexist with missing props, eyebrows or holes in a garment.
 export function mapReview(plate: Awaited<ReturnType<typeof readMap>>) {
   const { original, labels, ink, image, crop } = plate;
-  const review = inkOptions(original, labels, ink);
+  const review = inkOptions(original, labels, ink, plate.registered);
   const { options, areas } = review;
   if (!crop && !options.length && !areas.length) return;
   const { width: w, height: h } = original;

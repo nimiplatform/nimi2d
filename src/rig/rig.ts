@@ -24,6 +24,7 @@ export const roles = {
   stationary: '场景道具',
 } as const;
 export type Role = keyof typeof roles;
+export const supportsSide = (role: Role) => role === 'arm' || role === 'sleeve';
 export type Box = { x: number; y: number; w: number; h: number };
 export type Layer = Box & {
   id: string;
@@ -46,16 +47,19 @@ const gripAnchor = z.strictObject({
   wrist: z.tuple([coordinate, coordinate]),
 });
 export type GripAnchor = z.infer<typeof gripAnchor>;
-export const slot = z.strictObject({
-  role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
-  follow: identifier.optional(),
-  grip: z.tuple([gripAnchor, gripAnchor]).optional(),
-  cut: z.literal('bottom').optional(),
-  pivot: z.tuple([value, value]).optional(),
-  width: z.number().min(0.7).max(1.5).optional(),
-  gain: z.number().min(0).max(1.5).optional(),
-  attachment: value.optional(),
-});
+export const slot = z
+  .strictObject({
+    role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
+    side: z.enum(['left', 'right']).optional(),
+    follow: identifier.optional(),
+    grip: z.tuple([gripAnchor, gripAnchor]).optional(),
+    cut: z.literal('bottom').optional(),
+    pivot: z.tuple([value, value]).optional(),
+    width: z.number().min(0.7).max(1.5).optional(),
+    gain: z.number().min(0).max(1.5).optional(),
+    attachment: value.optional(),
+  })
+  .refine(({ role, side }) => !side || supportsSide(role), { message: '只有手臂和衣袖可以指定角色左右侧。' });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
   shade: z.number().min(0.15).max(1.5),
@@ -356,6 +360,8 @@ export function structure(
   }
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
+    if (binding.side !== undefined && (!supportsSide(binding.role) || !['left', 'right'].includes(binding.side)))
+      throw new Error('只有手臂和衣袖可以指定角色左右侧。');
     if (binding.cut && (binding.follow || !['arm', 'sleeve'].includes(binding.role)))
       throw new Error('只有独立绑定的手臂和衣袖能保持画面下缘平齐。');
     if (binding.follow && (!canFollow(binding.role) || !validFollow(bindings, id, binding.follow)))
@@ -386,7 +392,13 @@ export function skeleton(page: Page, structure: Structure) {
   const mid =
     pair.length === 2 && pair[0].x + pair[0].w <= pair[1].x ? (pair[0].x + pair[0].w + pair[1].x) / 2 : headX;
   const ocular = new Set<Box>([...eyes, ...group('iris', 'light', 'lash', 'blink')]);
-  const side = (l: Box) => (center(l)[0] >= (ocular.has(l) ? mid : headX) ? 1 : -1);
+  // A hand can cross the body's centre while it holds something. Keep
+  // the chosen anatomy attached to the layer ID even after a local recut.
+  const side = (layer: Layer, bounds: Box = layer) => {
+    const selected = bindings.get(layer.id)?.side;
+    if (selected) return selected === 'left' ? 1 : -1;
+    return center(bounds)[0] >= (ocular.has(layer) ? mid : headX) ? 1 : -1;
+  };
   const arms = group('sleeve', 'arm');
   const issues = [...page.warnings];
   if (!face) issues.push('请标记脸部，确认转头中心');
@@ -424,13 +436,13 @@ export function skeleton(page: Page, structure: Structure) {
     // order. Keep an arm's original shoulder anchor, even after a sleeve
     // is redrawn or a missing sleeve is inserted over a finished motion.
     const sleeves = arms.filter((a) => bindings.get(a.id)!.role === 'sleeve');
-    const anchor =
+    const sleeve =
       settings.role === 'arm'
         ? sleeves
             .filter((s) => !structure.additions.has(s.id) || page.layers.indexOf(s) < page.layers.indexOf(l))
-            .map((s) => s.sourceBounds ?? s)
-            .find((s) => side(s) === dir)
+            .find((s) => side(s, s.sourceBounds ?? s) === dir)
         : find(sleeves);
+    const anchor = settings.role === 'arm' && sleeve?.sourceBounds ? sleeve.sourceBounds : sleeve;
     const limb = anchor || find(arms);
     const arm = settings.role === 'arm' || settings.role === 'sleeve';
     const skin = arm ? find(group('arm')) : undefined;

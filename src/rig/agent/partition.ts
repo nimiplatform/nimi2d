@@ -154,7 +154,7 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
   return { image, map, original, crop, ...resolved };
 }
 
-export type Assignment = Plan[number] & { region: number };
+export type Assignment = Plan[number] & { region: number; side?: 'left' | 'right' };
 
 // After four-connected ownership is settled, a fine diagonal stroke can
 // remain unclaimed. Require a single solid neighbour's identity across
@@ -311,7 +311,14 @@ export function mapLabels(
     if (ink[i * 4 + 3] >= 128) b.visible++;
   }
   if (missed > common / 100) throw new Error('分区图漏掉了原画的独立部件。');
-  return { ink, labels, boxes: boxes.slice(1), missed, overlap: common / union };
+  return {
+    ink,
+    labels,
+    boxes: boxes.slice(1),
+    missed,
+    overlap: common / union,
+    registered: 'aligned' in subject && !!subject.aligned,
+  };
 }
 
 // Never commit a paid plate which cannot be assigned. A visible swatch
@@ -416,7 +423,13 @@ export async function partition(
   if (plate.crop && !choice?.acceptCrop) throw new Error('请先对照原画，确认分区没有裁掉角色。');
   const { ink: matte, regions, labels, boxes, original } = plate;
   if (choice?.restore?.length) {
-    restoreInk(original, labels, matte, inkOptions(original, labels, matte), choice.restore);
+    restoreInk(
+      original,
+      labels,
+      matte,
+      inkOptions(original, labels, matte, plate.registered),
+      choice.restore,
+    );
   }
   const keys = parts.map((p) => p.region);
   if (
@@ -450,7 +463,7 @@ export async function partition(
     changes: parts.map((item, i) => ({
       kind: 'bind',
       layer: 'p' + i,
-      settings: { role: item.role },
+      settings: { role: item.role, ...(item.side ? { side: item.side } : {}) },
     })),
   });
   // Only a new separation acquires the constraint. Its own edit lets an

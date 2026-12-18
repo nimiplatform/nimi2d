@@ -82,6 +82,18 @@ test('an opaque face hides the closed eyelid only in motion; reorder keeps the b
   assert.throws(() => structure(page, [{ ...reorder, inFrontOf: 'p500' }]), /画序/);
 });
 
+test('a crossing arm retains its anatomical side without concealing a genuinely missing arm', () => {
+  const page = art();
+  page.layers[4].x = 54;
+  assert.match(check(page, [reorder]).join(), /未识别角色右臂/);
+  const side: Edit = { kind: 'bind', layer: 'p4', settings: { role: 'arm', side: 'right' } };
+  assert.deepEqual(check(page, [reorder, side]), []);
+  const missing = { ...page, layers: page.layers.filter((l) => l.id !== 'p3') };
+  assert.match(check(missing, [reorder, side]).join(), /未识别角色左臂/);
+  const sleeve: Edit = { kind: 'bind', layer: 'p3', settings: { role: 'sleeve', side: 'left' } };
+  assert.match(check(page, [reorder, side, sleeve]).join(), /仅识别一侧衣袖/);
+});
+
 test('highlight on white, not on iris, has no visible contrast; missing limbs and detached joints are flagged', () => {
   const page = art();
   page.layers.find((l) => l.name === 'eye_L_highlight')!.x = 57;

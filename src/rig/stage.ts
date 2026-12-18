@@ -201,7 +201,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       if (joint.role !== 'sleeve') continue;
       const saved = source?.layers[i];
       joint.seam =
-        !contactsChanged && saved?.mesh === mesh && saved.seam
+        !contactsChanged && saved?.mesh === mesh && saved.binding.side === joint.side && saved.seam
           ? Float32Array.from(saved.seam)
           : sleeveWeights({ layer, image: pixels(layer.texture) }, torso, mesh, joint.dir);
     }

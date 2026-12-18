@@ -250,7 +250,42 @@ function enclosedInk(
   for (let p = 0; p < outside.length; p++) if (outside[p] === 2) outside[p] = 0;
 }
 
-export function inkOptions(source: Source, labels: Uint8Array, ink: Uint8ClampedArray) {
+// A false hole in an opaque scene also creates a translucent outline.
+// Include that outline only if the selected repair closes it completely
+// inside its own region. Never touch an exterior or another layer.
+function includeFringe(source: Source, labels: Uint8Array, ink: Uint8ClampedArray, pixels: Uint8Array) {
+  const n = labels.length,
+    w = source.width;
+  const seen = new Uint8Array(n),
+    queue = new Uint32Array(n);
+  for (let p = 0; p < n; p++) {
+    const owner = labels[p];
+    if (!owner || ink[p * 4 + 3] === 255 || seen[p]) continue;
+    queue[0] = p;
+    seen[p] = 1;
+    let end = 1,
+      enclosed = true,
+      adjacent = false;
+    for (let i = 0; i < end; i++) {
+      const k = queue[i];
+      if (source.data[k * 4 + 3] !== 255 || k < w || k >= n - w || k % w === 0 || k % w === w - 1) {
+        enclosed = false;
+        continue;
+      }
+      for (const q of [k - w, k - 1, k + 1, k + w]) {
+        if (pixels[q] === owner) adjacent = true;
+        else if (labels[q] !== owner) enclosed = false;
+        else if (ink[q * 4 + 3] !== 255 && !seen[q]) {
+          queue[end++] = q;
+          seen[q] = 1;
+        }
+      }
+    }
+    if (enclosed && adjacent) for (let i = 0; i < end; i++) pixels[queue[i]] = owner;
+  }
+}
+
+export function inkOptions(source: Source, labels: Uint8Array, ink: Uint8ClampedArray, registered = false) {
   const pixels = new Uint8Array(labels.length);
   const { areas, owners, mask } = inkGaps(source, labels, ink, pixels);
   const w = source.width;
@@ -265,7 +300,11 @@ export function inkOptions(source: Source, labels: Uint8Array, ink: Uint8Clamped
     const gap = areas[mask[p] - 1];
     if (gap?.supportedPixels && gap.regions.length === 1 && !labels[p] && !ink[4 * p + 3])
       pixels[p] = gap.regions[0];
-    const region = (pixels[p] ||= owners[p]);
+    pixels[p] ||= owners[p];
+  }
+  if (registered) includeFringe(source, labels, ink, pixels);
+  for (let p = 0; p < pixels.length; p++) {
+    const region = pixels[p];
     if (!region) continue;
     const x = p % w,
       y = Math.floor(p / w);
@@ -304,7 +343,7 @@ export function restoreInk(
   for (let p = 0; p < labels.length; p++) {
     const id = review.pixels[p],
       i = p * 4;
-    if (!ids.has(id) || labels[p] || ink[i + 3] || source.data[i + 3] !== 255) continue;
+    if (!ids.has(id) || (labels[p] && labels[p] !== id) || source.data[i + 3] !== 255) continue;
     labels[p] = id;
     ink.set(source.data.subarray(i, i + 4), i);
   }

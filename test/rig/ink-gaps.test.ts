@@ -60,6 +60,32 @@ test('a chosen interior detail reuses the untouched source and keeps a neighbour
   assert.equal(labels[at(79, 46)], 0);
 });
 
+test('an approved cut can restore its own inferred internal fringe without sealing a loop', () => {
+  for (const mode of ['inferred', 'source', 'border', 'other', 'alpha'] as const) {
+    const { data, ink, labels, cut } = plate();
+    cut(50, 55, 8, 5);
+    cut(68, 44, 12, 17, paper);
+    const p = at(54, 54);
+    ink[4 * p + 3] = 86;
+    if (mode === 'alpha') data[4 * p + 3] = 86;
+    if (mode === 'other') labels[p] = 3;
+    if (mode === 'border') for (let y = 20; y < 54; y++) ink[4 * at(54, y) + 3] = 190;
+    const src = { width: w, height: h, data };
+    const proposal = inkOptions(src, labels, ink, mode !== 'source');
+    if (mode === 'other') {
+      assert.deepEqual(proposal.options, []);
+      assert.throws(() => restoreInk(src, labels, ink, proposal, [16]));
+      assert.equal(ink[4 * at(54, 57) + 3], 0);
+      continue;
+    }
+    restoreInk(src, labels, ink, proposal, [16]);
+    assert.equal(ink[4 * p + 3], mode === 'inferred' ? 255 : 86, mode);
+    assert.equal(ink[4 * at(54, 57) + 3], 255);
+    assert.equal(ink[4 * at(72, 51) + 3], 0);
+    assert.equal(labels[at(72, 51)], 0);
+  }
+});
+
 test('a line between two different owners cannot be restored to either by a region choice', () => {
   const { data, ink, labels, cut } = plate();
   for (let y = 20; y < 126; y++) for (let x = 84; x < 144; x++) labels[at(x, y)] = 2;

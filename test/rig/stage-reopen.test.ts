@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchBasis, pack, start, unpack, type Basis } from '../../src/rig/document';
+import { edit, matchBasis, pack, start, unpack, type Basis } from '../../src/rig/document';
 import { buildRevision } from '../../src/rig/project';
-import { defaultMotion, structure, type Layer, type Page, type Redraw } from '../../src/rig/rig';
+import { defaultMotion, neutral, poseMesh, slot, structure, type Layer, type Page, type Redraw } from '../../src/rig/rig';
 import { paintedTriangles } from '../../src/rig/seam';
 import { buildFigure } from '../../src/rig/stage';
 
@@ -141,6 +141,60 @@ test('the authored seam survives a rasterizer crossing the 128 alpha boundary an
   const measured = restore(page, without);
   assert.deepEqual(measured.parts[2].joint.seam, imported.parts[2].joint.seam);
   assert.equal(measured.basis.layers[2].seam, undefined);
+});
+
+test('the selected arm keeps its side across the centreline, recuts, save and undo', async () => {
+  const page = coat(255);
+  const crossed = { ...page.layers[2], id: 'p4', name: 'arm_R', x: 95, y: 70 };
+  page.layers.push(crossed);
+  const base = buildFigure(page, structure(page, []));
+  const work = await start(Uint8Array.of(4, 2, 8), 'crossed.svg', 'svg');
+  const doc = edit(work.doc, { kind: 'bind', layer: 'p4', settings: { role: 'arm', side: 'right' } });
+  const saved = await unpack(pack({ ...work, doc, basis: base.basis }));
+  const restored = restore(page, saved.basis);
+  const current = buildRevision(restored, saved.doc.past, new Map());
+  assert.equal(base.parts[4].joint.dir, 1);
+  assert.equal(current.parts[4].joint.dir, -1);
+  assert.deepEqual(current.parts[4].joint.pivot, current.parts[3].joint.pivot);
+  const position = (part: (typeof current.parts)[number], leftInward: number, rightInward: number) =>
+    poseMesh(part.mesh, part.layer, part.joint, { ...neutral, leftInward, rightInward }, 0);
+  for (const i of [3, 4]) {
+    const p = current.parts[i];
+    assert.deepEqual(position(p, 0.3, 0), position(p, 0, 0));
+    assert.notDeepEqual(position(p, 0, 0.3), position(p, 0, 0));
+  }
+  assert.deepEqual(position(current.parts[2], 0, 0.3), position(current.parts[2], 0, 0));
+  const mirrored = { ...page, layers: page.layers.map((p) => (p.id === 'p4' ? { ...p, x: 18 } : p)) };
+  assert.equal(buildFigure(mirrored, structure(mirrored, saved.doc.past)).parts[4].joint.dir, -1);
+  const without = edit(saved.doc, 'undo');
+  assert.equal(buildRevision(restored, without.past, new Map()).parts[4].joint.dir, 1);
+  assert.equal(buildRevision(restored, edit(without, 'redo').past, new Map()).parts[4].joint.dir, -1);
+  const reset = edit(saved.doc, { kind: 'bind', layer: 'p4', settings: { role: 'fixed' } });
+  assert.equal(buildRevision(restored, reset.past, new Map()).parts[4].joint.side, undefined);
+  for (const bad of [
+    { role: 'fixed', side: 'left' },
+    { role: 'eye', side: 'right' },
+    { role: 'arm', side: 'viewer-left' },
+  ])
+    assert.equal(slot.safeParse(bad).success, false);
+  assert.throws(
+    () => structure(page, [{ kind: 'bind', layer: 'p4', settings: { role: 'body', side: 'left' } }]),
+    /左右侧/,
+  );
+});
+
+test('changing the sleeve side recomputes only that shoulder and keeps the original basis intact', () => {
+  const page = coat(255);
+  const original = buildFigure(page, structure(page, []));
+  const changed = buildRevision(
+    original,
+    [{ kind: 'bind', layer: 'p2', settings: { role: 'sleeve', side: 'right' } }],
+    new Map(),
+  );
+  assert.notDeepEqual(changed.parts[2].joint.seam, original.parts[2].joint.seam);
+  assert.deepEqual(changed.parts[3].joint.seam, original.parts[3].joint.seam);
+  assert.equal(original.basis.layers[2].binding.side, undefined);
+  assert.equal(changed.parts[2].joint.dir, -1);
 });
 
 test('sleeve colour keeps the binding, an actual recut or width edit solves the changed sleeve only', () => {

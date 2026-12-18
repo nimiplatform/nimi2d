@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readPsd } from 'ag-psd';
 import { planSchema } from './partition';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
@@ -66,7 +67,14 @@ const receipt = z.strictObject({
   // A successfully imported SVG remains available for local alignment or
   // a new fit, without asking the drawing model to paint it again.
   guide: z.uuid().optional(),
-  candidate: z.strictObject({ number: count, digest, fitted: z.boolean() }).optional(),
+  candidate: z.strictObject({
+    number: count,
+    digest,
+    fitted: z.boolean(),
+    // The reviewed crop belongs to this source and immutable PSD. An
+    // imported project or a new separation cannot grant this approval.
+    crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
+  }).optional(),
   undoable: z.literal(true).optional(),
   checked: count.optional(),
   steps: z.array(z.strictObject({ task: count, label: z.string().max(180), time: count })),
@@ -161,7 +169,9 @@ export class Production {
     },
     limits: Limits,
     onChange: Change,
-    seed?: { partition: string } | { take: Active; guide?: string; needsFace?: boolean; restoreOnly?: true },
+    seed?:
+      | { partition: string }
+      | { take: Active; review?: Production; guide?: string; needsFace?: boolean; restoreOnly?: true },
   ) {
     const id = crypto.randomUUID();
     const archive = new Archive(scope.client.storage.assets);
@@ -235,6 +245,7 @@ export class Production {
       typeof source === 'string'
         ? {
             take: take!,
+            review: this,
             guide: r.guide,
             needsFace: r.needsFace,
             ...(source === 'occlusion' ? { restoreOnly: true as const } : {}),
@@ -282,7 +293,42 @@ export class Production {
     this.current = next;
     this.change(next);
   }
-  async checkpoint(work: Active, fitted: boolean, patch: Partial<Receipt> = {}) {
+  private reviewedCrop(work: Active) {
+    const { candidate, source, partition, guide } = this.current;
+    const crop = candidate?.crop;
+    if (
+      candidate?.fitted && !partition && !guide && work.doc.kind === 'psd' &&
+      crop?.source === source && crop.original === work.doc.original
+    ) return crop;
+  }
+
+  // Only the original composite carries the reviewed silhouette before
+  // overlap padding, redraws and articulation. All colour comes from the PNG.
+  reference(work: Active, source: HTMLCanvasElement) {
+    if (!this.reviewedCrop(work)) return source;
+    const { canvas } = readPsd(work.bytes, { skipLayerImageData: true, skipThumbnail: true });
+    if (!canvas || canvas.width !== source.width || canvas.height !== source.height)
+      throw new Error('已确认的裁切与原画尺寸不符，请重新检查分区。');
+    const ctx = canvas.getContext('2d')!;
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.drawImage(source, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    return canvas;
+  }
+
+  async checkpoint(
+    work: Active,
+    fitted: boolean,
+    { acceptCrop, review, ...patch }: Partial<Receipt> & { acceptCrop?: boolean; review?: Production } = {},
+  ) {
+    const { source, partition } = this.current;
+    let crop = (review ?? this).reviewedCrop(work);
+    if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
+    if (acceptCrop) {
+      if (!fitted || work.doc.kind !== 'psd' || !this.mapReview?.crop || this.mapReview.id !== partition)
+        throw new Error('请先查看并确认本次分区的裁切。');
+      crop = { source, original: work.doc.original };
+    }
     const bytes = pack(work);
     let number = (this.current.candidate?.number ?? 0) + 1;
     let digest: string;
@@ -309,7 +355,7 @@ export class Production {
     await this.update({
       undoable: undefined,
       ...patch,
-      candidate: { number, digest, fitted },
+      candidate: { number, digest, fitted, ...(crop ? { crop } : {}) },
       checked: undefined,
     });
     this.inspect(work);

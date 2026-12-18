@@ -88,6 +88,31 @@ test('the picker offers two different pairs in either order and reserves them fo
   assert.equal(canHold(build(base, oneHand), 'p4'), false);
 });
 
+test('cross-camera side choices drive the intended wrist and keep a held object attached', () => {
+  const inverted = [
+    bind('p2', { role: 'arm', side: 'left' }),
+    bind('p3', { role: 'arm', side: 'right' }),
+    bind('p5', { role: 'arm', follow: 'p2', side: 'left' }),
+    bind('p6', { role: 'arm', follow: 'p3', side: 'right' }),
+    { kind: 'motion' as const, motion: { ...defaultMotion, arm: 0, turn: 0, rightInward: 0.08 } },
+  ];
+  const free = build([...base, ...inverted]);
+  assert.deepEqual(pose(free, 'p5', 0), pose(free, 'p5', 1460));
+  assert.notDeepEqual(pose(free, 'p6', 0), pose(free, 'p6', 1460));
+  const grip = gripBinding(free, 'p4', pairs);
+  const held = build([...base, ...inverted, bind('p4', grip)]);
+  for (const { hand, cuff, contact, wrist } of grip.grip!) {
+    const palm = samplePoint(held, hand, contact),
+      prop = samplePoint(held, 'p4', contact);
+    const anchor = samplePoint(held, cuff, wrist),
+      end = samplePoint(held, hand, wrist);
+    for (const t of [0, 807, 1460, 2200, 3200]) {
+      assert.ok(gap(palm(t), prop(t)) < 0.001);
+      assert.ok(gap(anchor(t), end(t)) < 0.001);
+    }
+  }
+});
+
 test('both hands and the attached bracelet stay on the rigid object while each arm still drives it', () => {
   const held = build(active);
   assert.equal(settings.follow, undefined);
