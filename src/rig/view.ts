@@ -44,6 +44,7 @@ export const layout = `
     <div id="detailsView" role="region" aria-label="同一位置的原画、静止与动作对照" tabindex="0" hidden></div>
     <div id="filmViews" class="segments" hidden>
       <button id="still" aria-pressed="false">原画</button>
+      <button id="motionView" aria-pressed="false" hidden>动作</button>
       <button id="frames" aria-pressed="true">试放画面</button>
       <button id="zoomParts" aria-pressed="false" hidden>局部对照</button>
     </div>

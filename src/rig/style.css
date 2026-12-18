@@ -575,6 +575,36 @@
 .rig-workspace.empty .stage-area {
   grid-template-rows: 1fr;
 }
+.rig-workspace.empty.reviewing {
+  .stage-area {
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+  }
+  .viewport {
+    grid-area: 1 / 1 / 2 / -1;
+    padding: 58px 14px 14px;
+  }
+  .viewport > canvas { cursor: default; }
+  .view-tools {
+    grid-area: 2 / 2;
+    display: flex;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    padding: 10px 16px 10px 0;
+  }
+  .view-tools label, .legend, .take .marks, #rig-curves, #rig-cursor {display: none;}
+  .playbar {
+    grid-area: 2 / 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 16px;
+  }
+  .playbar .row {gap: 6px;}
+  .playbar #rig-play {min-width: 3.5em;}
+  .timecode {white-space: nowrap; color: var(--muted);}
+  .take {flex: 1; margin: 0; min-width: 0;}
+  #rig-time {width: 100%; height: 28px; display:block; position:static; opacity:1; margin: 0; accent-color:var(--accent);}
+}
 .rig-workspace .intro {
   display: grid;
   text-align: center;
@@ -593,6 +623,7 @@
   transform: none;
 }
 @media (max-width: 1000px) {
+  .rig-workspace.empty { grid-template-columns: minmax(0, 1fr) 264px; }
   .rig-workspace {
     grid-template-columns: 166px minmax(0, 1fr) 246px;
   }

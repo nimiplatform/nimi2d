@@ -184,7 +184,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const irisDialog = el<HTMLDialogElement>('irisDialog');
   const checkFringe = button('checkFringe');
   let sheet: string | undefined;
+  // The history view shares the actual stage and transport with the
+  // editor. Previewing a production never makes it the editable document.
+  let reviewing: Figure | undefined;
+  function endMotionReview() {
+    if (!reviewing) return;
+    if (playing) seek(timeline.valueAsNumber);
+    reviewing = undefined;
+    studio.classList.remove('reviewing');
+    viewport.hidden = button('motionView').hidden = true;
+    viewport.setAttribute('aria-label', '原画画布');
+  }
   function clearFilm() {
+    endMotionReview();
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = undefined;
     el('film').hidden = el('filmViews').hidden = true;
@@ -194,27 +206,36 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('frames').textContent = '试放画面';
     button('useRegions').hidden = true;
   }
-  const views = { still: 'comparison', frames: 'film', zoomParts: 'detailsView' };
+  const views = { still: 'comparison', motionView: 'canvas', frames: 'film', zoomParts: 'detailsView' };
   function showFrames(view: keyof typeof views) {
+    if (current || (view === 'motionView' && !reviewing)) return;
+    if (playing && view !== 'motionView') seek(timeline.valueAsNumber);
+    studio.classList.toggle('reviewing', view === 'motionView');
     for (const [id, pane] of Object.entries(views)) {
       el(pane).hidden = id !== view;
       button(id).setAttribute('aria-pressed', String(id === view));
     }
+    if (view === 'motionView') draw();
   }
   button('still').onclick = () => showFrames('still');
+  button('motionView').onclick = () => showFrames('motionView');
   button('frames').onclick = () => showFrames('frames');
   button('zoomParts').onclick = () => showFrames('zoomParts');
   function showFilm(frame: Uint8Array<ArrayBuffer>, name = '试放画面', details?: HTMLCanvasElement) {
     if (lifetime.signal.aborted || current || !reference) return;
-    button('frames').textContent = name;
+    button('frames').hidden = false;
+    button('frames').textContent = reviewing && name === '试放画面' ? '关键帧' : name;
     el('film').setAttribute('alt', name);
-    const selected = !sheet
-      ? 'frames'
-      : !el('comparison').hidden
-        ? 'still'
-        : details && !el('detailsView').hidden
-          ? 'zoomParts'
-          : 'frames';
+    const selected =
+      reviewing && !viewport.hidden && name === '试放画面'
+        ? 'motionView'
+        : !sheet
+          ? 'frames'
+          : !el('comparison').hidden
+            ? 'still'
+            : details && !el('detailsView').hidden
+              ? 'zoomParts'
+              : 'frames';
     button('zoomParts').hidden = !details;
     el('detailsView').replaceChildren(...(details ? [details] : []));
     if (sheet) URL.revokeObjectURL(sheet);
@@ -298,8 +319,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
   }
   function draw(preview?: Motion) {
-    if (!current || !stage) return;
-    const figure = input('original').checked ? current.original : (trial?.figure ?? current.figure);
+    const figure = current
+      ? input('original').checked
+        ? current.original
+        : (trial?.figure ?? current.figure)
+      : reviewing;
+    if (!figure || !stage || (!current && viewport.hidden)) return;
     if (loaded !== figure) {
       stage.load(figure);
       stage.focus(select('focus').value);
@@ -321,16 +346,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const t = timeline.valueAsNumber;
     stage.draw(
       sample(preview ?? figure.structure.motion, t),
-      input('wire').checked && !picking ? part?.layer.id : undefined,
-      input('solo').checked ? part?.layer.id : undefined,
-      !playing && !picking && !trial && !input('original').checked && !input('wire').checked
+      current && input('wire').checked && !picking ? part?.layer.id : undefined,
+      current && input('solo').checked ? part?.layer.id : undefined,
+      current && !playing && !picking && !trial && !input('original').checked && !input('wire').checked
         ? part && selected.size === 1
           ? new Set([part.layer.id])
           : selected
         : undefined,
     );
     el('cursor').style.left = (100 * t) / duration + '%';
-    el('timecode').textContent = t + ' ms';
+    el('timecode').textContent = reviewing
+      ? (t / 1000).toFixed(2) + ' / ' + (duration / 1000).toFixed(2) + ' 秒'
+      : t + ' ms';
     timeline.ariaValueText = t + ' 毫秒';
   }
   const locate = button('locate');
@@ -376,14 +403,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       seek(timeline.valueAsNumber);
       return;
     }
-    clearRange();
+    if (current) clearRange();
     clearLocation();
     playing = true;
     button('play').textContent = '暂停';
-    const start = performance.now() - timeline.valueAsNumber;
+    const start = performance.now() - (timeline.valueAsNumber === duration ? 0 : timeline.valueAsNumber);
     function tick(time: number) {
       if (!playing) return;
-      timeline.valueAsNumber = Math.round((time - start) % duration);
+      const elapsed = Math.max(0, time - start);
+      if (reviewing && elapsed >= duration) {
+        seek(duration);
+        return;
+      }
+      timeline.valueAsNumber = Math.round(elapsed % duration);
       if (studio.offsetWidth) draw();
       frame = requestAnimationFrame(tick);
     }
@@ -1892,15 +1924,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     usage.hidden = false;
     const tokens = r.inputTokens + r.outputTokens;
     usage.textContent =
-      '审图和决策 ' +
+      '看图和修正 ' +
       r.calls +
       ' / ' +
       r.maxCalls +
-      ' 次 · 绘图 ' +
-      r.drawings +
-      ' / ' +
-      r.maxDrawings +
       ' 次' +
+      (r.maxDrawings ? ' · 绘图 ' + r.drawings + ' / ' + r.maxDrawings + ' 次' : ' · 未重新绘图') +
       (r.missingUsage ? ' · ' + r.missingUsage + ' 次未返回用量' : '');
     el('tokenUsage').textContent = tokens ? '已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '';
     el('steps').hidden = !r.steps.length && !r.timings?.length && !tokens;
@@ -1964,11 +1993,28 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('retrieve').disabled = !runs.value;
   }
   function offer(work: Active | undefined, record?: Production, source?: Blob) {
+    if (reviewing) {
+      endMotionReview();
+      showFrames('still');
+    }
     if (work && record?.current.candidate?.fitted) {
       artwork.set(work.original, source ? async () => source : () => record.source());
     }
     candidate = work;
     button('adopt').hidden = button('redrawAi').hidden = !candidate;
+    const r = record?.current;
+    if (!current && work && reference && r?.candidate?.fitted && !r.needsFace && !r.partition) {
+      stage ??= new Stage(viewport);
+      reviewing = work.figure;
+      select('focus').value = 'all';
+      timeline.valueAsNumber = 0;
+      button('play').disabled = false;
+      viewport.setAttribute('aria-label', '候选动作预览');
+      button('frames').hidden = !sheet;
+      if (button('frames').textContent === '试放画面') button('frames').textContent = '关键帧';
+      el('filmViews').hidden = button('motionView').hidden = false;
+      showFrames('motionView');
+    }
   }
   let timer: number | undefined;
   const busyProduction = (running: boolean) => {
@@ -2431,8 +2477,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       resize.disconnect();
       tabObserver.disconnect();
       cancelAnimationFrame(frame);
-      stage?.dispose();
       clearFilm();
+      stage?.dispose();
       if (reference) URL.revokeObjectURL(reference);
       studio.remove();
     },
