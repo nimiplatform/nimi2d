@@ -1,0 +1,408 @@
+import type { NimiAppScope } from '@nimiplatform/app-shell';
+import type {
+  NimiLocalAppFunctionTool,
+  NimiLocalAppTextMessage,
+  NimiLocalAppTextPart,
+  NimiLocalAppTextTurnItem,
+} from '@nimiplatform/sdk/app';
+import type {
+  AssistantMessage,
+  ImageContent,
+  JsonObject,
+  Message,
+  Model,
+  StreamFunction,
+  ToolCall,
+} from '@earendil-works/pi-ai';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
+import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { compile } from '@earendil-works/pi-schema';
+
+const slotId = 'director';
+class DirectorIssue extends Error {}
+const modelChanged = '制作模型已变更，请重新确认模型和费用。';
+
+function failureMessage(error: unknown) {
+  if (error instanceof DirectorIssue) return error.message;
+  const code = (error as { reasonCode?: string } | undefined)?.reasonCode;
+  switch (typeof code === 'string' && code.toLowerCase().replaceAll('_', '-')) {
+    case 'sdk-local-app-input-invalid':
+      return '这一步的制作记录或图片引用无效，请核对当前进度。';
+    case 'ai-config-revision-conflict':
+      return modelChanged;
+    case 'ai-text-behavior-unsupported':
+    case 'ai-media-option-unsupported':
+      return '当前模型不支持这一步的图片或工具。请在 Nimi 中更换视觉模型。';
+    case 'ai-tool-call-invalid':
+      return '模型给出的工具操作无效，本步未执行。请从上一步继续。';
+    case 'ai-provider-rate-limited':
+      return '制作服务暂时限流，请核对用量后再继续。';
+    case 'ai-provider-auth-failed':
+      return '请在 Nimi 中检查制作模型的连接凭据。';
+    default:
+      return '未能完成这一步，请在 Nimi 中核对模型状态和用量。';
+  }
+}
+
+export async function describeDirector(scope: NimiAppScope) {
+  scope.signal.throwIfAborted();
+  const config = await scope.client.aiConfig.get({ slotId }).catch(() => {
+    throw new DirectorIssue('暂时无法读取制作模型，请检查 Nimi 的连接。');
+  });
+  scope.signal.throwIfAborted();
+  const selected = config.effectiveSelections.find((s) => s.capabilityContract === 'text.generate');
+  const profile = selected?.capabilityProfile;
+  const resource = selected?.resource;
+  if (!resource || selected.state !== 'ready' || profile?.detail?.oneofKind !== 'text')
+    throw new DirectorIssue('请在 Nimi 中为原画制作选择能看图和调用工具的模型。');
+  const local = resource.oneofKind === 'local' ? resource.local : undefined;
+  const cloud = resource.oneofKind === 'cloud' ? resource.cloud.target : undefined;
+  const external = resource.oneofKind === 'external' ? resource.external.target : undefined;
+  const features = local?.configuredFeatures ?? cloud?.supportedFeatures ?? external?.supportedFeatures;
+  // Cloud text consumes source media. Local and external vision loadouts
+  // declare their image attachment capability under reference instead.
+  const images = profile.inputRoles.find(
+    (r) =>
+      (r.role === 'source' || (!cloud && r.role === 'reference')) &&
+      r.mediaKind === 'image' &&
+      r.carrierMode !== 'https_url_only' &&
+      (r.maxItems === undefined || r.maxItems >= 2) &&
+      (!r.acceptedMimeTypes.length || r.acceptedMimeTypes.includes('image/png')),
+  );
+  if (!features?.includes('input.image') || !images)
+    throw new DirectorIssue('当前模型无法对比原画和试作图。请选择支持多张 PNG 图片的模型。');
+  const tools = profile.detail.text.toolUse;
+  const modes = tools?.supportedToolChoiceModes;
+  if (
+    !tools?.supportsSync ||
+    !tools.supportsSingleCall ||
+    !tools.supportsToolResultRoundTrip ||
+    !tools.supportedToolSpecKinds.includes('function') ||
+    !(modes?.includes('required') || modes?.includes('auto'))
+  )
+    throw new DirectorIssue('当前模型无法使用制作工具并检查结果。请选择支持工具调用的视觉模型。');
+  return {
+    provider: local
+      ? '本机 · ' + local.label
+      : cloud
+        ? '云端 · ' + cloud.label
+        : '外部执行器 · ' + external!.displayName,
+    modelId: local?.loadoutRef ?? cloud?.target.modelId ?? external!.targetRef,
+    revision: config.revision,
+    selection: {
+      slotId,
+      expectedRevision: config.revision,
+      ...(local && selected.localLoadoutRevision
+        ? {
+            expectedLocalLoadoutRef: local.loadoutRef,
+            expectedLocalLoadoutRevision: selected.localLoadoutRevision,
+          }
+        : {}),
+    },
+    toolChoice: modes.includes('required') ? ('required' as const) : ('auto' as const),
+    images,
+    contextWindow: profile.contextWindowTokens,
+  };
+}
+export type DirectorChoice = Awaited<ReturnType<typeof describeDirector>>;
+
+type Picture = Extract<NimiLocalAppTextPart, { type: 'artifact-ref' }>;
+
+// The durable transcript stays intact. Older decisions are observations,
+// not assistant replies: never invent IDs or replay an old layer inventory.
+function observation(call: ToolCall, text: string, failed: boolean, needsParts: boolean) {
+  const reason = call.arguments.reason;
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* A tool can stop without a structured result. */
+  }
+  // A failed edit has no new layer table. Keep the last usable names and
+  // IDs alongside its preview so a correction does not have to guess them.
+  const parts =
+    needsParts && Array.isArray(data?.parts)
+      ? data.parts.flatMap((p: unknown) =>
+          Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string' ? [[p[0], p[1]]] : [],
+        )
+      : undefined;
+  return JSON.stringify({
+    tool: call.name,
+    reason: typeof reason === 'string' ? reason.slice(0, 160) : undefined,
+    take: Number.isSafeInteger(data?.take) ? data.take : undefined,
+    fitted: typeof data?.fitted === 'boolean' ? data.fitted : undefined,
+    focus: typeof data?.focus === 'string' ? data.focus : undefined,
+    times: Array.isArray(data?.times) ? data.times.filter(Number.isSafeInteger).slice(0, 6) : undefined,
+    parts,
+    failed,
+    error: failed && typeof data?.message === 'string' ? data.message.slice(0, 180) : undefined,
+  });
+}
+
+// Only the original and most recent visual evidence cross the model boundary.
+// A tool result itself only carries JSON. Its images need a following user turn.
+async function transcript(
+  messages: Message[],
+  attach: (image: ImageContent) => Promise<Picture | undefined>,
+) {
+  const output: NimiLocalAppTextMessage[] = [];
+  const system = getCurrentSystemPrompt(messages);
+  if (system.trim()) output.push({ role: 'system', text: system });
+  const visual = messages.filter(
+    (m) =>
+      (m.role === 'user' || m.role === 'toolResult') &&
+      Array.isArray(m.content) &&
+      m.content.some((c) => c.type === 'image'),
+  );
+  const original = visual.find((m) => m.role === 'user');
+  const latest = visual.at(-1);
+  const lastResult = messages.filter((m) => m.role === 'toolResult').at(-1);
+  const history: string[] = [];
+  function flushHistory() {
+    if (history.length) {
+      output.push({ role: 'user', text: '此前的制作记录（仅作参考）\n' + history.join('\n') });
+      history.length = 0;
+    }
+  }
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === 'system') continue;
+    if (message.role === 'assistant') {
+      if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+        history.push('模型请求未完成，请以最后一次实际工具结果为准。');
+        continue;
+      }
+      const items: NimiLocalAppTextTurnItem[] = [];
+      let call;
+      for (const c of message.content) {
+        if (c.type === 'text' && c.text) {
+          items.push({ type: 'output', output: { type: 'text', text: c.text } });
+        } else if (c.type === 'thinking' && c.thinkingSignature) {
+          items.push({
+            type: 'output',
+            output: { type: 'reasoning-continuity', carrier: JSON.parse(c.thinkingSignature) },
+          });
+        } else if (c.type === 'toolCall') {
+          call = c;
+          items.push({
+            type: 'output',
+            output: { type: 'tool-call', toolCall: { id: c.id, name: c.name, arguments: c.arguments } },
+          });
+        }
+      }
+      if (call) {
+        const result = messages[index + 1];
+        if (result?.role !== 'toolResult' || result.toolCallId !== call.id || result.toolName !== call.name)
+          throw new DirectorIssue('缺少上一步制作结果。请先核对当前进度。');
+        const text = result.content
+          .filter((c) => c.type === 'text')
+          .map((c) => c.text)
+          .join('\n');
+        const record = { toolName: call.name, result: { text }, isError: result.isError };
+        if (result !== lastResult) {
+          history.push(observation(call, text, result.isError, result === latest && !!lastResult?.isError));
+          continue;
+        }
+        items.push({ type: 'tool-result', toolResult: { toolCallId: call.id, ...record } });
+      }
+      flushHistory();
+      if (items.length) output.push({ role: 'assistant', text: '', turnItems: items });
+      continue;
+    }
+    if (message.role === 'toolResult' && message !== latest) continue;
+    flushHistory();
+    if (typeof message.content === 'string') {
+      if (message.content.trim()) output.push({ role: 'user', text: message.content });
+      continue;
+    }
+    const parts: NimiLocalAppTextPart[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text') {
+        if (message.role === 'user' && part.text) parts.push({ type: 'text', text: part.text });
+      } else if (message === original || message === latest) {
+        const image = await attach(part);
+        if (image) parts.push(image);
+      }
+    }
+    if (parts.length) output.push({ role: 'user', text: '', parts });
+  }
+  flushHistory();
+  return output;
+}
+
+export function createDirector(
+  scope: NimiAppScope,
+  choice: DirectorChoice,
+  beforeCall: (signal: AbortSignal) => Promise<void>,
+  afterCall: (usage: { input: number; output: number }, signal: AbortSignal) => Promise<void>,
+  available?: (name: string) => boolean,
+) {
+  const models = createModels();
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const selected: Model<'nimi'> = {
+    provider: 'nimi',
+    api: 'nimi',
+    id: choice.modelId,
+    name: choice.provider,
+    baseUrl: '',
+    input: ['text', 'image'],
+    reasoning: false,
+    contextWindow: choice.contextWindow ?? 0,
+    maxTokens: 4096,
+    cost,
+  };
+  let previous = new Map<string, Picture>();
+  let busy = false;
+  const stream: StreamFunction = (model, context, options) => {
+    const events = createAssistantMessageEventStream();
+    const signal = options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal;
+    const response: AssistantMessage = {
+      role: 'assistant',
+      api: selected.api,
+      model: selected.id,
+      provider: selected.provider,
+      stopReason: 'pending',
+      timestamp: Date.now(),
+      content: [],
+      usage: { ...cost, totalTokens: 0, cost: { ...cost, total: 0 } },
+    };
+    const step = async () => {
+      signal.throwIfAborted();
+      const current = await describeDirector(scope);
+      if (
+        model.id !== choice.modelId ||
+        current.modelId !== choice.modelId ||
+        current.revision !== choice.revision ||
+        current.selection.expectedLocalLoadoutRevision !== choice.selection.expectedLocalLoadoutRevision
+      )
+        throw new DirectorIssue(modelChanged);
+      const tools = getCurrentTools(context.messages)
+        .filter((tool) => !available || available(tool.name))
+        .map(({ name, description, parameters }) => ({
+          type: 'function' as const,
+          name,
+          description,
+          inputSchema: parameters as NimiLocalAppFunctionTool['inputSchema'],
+        }));
+      if (!tools.length) throw new DirectorIssue('本次制作没有可用工具。');
+      const pictures = new Map<string, Picture>();
+      const messages = await transcript(context.messages, async ({ data, mimeType }) => {
+        signal.throwIfAborted();
+        if (pictures.has(data)) return;
+        const rules = current.images;
+        if (rules.maxItems && pictures.size >= rules.maxItems)
+          throw new DirectorIssue('试作图张数超出当前模型的限制，请选择能同时查看更多图片的模型。');
+        if (
+          (mimeType !== 'image/png' && mimeType !== 'image/jpeg') ||
+          (rules.acceptedMimeTypes.length && !rules.acceptedMimeTypes.includes(mimeType))
+        )
+          throw new DirectorIssue('当前模型不支持这张图片的格式。请使用 PNG。');
+        let image = previous.get(data);
+        if (!image) {
+          const body = Uint8Array.from(atob(data), (s) => s.charCodeAt(0));
+          if (rules.maxItemBytes && body.length > rules.maxItemBytes)
+            throw new DirectorIssue('图片超过当前模型的输入上限，请缩小图片。');
+          const ref = await scope.client.ai.artifacts.uploadStream({ body, mimeType, signal });
+          image = { type: 'artifact-ref', mediaType: mimeType, artifactId: ref.artifactId };
+        }
+        pictures.set(data, image);
+        return image;
+      });
+      if (!pictures.size) throw new DirectorIssue('没有收到可供检查的图片，请重新选择原画。');
+      previous = pictures;
+      signal.throwIfAborted();
+      await beforeCall(signal).catch((e) => {
+        throw new DirectorIssue(e.message);
+      });
+      signal.throwIfAborted();
+      const { output, traceId } = await scope.client.ai.scenario.execute(
+        {
+          type: 'text-generate',
+          messages,
+          tools,
+          toolChoice: current.toolChoice,
+          maxTokens: options?.maxTokens ?? selected.maxTokens,
+        },
+        { signal, selection: choice.selection, timeoutMs: options?.timeoutMs ?? 120000 },
+      );
+      if (output.type !== 'text-generate')
+        throw new DirectorIssue('没有收到制作模型的回复，请核对本次用量。');
+      response.responseId = traceId;
+      const input = output.usage?.promptTokens ?? 0;
+      const count = output.usage?.completionTokens ?? 0;
+      Object.assign(response.usage, { input, output: count, totalTokens: input + count });
+      await afterCall({ input, output: count }, signal).catch((e) => {
+        throw new DirectorIssue(e.message);
+      });
+      signal.throwIfAborted();
+      if (output.finishReason === 'length')
+        throw new DirectorIssue('模型回复过长，未执行这一步。请缩小本次修改范围。');
+      if (output.finishReason === 'content-filter')
+        throw new DirectorIssue('模型未能处理本次内容，未执行这一步。');
+      const calls = output.items.filter((item) => item.type === 'tool-call');
+      if (calls.length > 1)
+        throw new DirectorIssue('模型同时提出多个操作，本步均未执行。请从上一步继续，每次只做一项修改。');
+      for (const item of output.items) {
+        if (item.type === 'tool-call') {
+          const call = item.toolCall;
+          const tool = tools.find((t) => t.name === call.name);
+          const args = call.arguments;
+          if (
+            !tool ||
+            !args ||
+            typeof args !== 'object' ||
+            Array.isArray(args) ||
+            !compile(tool.inputSchema).check(args)
+          )
+            throw new DirectorIssue('模型给出的工具或参数不符合要求，本步未执行。请从上一步继续。');
+          response.content.push({
+            type: 'toolCall',
+            name: call.name,
+            id: call.id,
+            arguments: args as JsonObject,
+          });
+        } else if (item.type === 'text') {
+          response.content.push(item);
+        } else if (item.type === 'reasoning-continuity') {
+          response.content.push({
+            type: 'thinking',
+            thinking: '',
+            redacted: true,
+            thinkingSignature: JSON.stringify(item.carrier),
+          });
+        }
+      }
+      response.stopReason = calls.length ? 'toolUse' : 'stop';
+      events.push({ type: 'done', reason: response.stopReason, message: response });
+    };
+    const start = async () => {
+      if (busy) throw new DirectorIssue('上一步制作仍在进行，请等待结果。');
+      busy = true;
+      try {
+        events.push({ type: 'start', partial: response });
+        await step();
+      } finally {
+        busy = false;
+      }
+    };
+    void start().catch((error) => {
+      response.content = [];
+      response.stopReason = signal.aborted ? 'aborted' : 'error';
+      response.errorMessage = signal.aborted ? '制作已停止。' : failureMessage(error);
+      events.push({ type: 'error', reason: response.stopReason, error: response });
+    });
+    return events;
+  };
+  models.setProvider({
+    id: selected.provider,
+    name: 'Nimi',
+    auth: {
+      apiKey: { name: 'Nimi', resolve: async () => (scope.signal.aborted ? undefined : { auth: {} }) },
+    },
+    getModels: () => [selected],
+    stream,
+    streamSimple: stream,
+  });
+  return { models, model: { provider: selected.provider, modelId: selected.id } };
+}

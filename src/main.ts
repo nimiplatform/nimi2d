@@ -78,6 +78,9 @@ function connect() {
       void artwork()
         .then((a) => a?.paint())
         .catch(report);
+    const takes = document.getElementById('takes')!;
+    takes.hidden = false;
+    takes.onclick = () => void artwork().then(a => a?.takes()).catch(report);
     const files = document.getElementById('imports') as HTMLInputElement;
     document.getElementById('open')!.onclick = () => {
       notice('选择一个 .nrig 工程，或同时选择动作工程 JSON 和原始 VRM。');

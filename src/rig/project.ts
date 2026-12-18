@@ -1,0 +1,54 @@
+import { importArtwork } from './artwork';
+import { matchBasis, start, type Basis, type Work } from './document';
+import { readRedraws, redrawPage, type Textures } from './redraw';
+import { structure, type Edit, type Page } from './rig';
+import { separateArtwork } from './separate';
+import { buildFigure, type Figure } from './stage';
+import { compareReference } from './visibility';
+
+export type Active = Work & {
+  basis: Basis;
+  textures: Textures;
+  page: Page;
+  figure: Figure;
+  original: Figure;
+  digest?: string;
+  saved?: number;
+};
+export function buildRevision(original: Figure, changes: Edit[], textures: Textures) {
+  const controls = structure(original.page, changes, original.structure);
+  return buildFigure(redrawPage(original.page, controls, textures), controls, original.basis);
+}
+
+export async function prepare(work: Work & { basis?: Basis }, digest?: string): Promise<Active> {
+  const page = await importArtwork(work.bytes, work.doc.kind, work.basis);
+  const original = buildFigure(
+    page,
+    structure(page, [], work.basis ? matchBasis(page, work.basis) : undefined),
+    work.basis,
+  );
+  const textures = await readRedraws(page, [...work.doc.past, ...work.doc.future]);
+  const figure = work.doc.past.length ? buildRevision(original, work.doc.past, textures) : original;
+  return {
+    ...work,
+    basis: original.basis,
+    page: figure.page,
+    textures,
+    figure,
+    original,
+    digest,
+    saved: digest ? work.doc.revision : undefined,
+  };
+}
+// A local guide and a generated guide use the same layers and the same
+// alignment checks. A mismatch leaves the supplied material untouched.
+export async function matchArtwork(guide: Active, source: HTMLCanvasElement) {
+  const review = compareReference(guide.figure, source);
+  // A missing binding is repairable after the ink transfer. Keep it on
+  // the draft and in the final checks instead of discarding the original.
+  if (guide.page.review?.length || review.length) return { review };
+  const psd = separateArtwork(guide.page, source);
+  if (!psd) return { review: ['部分原画无法与分层稿对齐，请检查轮廓和图层'] };
+  const work = await prepare(await start(psd, guide.doc.name, 'psd', guide.doc.generated));
+  return { work, review: compareReference(work.figure, source, guide.page) };
+}

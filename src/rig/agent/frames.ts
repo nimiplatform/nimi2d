@@ -1,0 +1,187 @@
+import { canvas, pixels, tint } from '../artwork';
+import { duration, poseMesh, sample, type Pose } from '../rig';
+import { Stage, type Figure } from '../stage';
+
+type Part = Figure['parts'][number];
+type Focus = 'all' | 'face' | 'chest';
+type LayerInfo = { id: string; name: string; role: string; bounds: [number, number, number, number] };
+
+// The compositor draws a clipped iris and its highlights with the white,
+// even when a later edit moved the eye as a group.
+export function inspectLayers(figure: Figure): LayerInfo[] {
+  return figure.parts.flatMap((part) =>
+    [part, ...(part.lens ?? [])].map(
+      ({ layer, joint }): LayerInfo => ({
+        id: layer.id,
+        name: layer.name,
+        role: joint.role,
+        bounds: [layer.x, layer.y, layer.w, layer.h],
+      }),
+    ),
+  );
+}
+
+function isolate(figure: Figure, ids: Set<string>): Figure {
+  const blank = canvas(1, 1);
+  const selected = ({ layer }: Part) => ids.has(layer.id);
+  const parts = figure.parts.map((part) => {
+    const visible = selected(part);
+    const { layer, lens } = part;
+    if (!lens) return visible ? part : { ...part, map: blank };
+    const children = lens.filter(selected);
+    if (visible && children.length === lens.length) return part;
+    if (!visible && !children.length) return { ...part, map: blank };
+
+    // Preserve the original eye mesh, lid and gaze. A selected child still
+    // needs its parent's alpha mask when the white itself is hidden.
+    const { width, height } = layer.texture;
+    const map = canvas(width, height);
+    const ctx = map.getContext('2d')!;
+    if (visible) {
+      const image = pixels(layer.texture);
+      for (const stain of figure.structure.stains)
+        if (stain.layers.includes(layer.id)) tint(image.data, width, height, layer, figure.page, stain);
+      ctx.putImageData(image, 0, 0);
+      ctx.globalCompositeOperation = 'source-atop';
+    }
+    ctx.scale(width / layer.w, height / layer.h);
+    for (const child of children) {
+      const { x, y, w, h } = child.layer;
+      ctx.drawImage(child.map, x - layer.x, y - layer.y, w, h);
+    }
+    if (!visible) {
+      ctx.resetTransform();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(layer.texture, 0, 0);
+    }
+    return { ...part, map };
+  });
+  return { ...figure, parts };
+}
+
+// Keep both shoulders and the moving wrists in one fixed view. Long sleeves
+// can hang to the feet, so the arms determine the bottom when available.
+function chestBounds(figure: Figure, poses: Pose[], view: Stage['view']) {
+  const { page, parts, structure } = figure;
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity,
+    wrist = -Infinity;
+  for (const { joint, layer, mesh } of parts) {
+    if (!['body', 'collar', 'arm', 'sleeve'].includes(joint.role)) continue;
+    for (const pose of poses) {
+      const xy = poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection);
+      for (let i = 0; i < xy.length; i += 2) {
+        left = Math.min(left, xy[i]);
+        right = Math.max(right, xy[i]);
+        top = Math.min(top, xy[i + 1]);
+        bottom = Math.max(bottom, xy[i + 1]);
+        if (joint.role === 'arm') wrist = Math.max(wrist, xy[i + 1]);
+      }
+    }
+  }
+  if (!(right > left && bottom > top)) throw new Error('没有可查看的肩袖或躯干图层');
+  if (wrist > top) bottom = wrist;
+  const margin = Math.max(right - left, bottom - top) * 0.05;
+  return {
+    x: ((left - margin) / page.w - view.x) / view.span,
+    y: ((top - margin) / page.h - view.y) / view.span,
+    w: (right - left + 2 * margin) / page.w / view.span,
+    h: (bottom - top + 2 * margin) / page.h / view.span,
+  };
+}
+
+// Stage.focus keeps the page aspect ratio. Crop excess space on a wide
+// canvas without pulling a face near the edge back to the page centre.
+function faceBounds(figure: Figure, view: Stage['view']) {
+  const { page, parts } = figure;
+  const face = parts.find((p) => p.joint.role === 'face')!.layer;
+  const side = 1.25 * Math.max(face.w, face.h);
+  const w = Math.min(1, side / (page.w * view.span));
+  const h = Math.min(1, (side * 1.25) / (page.h * view.span));
+  const cx = ((face.x + face.w / 2) / page.w - view.x) / view.span;
+  const cy = ((face.y + face.h / 2) / page.h - view.y) / view.span;
+  return { x: Math.max(0, Math.min(1 - w, cx - w / 2)), y: Math.max(0, Math.min(1 - h, cy - h / 2)), w, h };
+}
+
+export async function filmstrip(
+  figure: Figure,
+  focus: Focus,
+  times: number[],
+  layers?: string[],
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (
+    times.length < 3 ||
+    times.length > 6 ||
+    times.some((t) => !Number.isInteger(t) || t < 0 || t > duration)
+  )
+    throw new Error(`请选择 3 至 6 个时刻，范围是 0 至 ${duration} 毫秒`);
+  if (!['all', 'face', 'chest'].includes(focus)) throw new Error('未知的预览范围');
+  if (focus === 'face' && !figure.parts.some((p) => p.joint.role === 'face'))
+    throw new Error('没有可查看的脸部图层');
+  if (layers) {
+    const known = new Set(inspectLayers(figure).map((layer) => layer.id));
+    if (!layers.length || layers.some((id) => !known.has(id))) throw new Error('请选择工程中已有的图层');
+  }
+
+  const poses = times.map((t) => sample(figure.structure.motion, t));
+  const columns = times.length === 4 ? 2 : 3;
+  const rows = Math.ceil(times.length / columns);
+  const width = 1152 / columns;
+  const height = focus === 'chest' ? 344 : 476;
+  const sheet = canvas(1152, (height + 36) * rows);
+  const ctx = sheet.getContext('2d')!;
+  ctx.fillStyle = '#141a22';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  ctx.font = '600 18px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  // Resample at a consistent origin. Moving a fractional crop across the
+  // sheet can introduce rounding differences between identical poses.
+  const tile = canvas(width - 4, height - 2);
+  const frame = tile.getContext('2d')!;
+  frame.imageSmoothingQuality = 'high';
+  frame.fillStyle = '#485562';
+
+  const surface = canvas(1, 1);
+  const stage = new Stage(surface);
+  try {
+    stage.load(layers ? isolate(figure, new Set(layers)) : figure);
+    stage.focus(focus === 'face' ? 'face' : 'all');
+    const crop =
+      focus === 'chest'
+        ? chestBounds(figure, poses, stage.view)
+        : focus === 'face'
+          ? faceBounds(figure, stage.view)
+          : { x: 0, y: 0, w: 1, h: 1 };
+    const w = crop.w * surface.width,
+      h = crop.h * surface.height;
+    const scale = Math.min((width - 8) / w, (height - 4) / h);
+    for (const [index, pose] of poses.entries()) {
+      stage.draw(pose);
+      const row = Math.floor(index / columns);
+      const cells = Math.min(columns, times.length - row * columns);
+      const x = ((index % columns) + (columns - cells) / 2) * width;
+      const y = row * (height + 36);
+      // Fit the full region, then use any spare space for surrounding art.
+      // Clipping the source to the wrists would cut a long sleeve mid-tile.
+      frame.fillRect(0, 0, tile.width, tile.height);
+      frame.drawImage(
+        surface,
+        tile.width / 2 - (crop.x * surface.width + w / 2) * scale,
+        tile.height / 2 - (crop.y * surface.height + h / 2) * scale,
+        surface.width * scale,
+        surface.height * scale,
+      );
+      ctx.drawImage(tile, x + 2, y + 2);
+      ctx.fillStyle = '#f2f6fa';
+      ctx.fillText(times[index] + ' ms', x + width / 2, y + height + 24);
+    }
+  } finally {
+    stage.dispose();
+  }
+  const png = await new Promise<Blob>((resolve, reject) =>
+    sheet.toBlob((file) => (file ? resolve(file) : reject(new Error('无法生成对照图'))), 'image/png'),
+  );
+  return new Uint8Array(await png.arrayBuffer());
+}

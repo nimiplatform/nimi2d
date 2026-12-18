@@ -10,6 +10,7 @@ export const layout = `
   <div id="exports" popover>
     <button id="deliver" disabled>动画 · GLB<small>供其他播放器使用，保留动作和口型</small></button>
     <button id="carry" disabled>工程 · NRIG<small>包含原稿、绑定和可撤销的编辑记录</small></button>
+    <button id="sourceFile" disabled><span id="sourceKind"></span><small>用于绘图软件，不含后续编辑和动作</small></button>
   </div>
 </div>
 <aside class="column source-layers">
@@ -39,6 +40,11 @@ export const layout = `
     <input hidden type="file" id="file" accept=".svg,.psd,.nrig"/>
     <canvas id="canvas" hidden tabindex="-1" aria-label="原画画布"></canvas>
     <img id="comparison" alt="参考图" hidden/>
+    <img id="film" alt="当前候选的动作画面" hidden/>
+    <div id="filmViews" class="segments" hidden>
+      <button id="still" aria-pressed="false">原画</button>
+      <button id="frames" aria-pressed="true">试放画面</button>
+    </div>
     <div class="frame" id="frame" hidden></div>
   </div>
   <div class="playbar">
@@ -140,30 +146,41 @@ export const layout = `
     </section>
   </div>
   <section class="block" id="generate" hidden>
-    <h2>原画分层</h2>
+    <h2>让原画动起来</h2>
     <button id="choosePNG">选择 PNG 参考图</button>
     <input id="reference" hidden type="file" accept="image/png" aria-label="PNG 参考图" />
     <img id="preview" class="reference" hidden alt="待提交参考图" />
+    <textarea id="intent" placeholder="想让角色怎么动？例如，听到我说话时侧过头，轻轻眨一下眼。" maxlength="1600" rows="3" aria-label="制作要求"></textarea>
+    <div class="models"><span>看图和修正</span><nimi-model-pill slot-id="director"></nimi-model-pill>
+    <span>画分层稿</span><nimi-model-pill slot-id="illustrate"></nimi-model-pill></div>
+    <div class="row" id="allowance"><label for="rig-budget">用量上限</label>
+      <select id="budget" aria-label="用量上限"><option value="6">6 步 · 1 次绘图</option><option value="10" selected>10 步 · 2 次绘图</option><option value="16">16 步 · 3 次绘图</option></select>
+    </div>
+    <label id="autoChoice"><input id="auto" type="checkbox" /> 初次制作通过检查后自动保存并展示</label>
+    <p id="generationMode" hidden></p>
+    <p id="choice">制作模型会收到原画、要求和试作画面。绘图及审图都可能计费。</p>
+    <button id="verify">核对模型与费用</button>
+    <button id="send" class="primary" hidden>同意并开始制作</button>
+    <p id="job" role="status"></p>
+    <p id="usage" hidden></p>
+    <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
+    <button id="adopt" class="primary" hidden>打开候选工程</button>
+    <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
+    <details id="steps" hidden><summary>查看制作过程</summary><ol id="timeline"></ol></details>
+    <details id="takes"><summary>制作记录</summary>
+      <select id="runs" aria-label="制作记录"></select>
+      <button id="retrieve">查看已保存进度</button>
+      <button id="resume" hidden>继续制作</button>
+    </details>
     <section id="paired" hidden>
       <button id="chooseGuide">选择分层 SVG</button>
       <input hidden id="guide" type="file" accept=".svg,.svg.txt" aria-label="同构图的分层 SVG" />
       <p>已有同构图的分层稿？用它提取原画细节，文件留在本机。</p>
     </section>
-    <h2>让 AI 分层</h2>
-    <nimi-model-pill slot-id="illustrate"></nimi-model-pill>
-    <textarea id="intent" placeholder="可选，例如保留衣领上的刺绣" maxlength="1600" rows="2" aria-label="制作要求"></textarea>
-    <button id="verify">核对模型与费用</button>
-    <p id="choice">提交后，所选模型会收到参考图和制作要求。可能计费，取消后仍可能产生费用。</p>
-    <label id="autoChoice"><input id="auto" type="checkbox" /> 初次制作通过检查后自动保存并展示</label>
-    <p id="generationMode" hidden></p>
-    <div class="row"><button id="send" disabled>同意并生成</button><button id="stop" disabled>取消生成</button></div>
-    <details><summary>找回上次结果</summary>
+    <details><summary>找回原始分层稿</summary>
     <select id="history" aria-label="原请求"><option value="">选择原请求</option></select>
     <button id="find">按原请求查找</button></details>
     <button id="raw" hidden>下载 AI 原稿文本</button>
-    <button id="adopt" hidden>将候选作为新工程打开</button>
-    <p id="job" role="status"></p>
-    <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
   </section>
   </div>
   <div class="block" id="diagnostic" role="status" hidden>

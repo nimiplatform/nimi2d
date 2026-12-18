@@ -17,6 +17,11 @@ app_access:
   - agent.work
   - integration.provide
 ai_slots:
+  - slot_id: director
+    capability_contract: text.generate
+    label: Artwork direction
+    description: Inspect your approved artwork and motion previews to plan and refine a layered character.
+    required: false
   - slot_id: illustrate
     capability_contract: image.generate
     label: Character artwork

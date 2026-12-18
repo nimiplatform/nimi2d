@@ -55,7 +55,16 @@ function lensSource(part: Part, ink: Ink) {
 
 // A review flag prevents unattended adoption. Authors may intentionally use
 // partial figures, scarves or hidden features, so the review never deletes art.
-export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'>) {
+export type ExposedArea = {
+  ms: number;
+  layer: string;
+  base: string;
+  bounds: [number, number, number, number];
+};
+export function reviewFigure(
+  figure: Pick<Figure, 'page' | 'parts' | 'structure'>,
+  exposedAreas?: ExposedArea[],
+) {
   const {
     page,
     parts,
@@ -131,13 +140,40 @@ export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'
       }
       const count = new Uint32Array((parts.length + 1) * 4);
       let exposed = 0;
+      const gaps = new Map<number, number[]>();
       for (let i = 0; i < front.length; i++) {
         const key = front[i];
         count[key]++;
         if (!detail || !key || occupied[i] & face) continue;
         const role = parts[(key >> 2) - 1].joint.role;
-        if (role === 'white' || role === 'blink' || role === 'mouth' || role === 'lips') exposed++;
+        if (role === 'white' || role === 'blink' || role === 'mouth' || role === 'lips') {
+          exposed++;
+          if (!exposedAreas) continue;
+          const p = key >> 2,
+            box = gaps.get(p) ?? [w, h, 0, 0];
+          const x = i % w,
+            y = Math.floor(i / w);
+          box[0] = Math.min(x, box[0]);
+          box[1] = Math.min(y, box[1]);
+          box[2] = Math.max(x + 1, box[2]);
+          box[3] = Math.max(y + 1, box[3]);
+          gaps.set(p, box);
+        }
       }
+      if (exposed > 10 && exposedAreas)
+        for (const [p, [x, y, r, b]] of gaps) {
+          exposedAreas.push({
+            ms,
+            layer: parts[p - 1].layer.id,
+            base: head.id,
+            bounds: [
+              area.x + (x / w) * area.w,
+              area.y + (y / h) * area.h,
+              ((r - x) / w) * area.w,
+              ((b - y) / h) * area.h,
+            ].map(Math.round) as ExposedArea['bounds'],
+          });
+        }
       const seen = (role: Role, dir?: number, channel = 0) =>
         parts.reduce(
           (n, p, i) =>

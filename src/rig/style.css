@@ -267,6 +267,19 @@
   height: 100%;
   object-fit: contain;
 }
+.rig-workspace .viewport #rig-film { padding: 56px 12px 12px; }
+.rig-workspace #rig-filmViews {
+  position: absolute;
+  top: 13px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  background: #151619;
+  border-radius: 8px;
+}
+.rig-workspace #rig-filmViews button { padding: 6px 16px; }
 .rig-workspace .viewport .frame {
   position: absolute;
   border: 1px dashed var(--accent);
@@ -496,6 +509,20 @@
 .rig-workspace #rig-job:empty {
   display: none;
 }
+.rig-workspace .models {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+  color: var(--muted);
+}
+.rig-workspace #rig-generate :is(p,ol) { margin: 0; line-height: 1.5; }
+.rig-workspace #rig-generate ol { padding-inline-start: 19px; }
+.rig-workspace #rig-job { color: var(--accent); }
+.rig-workspace #rig-budget { margin-left: auto; }
+.rig-workspace #rig-paired { border-top: 1px solid var(--border); padding-top: 16px; }
+.rig-workspace #rig-generate .row:has(#rig-stop[hidden]) { display: none; }
+.rig-workspace #rig-generate button { min-height: 34px; }
 .rig-workspace #rig-swatch {
   flex: none;
   width: 24px;

@@ -14,7 +14,8 @@ const workPath = (id: string) => 'motion/partner-work/' + id + '/';
 const receiptPath = (r: Pick<PartnerReceipt, 'projectId' | 'workId'>) =>
   workPath(r.projectId) + r.workId + '.json';
 export const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-const decode = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+const decode = (bytes: Uint8Array): unknown =>
+  JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 
 export class Archive {
   constructor(private assets: Assets) {}
@@ -153,18 +154,19 @@ export class Archive {
   async forget(receipt: PartnerReceipt) {
     await this.assets.remove(receiptPath(receipt));
   }
-  private async write(
+  async write(
     relativePath: string,
     body: Uint8Array<ArrayBuffer>,
     expectedSha256?: string,
     preparedDigest?: string,
+    mediaType = 'application/json',
   ) {
     const digest = preparedDigest ?? 'sha256:' + (await sha256(body));
     try {
       const asset = await this.assets.write({
         relativePath,
         body,
-        mediaType: 'application/json',
+        mediaType,
         ...(expectedSha256 ? { expectedSha256 } : {}),
       });
       if (asset.sha256 !== digest) throw new Error('写入的工程内容不一致。');

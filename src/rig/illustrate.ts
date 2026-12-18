@@ -15,13 +15,6 @@ const prefix = 'rig/requests/';
 export const requestPath = (id: string) => prefix + id + '.json';
 const slotId = 'illustrate';
 const mime = 'image/svg+xml';
-const recipe = `Create one layered, editable SVG of the person in the reference. Keep the proportions, face, pose, and wardrobe.
-Transparent 864 by 1152 canvas. Front-facing full figure with visible separation of arms. Complete the skin behind the hair, eyes and mouth, neck under the chin, shoulders under sleeves and torso under clothes. Overlap the joints.
-Static path, rect, circle, ellipse, polygon, linearGradient, radialGradient and clipPath only. No styles, images, scripts, text, use or external URLs. Use presentation attributes. All visible marks must be under named g elements.
-Give each part a distinct id in back-to-front order: back_hair, leg_R, leg_L, arm_R, arm_L, sleeve_R, sleeve_L, body_inner, shirt, collar, ear_R, ear_L, face_base, eye_R_sclera, eye_R_iris, eye_R_highlight, eye_R_lashes, eye_L_sclera, eye_L_iris, eye_L_highlight, eye_L_lashes, brow_R, brow_L, nose, mouth_closed, hair_bangs. L means character's left, viewer's right.
-Add three opacity="0" alternate groups with actual aligned art for eye_R_closed, eye_L_closed and mouth_open. Never draw facial features on face_base. Keep neck skin separate from fabric.
-Additional art direction: `;
-
 const request = z.strictObject({
   id: z.uuid(),
   revision: z.string().min(1),
@@ -79,7 +72,7 @@ export async function submit(
   png: Blob,
   instruction: string,
   signal: AbortSignal,
-  onPersist: (r: Request) => void,
+  onPersist: (r: Request) => unknown,
 ) {
   const { storage, ai } = scope.client;
   if (choice.limit && png.size > choice.limit) throw new Error('参考图超过该模型的输入上限');
@@ -103,13 +96,13 @@ export async function submit(
     mediaType: 'application/json',
   });
   signal.throwIfAborted();
-  onPersist(r);
+  await onPersist(r);
   signal.throwIfAborted();
   const { job } = await ai.scenarioJobs.submit(
     {
       type: 'image-generate',
       inputs: [{ role: choice.role, mediaKind: 'image', ref: { artifactId: r.reference } }],
-      prompt: recipe + instruction,
+      prompt: instruction,
       negativePrompt: '',
       n: 1,
       size: choice.size,
@@ -243,11 +236,11 @@ export async function result(
   signal.throwIfAborted();
   if (pending(job)) {
     const id = job.jobId;
-    if (!id) throw jobIssue(job, '未取得分层回执，请从「找回上次结果」查找原请求。');
+    if (!id) throw jobIssue(job, '未取得分层回执，请从「找回原始分层稿」查找原请求。');
     let last = '';
     function observe(next: ArtworkJob) {
       signal.throwIfAborted();
-      if (next.jobId !== id) throw jobIssue(job, '分层回执不匹配，请从「找回上次结果」查找原请求。');
+      if (next.jobId !== id) throw jobIssue(job, '分层回执不匹配，请从「找回原始分层稿」查找原请求。');
       job = next;
       if (!pending(job)) return;
       const text = waiting(job);
@@ -278,7 +271,7 @@ export async function result(
   }
   signal.throwIfAborted();
   if (job.status === 'canceled') throw jobIssue(job, stopMessage(job));
-  if (pending(job)) throw jobIssue(job, '分层结果尚未确认，请从「找回上次结果」查找原请求。');
+  if (pending(job)) throw jobIssue(job, '分层结果尚未确认，请从「找回原始分层稿」查找原请求。');
   if (job.status !== 'completed') throw jobIssue(job);
   const primary = job.artifacts.find((a) => a.mimeType === mime && a.artifactRole !== 'preview');
   if (!primary) throw jobIssue(job, '未收到分层 SVG，请检查绘图模型的输出格式。');
