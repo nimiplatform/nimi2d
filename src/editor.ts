@@ -112,7 +112,8 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
-type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport };
+type RequestForm = { draft?: { text: string; workId?: string }; message: string; failed?: string };
+type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: RequestForm };
 
 export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved: () => void) {
   const archive = new Archive(scope.client.storage.assets);
@@ -129,7 +130,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     frame = 0,
     position = 0,
     opened = 0;
-  let task: AbortController | undefined;
+  const promptField = get<HTMLTextAreaElement>('prompt');
+  const forms = new Map<string, RequestForm>();
+  let task: { form: RequestForm; controller?: AbortController } | undefined;
   const candidateChecks: (() => void)[] = [];
   // Changes are immutable within a proposal. Keep the author's exclusions
   // when another clip is selected or an unrelated revision is committed.
@@ -137,7 +140,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
-  let checkingArchive = false;
+  let archiveCheck: 'reading' | 'failed' | undefined;
   const serve = createSuggestionReceiver(scope);
   let sharing: { controller: AbortController; ready: boolean } | undefined;
   let partners: readonly Partner[] = [];
@@ -382,7 +385,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     draft = undefined;
     selected = project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
-    session = { project, digest, body, model, support };
+    const form: RequestForm = forms.get(project.id) ?? { message: '' };
+    forms.set(project.id, form);
+    promptField.value = form.draft?.text ?? '';
+    session = { project, digest, body, model, support, form };
     selectedExpression = '';
     for (const preset of ['happy', 'aa'] as const) {
       input(preset).disabled = !support[preset];
@@ -392,7 +398,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('protect').disabled = !support.happy;
     button('addHappy').disabled = !support.happy;
     button('addAa').disabled = !support.aa;
-    checkingArchive = true;
+    archiveCheck = 'reading';
     input('auto').checked = false;
     viewed = undefined;
     enter();
@@ -411,18 +417,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       : body.warnings.join(' ');
     refresh();
     if (!get('motion').hidden) notice('已保存到本机');
-    if (!task) get('workState').textContent = '';
     try {
       for (const receipt of await archive.outstanding(project)) receipts.set(receipt.workId, receipt);
-      checkingArchive = false;
+      archiveCheck = undefined;
     } catch {
-      if (!scope.signal.aborted)
-        get('workState').textContent = '无法读取伙伴任务记录。请重开工程核对后再提交。';
+      archiveCheck = 'failed';
     }
     scope.signal.throwIfAborted();
     workControls();
     const pending = pendingWork();
-    if (!task && !checkingArchive && pending.length === 1) void ask(pending[0]).catch(report);
+    if (!task && !archiveCheck && pending.length === 1) void ask(pending[0]).catch(report);
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
@@ -1015,6 +1019,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       relaxSmile: input('protect').checked,
     });
   }
+  function requestHeading(source: string, text: string) {
+    const heading = document.createElement('strong');
+    heading.textContent = source;
+    if (!text) return heading;
+    const details = document.createElement('details'),
+      summary = document.createElement('summary'),
+      request = document.createElement('p');
+    details.className = 'request';
+    summary.append(heading, '　原始要求');
+    request.textContent = text;
+    details.append(summary, request);
+    return details;
+  }
   function candidates(append = false) {
     const p = session!.project;
     const panel = get('candidates');
@@ -1029,10 +1046,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         const key = p.id + '/' + c.id;
         const skipped = excluded.get(key) ?? new Set<number>();
         excluded.set(key, skipped);
-        const article = document.createElement('article'),
-          heading = document.createElement('strong');
-        heading.textContent = c.source + ' · ' + c.request;
-        article.append(heading);
+        const article = document.createElement('article');
+        article.append(requestHeading(c.source, c.request));
         const boxes = c.changes.map((op, i) => {
           const label = document.createElement('label'),
             description = document.createTextNode(''),
@@ -1134,27 +1149,39 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           await present(actual, !!viewed);
           message = '未能确认初次采用，已保留候选。';
         }
-      } else message += ' · 本地核对记录尚未移除。';
+      } else message += '本地核对记录尚未移除。';
     }
-    if (!scope.signal.aborted) get('workState').textContent = message;
+    return message;
+  }
+  function updateSubmit(pending = pendingWork()) {
+    button('submit').disabled =
+      !!viewed || !!task || !!archiveCheck || pending.length > 0 || !promptField.value.trim();
   }
   function workControls() {
+    if (!session) return;
     const pending = pendingWork();
-    if (session)
-      get('pending').textContent = task
-        ? '处理中'
-        : pending.length
-          ? '待核对'
-          : session.project.candidates.length
-            ? String(session.project.candidates.length)
-            : '';
-    button('submit').disabled = !!viewed || !!task || checkingArchive || pending.length > 0;
+    const here = task?.form === session.form;
+    get('workState').textContent =
+      archiveCheck === 'failed'
+        ? '无法读取伙伴任务记录。请重开工程核对后再提交。'
+        : task && !here
+          ? '正在处理另一个工程的请求。'
+          : session.form.message;
+    get('pending').textContent = here
+      ? '处理中'
+      : pending.length
+        ? '待核对'
+        : session.project.candidates.length
+          ? String(session.project.candidates.length)
+          : '';
+    button('cancel').hidden = !here || !task?.controller || task.controller.signal.aborted;
+    updateSubmit(pending);
     tracking.replaceChildren();
     if (task) return;
+    if (session.form.failed && !pending.length)
+      tracking.append(requestHeading('上次请求', session.form.failed));
     for (const receipt of pending) {
       const article = document.createElement('article');
-      const note = document.createElement('p');
-      note.textContent = '待核对 · ' + receipt.request;
       const row = document.createElement('div');
       row.className = 'row';
       row.style.flexWrap = 'wrap';
@@ -1172,46 +1199,56 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               return;
             scope.signal.throwIfAborted();
             await forget(receipt);
-            get('workState').textContent = '已停止本地跟踪。原任务结果未确认。';
+            if (session?.project.id === receipt.projectId)
+              session.form.message = '已停止本地跟踪。原任务结果未确认。';
             workControls();
           }),
         ),
       );
-      article.append(note, row);
+      article.append(requestHeading('待核对', receipt.request), row);
       tracking.append(article);
     }
   }
   async function ask(previous?: PartnerReceipt, cancel = false) {
-    if (!session || task || (!previous && (viewed || checkingArchive || pendingWork().length))) return;
-    const base = session.project;
+    if (!session || task || (!previous && (viewed || archiveCheck || pendingWork().length))) return;
+    const { project: base, form } = session;
     const before = position;
     const auto = !previous && input('auto').checked;
-    const prompt = previous?.request ?? get<HTMLTextAreaElement>('prompt').value.trim();
+    const prompt = previous?.request ?? promptField.value.trim();
     const agent = partners[select('partner').selectedIndex - 1];
     if (!previous && !agent) throw new Error('请先在 Nimi 中选择可用伙伴。');
     if (!prompt) throw new Error('请先输入希望伙伴修改的内容。');
+    // Keep the submitted revision separate from later typing, even if the
+    // author retypes the same words before a slow receipt arrives.
+    if (!previous) form.draft = { text: promptField.value };
+    else if (!form.draft) {
+      form.draft = { text: previous.request, workId: previous.workId };
+      promptField.value = previous.request;
+    }
+    const submitted = form.draft;
+    form.failed = undefined;
     let receipt = previous,
       tracked = false;
     const controller = new AbortController();
-    task = controller;
+    task = { form, controller: previous ? undefined : controller };
+    form.message = previous ? '正在核对原任务，不会重新提交。' : '正在提交建议请求…';
     workControls();
-    button('cancel').hidden = !!previous;
-    get('workState').textContent =
-      base.name + (previous ? ' · 正在核对原任务，不会重新提交。' : ' · 正在提交建议请求…');
     try {
       const candidate = previous
         ? await recoverPartner(scope, base, previous, cancel)
         : await askPartner(scope, agent, base, prompt, controller.signal, async (r) => {
             receipt = r;
+            submitted.workId = r.workId;
             receipts.set(r.workId, r);
             scope.signal.throwIfAborted();
-            get('workState').textContent = base.name + ' · 伙伴正在处理。你可以继续手动编辑。';
+            if (!controller.signal.aborted) form.message = '伙伴正在处理。你可以继续手动编辑。';
+            workControls();
             try {
               await archive.track(r);
               tracked = true;
             } catch {
-              if (!scope.signal.aborted)
-                get('workState').textContent = '任务已提交，核对记录暂时无法保存。请勿关闭 Studio。';
+              form.message = '任务已提交，核对记录暂时无法保存。请勿关闭 Studio。';
+              if (!scope.signal.aborted) workControls();
             }
           });
       scope.signal.throwIfAborted();
@@ -1229,16 +1266,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           validated: !!session && !session.body.limitations.length && !needsReview,
         });
         let initial: OpenProject | undefined;
+        let deferred = false;
         if (next !== open.project) {
           if (next.current !== open.project.current) {
             const saved = await archive.saveInitial(open, next, offer(open.project, candidate), untouched);
             next = saved.project;
             await present(saved, next.current === open.project.current);
-            if (saved.deferred) {
-              scope.signal.throwIfAborted();
-              get('workState').textContent = '伙伴任务结束 · ' + base.name + ' · 已保存候选';
-              return;
-            }
+            deferred = !!saved.deferred;
             if (next.current !== open.project.current) initial = saved;
           } else if (visible) await commit(next, true);
           else {
@@ -1247,41 +1281,36 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           }
         }
         scope.signal.throwIfAborted();
-        const result =
-          next === open.project
-            ? '已有记录'
-            : next.current === open.project.current
-              ? '已保存候选'
-              : '已保存本地版本';
-        if (receipt)
-          await finish(
-            receipt,
-            '伙伴任务结束 · ' + base.name + ' · ' + result + (needsReview ? '，请核对冲突项。' : ''),
-            initial,
-          );
+        const warning = receipt && !deferred ? await finish(receipt, '', initial) : '';
+        scope.signal.throwIfAborted();
+        form.message = '';
+        if (form.draft?.workId === candidate.id) {
+          form.draft = undefined;
+          if (visible) promptField.value = '';
+        }
+        if (visible && !get('motion').hidden && (initial || warning))
+          notice(warning || '已自动采用到本地', !!warning);
       });
     } catch (e) {
       if (scope.signal.aborted) return;
+      if (form.draft?.text.trim() !== prompt) form.failed = prompt;
       if (e instanceof PartnerBusy) {
-        const state = get('workState');
-        state.textContent = base.name + ' · ' + e.message;
-        if (before === position) state.scrollIntoView({ block: 'nearest' });
+        form.message = e.message;
+        if (before === position) {
+          workControls();
+          get('workState').scrollIntoView({ block: 'nearest' });
+        }
       } else if (e instanceof WorkEnded && receipt) {
-        await finish(receipt, base.name + ' · ' + e.message);
+        form.message = await finish(receipt, e.message);
       } else {
-        get('workState').textContent =
-          base.name +
-          (receipt
-            ? ' · 结果尚未确认。请在原工程核对，不会重新提交。'
-            : ' · 未取得任务回执。请核对伙伴与用量，没有自动重试。');
-        report(e);
+        form.message = receipt
+          ? '结果尚未确认。请核对原任务，不会重新提交。'
+          : '未取得任务回执。请核对伙伴与用量，没有自动重试。';
+        if (before === position && !get('motion').hidden) report(e);
       }
     } finally {
       task = undefined;
-      if (!scope.signal.aborted) {
-        button('cancel').hidden = true;
-        workControls();
-      }
+      if (!scope.signal.aborted) workControls();
     }
   }
   function bind() {
@@ -1479,14 +1508,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         download(p.name + '.vrma', exportMotion(body, p.bodySha256, p.current.motion, session!.support));
         notice('播放时请搭配原始角色文件。');
       });
+    promptField.oninput = () => {
+      if (session) session.form.draft = { text: promptField.value };
+      updateSubmit();
+    };
     get('ask').onsubmit = (e) => {
       e.preventDefault();
       void ask().catch(report);
     };
     button('cancel').onclick = () => {
-      task?.abort();
-      button('cancel').hidden = true;
-      get('workState').textContent = '已请求取消，正在核对结果。';
+      if (!task?.controller || task.form !== session?.form) return;
+      task.controller.abort();
+      task.form.message = '已请求取消，正在核对结果。';
+      workControls();
     };
   }
   bind();
@@ -1527,7 +1561,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       opened++;
       stopSharing();
       pause();
-      task?.abort();
+      task?.controller?.abort();
       trackSize.disconnect();
       stage?.close();
       session = undefined;

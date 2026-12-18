@@ -752,6 +752,24 @@ input[type='checkbox'] {
   border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+#suggest .request {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+#suggest .request summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+#suggest .request summary strong {
+  color: var(--text);
+  font-size: 13px;
+}
+#suggest .request p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  user-select: text;
+}
 #pending:not(:empty) {
   display: inline-block;
   margin-left: 6px;
