@@ -176,6 +176,7 @@ export function mountRigStudio(root: HTMLElement) {
       input('solo').checked ? part?.layer.id : undefined,
     );
     el('timecode').textContent = t + ' ms';
+    timeline.ariaValueText = t + ' 毫秒';
   }
   function seek(ms: number) {
     cancelAnimationFrame(frame);

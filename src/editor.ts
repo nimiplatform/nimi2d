@@ -190,7 +190,9 @@ export function createEditor(scope: NimiAppScope) {
     get('splitLabel').textContent = viewed ? '左 · 当前    右 · 对照' : '左 · 原版    右 · 当前';
     const f = stage.show(m, time, +input('happy').value, +input('aa').value, input('protect').checked, baseline);
     get('clock').textContent = seconds(time) + ' / ' + seconds(m.duration) + ' s';
-    input('scrub').value = String(time);
+    const scrub = input('scrub');
+    scrub.value = String(time);
+    scrub.ariaValueText = scrub.value + ' 毫秒';
     if (f)
       get('telemetry').textContent =
         '前倾 ' +
