@@ -119,6 +119,7 @@ for (const [tag, side] of [
   for (const [name, label] of [
     ['sclera', '眼白'],
     ['iris', '眼虹膜'],
+    ['lash', '眼睫毛'],
     ['lashes', '眼睫毛'],
     ['closed', '眼闭合'],
     ['highlight', '眼高光'],
@@ -707,6 +708,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('raise').onclick = () => commit({ kind: 'stack', layer: l.id, inFrontOf: behind.value });
     }
     el('sleeveNote').hidden = binding.role !== 'sleeve';
+    role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent =
+      binding.follow && binding.role === 'fixed' ? '配件' : roles.fixed;
     role.value = binding.role;
     role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
     const targets = followTargets(current.figure.structure, l.id);
