@@ -88,6 +88,82 @@ test('the same angle can conflict with both an edit and a locked gaze', () => {
   assert.equal(motion.locked.lean, 10);
 });
 
+test('a late blink insertion and hold may become exclusive without blocking the lean', () => {
+  const base = start(),
+    m = base.current.motion;
+  const [first, second] = m.blinks;
+  const c = makeSuggestion(base, 'Studio', 'lighter', [
+    { kind: 'lean', value: 5 },
+    { kind: 'insert', blink: makeBlink(930) },
+    { kind: 'hold', id: first.id, value: 140 },
+  ]);
+  const moved = edit(base, { ...m, blinks: [{ ...first, start: 600 }, second] }, 'move');
+  const saved = reopened(offer(moved, c));
+  const warnings = c.changes.map((op) => conflict(moved.current.motion, c, op, c.changes));
+  assert.equal(warnings[0], null);
+  assert.match(warnings[1]!, /600 ms/);
+  assert.match(warnings[2]!, /930 ms/);
+  assert.throws(() => preview(saved, c, [0, 1, 2]), /重叠/);
+  // If the inserted blink already overlaps on its own, keeping the
+  // requested hold cannot have caused the conflict.
+  const later = { ...m, blinks: [{ ...first, start: 700 }, second] };
+  assert.ok(conflict(later, c, c.changes[1], c.changes));
+  assert.equal(conflict(later, c, c.changes[2], c.changes), null);
+  for (const i of [1, 2]) {
+    const ids = [0, i];
+    const next = preview(saved, c, ids);
+    const accepted = reopened(decide(saved, c.id, ids, false));
+    assert.equal(next.lean, 5);
+    assert.equal(next.blinks[0].start, 600);
+    assert.equal(next.blinks[0].hold, i === 2 ? 140 : 60);
+    assert.equal(next.blinks.length, i === 1 ? 3 : 2);
+    assert.deepEqual(next.blinks.at(-1), second);
+    assert.deepEqual(accepted.current.motion, next);
+    const undone = travel(accepted, 'past');
+    assert.deepEqual(undone.current, moved.current);
+    assert.deepEqual(travel(undone, 'future').current.motion, next);
+  }
+});
+
+test('an insertion can depend on a shorter hold, even if listed before it', () => {
+  const p = start(),
+    m = p.current.motion;
+  const c = makeSuggestion(p, 'Studio', 'closer', [
+    { kind: 'insert', blink: makeBlink(700) },
+    { kind: 'hold', id: m.blinks[0].id, value: 30 },
+  ]);
+  assert.ok(conflict(m, c, c.changes[0]));
+  assert.equal(conflict(m, c, c.changes[0], c.changes), null);
+  const accepted = decide(offer(p, c), c.id, [0, 1], false);
+  assert.deepEqual(
+    accepted.current.motion.blinks.map((b) => b.start),
+    [440, 700, 2150],
+  );
+  assert.deepEqual(
+    offer(p, c, { initialRevision: 1, untouched: true, validated: true }).current.motion,
+    accepted.current.motion,
+  );
+});
+
+test('two late inserts can compete for the last available slot', () => {
+  const base = start();
+  const m = {
+    ...base.current.motion,
+    duration: 60000,
+    blinks: Array.from({ length: 78 }, (_, i) => makeBlink(500 * (i + 1))),
+  };
+  const p = edit(base, m, 'sequence');
+  const c = makeSuggestion(p, 'Studio', 'two more', [
+    { kind: 'insert', blink: makeBlink(41000) },
+    { kind: 'insert', blink: makeBlink(42000) },
+  ]);
+  const late = { ...m, blinks: [...m.blinks, makeBlink(40000)] };
+  for (const op of c.changes) {
+    assert.match(conflict(late, c, op, c.changes)!, /80/);
+    assert.equal(conflict(late, c, op, [op]), null);
+  }
+});
+
 test('late AI edits the selected blink by ID after insertion and respects a newer manual change', () => {
   const p = start(),
     m = p.current.motion,

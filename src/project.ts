@@ -3,6 +3,7 @@ import { z } from 'zod';
 const ms = z.int().min(0).max(60_000);
 const hold = ms.min(1).max(3000);
 const id = z.uuid();
+const blinkLimit = 80;
 const blink = z.strictObject({
   id,
   start: ms.min(1),
@@ -39,7 +40,7 @@ const motion = angles
   .extend({
     duration: ms.min(500),
     locked: angles.nullable(),
-    blinks: z.array(blink).min(1).max(80),
+    blinks: z.array(blink).min(1).max(blinkLimit),
     expressions: z.array(expression).max(160).optional(),
   })
   .superRefine((m, ctx) => {
@@ -242,7 +243,47 @@ export function makeSuggestion(
   motion.parse(changes.reduce(apply, base.current.motion));
   return candidate;
 }
-export function conflict(m: Motion, c: Suggestion, op: Patch): string | null {
+export function proposedBlink(m: Motion, op: Patch) {
+  if (op.kind === 'insert') return op.blink;
+  if (op.kind === 'hold') {
+    const current = m.blinks.find((b) => b.id === op.id);
+    if (current) return { ...current, hold: op.value };
+  }
+}
+
+const touches = (a: Blink, b: Blink) => a.start <= endOf(b) && b.start <= endOf(a);
+
+// A late insert and a retimed blink can fit separately but overlap together.
+// Conversely, shortening a hold can make room for an otherwise invalid insert.
+export function blinkIssue(m: Motion, op: Patch, selected: Patch[]): string | null {
+  if (op.kind !== 'hold' && op.kind !== 'insert') return null;
+  const blink = proposedBlink(m, op);
+  if (!blink) return '该眨眼已不存在。';
+  let total = m.blinks.length + 1;
+  for (const change of selected) {
+    const other = proposedBlink(m, change);
+    if (!other || other.id === blink.id) continue;
+    if (op.kind === 'insert' && change.kind === 'insert' && ++total > blinkLimit)
+      return `每段最多 ${blinkLimit} 次眨眼，请减少勾选的新增项。`;
+    // If one change is already invalid on its own, leave its neighbour usable.
+    if (
+      touches(blink, other) &&
+      !m.blinks.some(
+        (b) => (b.id === blink.id && touches(b, other)) || (b.id === other.id && touches(b, blink)),
+      )
+    )
+      return `与 ${other.start} ms 的眨眼重叠或相接，请二选一。`;
+    if (
+      op.kind === 'insert' &&
+      change.kind === 'hold' &&
+      m.blinks.some((b) => b.id === change.id && b.hold > change.value)
+    )
+      m = apply(m, change);
+  }
+  return motion.safeParse(apply(m, op)).success ? null : '与现在的动作重叠或超出片段。';
+}
+
+export function conflict(m: Motion, c: Suggestion, op: Patch, selected: Patch[] = []): string | null {
   const before = c.base.motion;
   if (op.kind === 'lean' || op.kind === 'nod') {
     if (m[op.kind] === op.value) return null;
@@ -256,7 +297,7 @@ export function conflict(m: Motion, c: Suggestion, op: Patch): string | null {
     if (target.hold !== before.blinks.find((b) => b.id === op.id)?.hold && target.hold !== op.value)
       return '你已手动调整这次闭合时长。';
   }
-  return motion.safeParse(apply(m, op)).success ? null : '与现在的动作重叠或超出片段。';
+  return blinkIssue(m, op, selected);
 }
 
 export function preview(p: Project, c: Suggestion, selected: number[]): Motion {
@@ -278,7 +319,7 @@ export function offer(
     p.current.id === c.base.id &&
     auto.untouched &&
     auto.validated &&
-    !c.changes.some((op) => conflict(p.current.motion, c, op))
+    !c.changes.some((op) => conflict(p.current.motion, c, op, c.changes))
   )
     return decide(
       next,
@@ -292,7 +333,7 @@ export function decide(p: Project, candidateId: string, selected: number[], allo
   const c = p.candidates.find((c) => c.id === candidateId);
   if (!c) throw new Error('找不到待审的候选。');
   const accepted = c.changes.filter((_, i) => selected.includes(i));
-  if (!allowConflict && accepted.some((op) => conflict(p.current.motion, c, op)))
+  if (!allowConflict && accepted.some((op) => conflict(p.current.motion, c, op, accepted)))
     throw new Error('请确认冲突项。');
   const next = accepted.length
     ? edit(p, preview(p, c, selected), '采用建议 · ' + c.source)

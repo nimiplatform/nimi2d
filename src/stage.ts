@@ -17,7 +17,7 @@ import {
   type ExpressionSupport,
 } from './motion';
 import type { Body } from './glb';
-import { conflict, type Motion, type Suggestion, type Preset } from './project';
+import { conflict, proposedBlink, type Motion, type Suggestion, type Preset } from './project';
 
 type Overlay = { happy: number; aa: number; relaxSmile: boolean };
 type Weights = Record<'blink' | Preset, number>;
@@ -45,6 +45,15 @@ export function headEffect(pose: ReturnType<typeof atTime>) {
   if (Math.abs(pose.headAssist) < 0.005) return '';
   const direction = pose.head < 0 ? '抬头' : '低头';
   return `相对躯干实际${direction} ${Math.abs(pose.head).toFixed(2)}°`;
+}
+
+export function lockedGaze(frame: ReturnType<typeof atTime>) {
+  const effect = headEffect(frame);
+  const error = Math.abs(frame.error);
+  return {
+    warning: !!effect || error > 0.1,
+    text: `已锁定 · 此刻偏离目标 ${error.toFixed(2)}°` + (effect ? ' · ' + effect : ''),
+  };
 }
 
 // Isolate the selected preset's own contribution, even when more than
@@ -138,21 +147,27 @@ export function reviewChanges(
   overlay: Overlay,
 ) {
   const missing = expressionIssue(vrm, body, motion);
-  const lean =
-    selected.map((i) => candidate.changes[i]).find((op) => op.kind === 'lean')?.value ?? motion.lean;
+  const choices = selected.map((i) => candidate.changes[i]);
+  const lean = choices.find((op) => op.kind === 'lean')?.value ?? motion.lean;
+  const blinks = new Map(motion.blinks.map((b) => [b.id, b]));
+  for (const choice of choices) {
+    const blink = proposedBlink(motion, choice);
+    if (blink) blinks.set(blink.id, blink);
+  }
   return candidate.changes.map((op) => {
-    const warning = conflict(motion, candidate, op);
+    const warning = conflict(motion, candidate, op, choices);
     if (warning || missing) return warning || missing;
     if (op.kind === 'nod') {
       const effect = headEffect(atTime(body, { ...motion, lean, nod: op.value }, motion.enter));
       if (effect) return `为保持注视，${effect}。请调整前倾或目标高度后对照。`;
     }
-    const blink =
-      op.kind === 'hold' ? motion.blinks.find((b) => b.id === op.id) : op.kind === 'insert' ? op.blink : null;
-    if (blink) {
-      const proposed = op.kind === 'hold' ? { ...blink, hold: op.value } : blink;
-      const m = { ...motion, blinks: [...motion.blinks.filter((b) => b.id !== blink.id), proposed] };
-      const start = blink.start + blink.close,
+    const proposed = proposedBlink(motion, op);
+    if (proposed) {
+      const m = {
+        ...motion,
+        blinks: [...blinks.values()].filter((b) => b.id !== proposed.id).concat(proposed),
+      };
+      const start = proposed.start + proposed.close,
         end = start + proposed.hold;
       const times = new Set([start, (start + end) / 2, end]);
       for (const e of m.expressions ?? []) {

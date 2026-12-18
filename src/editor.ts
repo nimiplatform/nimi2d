@@ -34,6 +34,7 @@ import {
   decide,
   preview,
   conflict,
+  blinkIssue,
   projectSchema,
   type Motion,
   type Project,
@@ -42,7 +43,15 @@ import {
   type PartnerReceipt,
   type Suggestion,
 } from './project';
-import { Stage, headEffect, loadModel, reviewChanges, expressionSupport, expressionReview } from './stage';
+import {
+  Stage,
+  headEffect,
+  lockedGaze,
+  loadModel,
+  reviewChanges,
+  expressionSupport,
+  expressionReview,
+} from './stage';
 import { Archive, encode, type OpenProject } from './storage';
 import { createSuggestionReceiver, receiveSuggestion } from './integration';
 
@@ -221,6 +230,14 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       input('protect').checked,
       baseline,
     );
+    // The locked eye curve keeps its own entry and return times. Report
+    // the displayed frame, including transient edits and the compared take.
+    if (m.locked) {
+      const { warning, text } = lockedGaze(f ?? atTime(session.body, m, time));
+      const gaze = get('gaze');
+      gaze.classList.toggle('warn', warning);
+      if (gaze.textContent !== text) gaze.textContent = text;
+    }
     get('clock').textContent = seconds(time) + ' / ' + seconds(m.duration) + ' s';
     const scrub = input('scrub');
     scrub.value = String(time);
@@ -951,19 +968,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       );
     else get('angles').querySelector('input[name="片段长度"]')?.closest('label')?.remove();
     input('lock').checked = !!m.locked;
-    const target = atTime(session.body, m, m.enter);
-    const effect = headEffect(target);
-    get('gaze').classList.toggle('warn', !!effect || (!!m.locked && Math.abs(target.error) > 0.1));
-    get('gaze').textContent =
-      (m.locked
-        ? '已锁定 · 视线偏离目标 ' + Math.abs(target.error).toFixed(2) + '°'
-        : '保持注视 · 眼球补偿 ' + target.required.toFixed(2) + '°') + (effect ? ' · ' + effect : '');
     tryGaze.hidden = !!viewed || !shareGaze(session.body, m);
-    if (gazeTrial) {
-      const prior = atTime(session.body, gazeTrial.base.motion, m.enter);
+    if (!m.locked) {
+      const target = atTime(session.body, m, m.enter);
+      const effect = headEffect(target);
+      get('gaze').classList.toggle('warn', !!effect);
       get('gaze').textContent =
-        `抬头 ${(prior.head - target.head).toFixed(1)}°，眼球上转 ${Math.abs(prior.required).toFixed(1)}° → ${Math.abs(target.required).toFixed(1)}°。` +
-        `注视偏差 ${Math.abs(target.error).toFixed(2)}°，眨眼时长不变。`;
+        '保持注视 · 眼球补偿 ' + target.required.toFixed(2) + '°' + (effect ? ' · ' + effect : '');
+      if (gazeTrial) {
+        const prior = atTime(session.body, gazeTrial.base.motion, m.enter);
+        get('gaze').textContent =
+          `抬头 ${(prior.head - target.head).toFixed(1)}°，眼球上转 ${Math.abs(prior.required).toFixed(1)}° → ${Math.abs(target.required).toFixed(1)}°。` +
+          `注视偏差 ${Math.abs(target.error).toFixed(2)}°，眨眼时长不变。`;
+      }
     }
     select('selectBlink').replaceChildren(
       ...m.blinks.map((b, i) => new Option('第 ' + (i + 1) + ' 次', b.id, false, b.id === selected)),
@@ -1021,7 +1038,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             description = document.createTextNode(''),
             check = document.createElement('input');
           check.type = 'checkbox';
-          check.checked = !skipped.has(i) && !conflict(current(), c, op);
+          check.checked = !skipped.has(i) && (op.kind === 'insert' || !conflict(current(), c, op));
           check.onchange = () => {
             if (viewed) show();
             checkEffects();
@@ -1034,9 +1051,17 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         let previous: (string | null | undefined)[] = [];
         function checkEffects() {
           const warnings = review(c, choices());
+          boxes.forEach(({ check }, i) => {
+            if (warnings[i] && warnings[i] !== previous[i]) check.checked = false;
+          });
+          // Recheck after excluding new warnings. A shorter hold may have
+          // been the only thing making room for a selected insertion.
+          const kept = choices().map((i) => c.changes[i]);
           boxes.forEach(({ check, description }, i) => {
-            const warning = warnings[i];
-            if (warning && warning !== previous[i]) check.checked = false;
+            const issue = blinkIssue(current(), c.changes[i], kept);
+            check.disabled = !!issue;
+            if (issue) check.checked = false;
+            const warning = issue ?? warnings[i];
             if (check.checked) skipped.delete(i);
             else skipped.add(i);
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');

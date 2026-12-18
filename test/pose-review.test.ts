@@ -10,20 +10,30 @@ import {
   VRMLookAtQuaternionProxy,
 } from '@pixiv/three-vrm-animation';
 import { inspectBody, parseGLB, sha256 } from '../src/glb';
-import { atTime, exportMotion, expressionAt } from '../src/motion';
+import { atTime, exportMotion, expressionAt, posturePreviewTime } from '../src/motion';
 import {
   createProject,
+  edit,
+  makeBlink,
   makeSuggestion,
   offer,
   pose,
   preview,
+  projectSchema,
   type Patch,
   makeExpression,
   withExpression,
   removeExpression,
   type Motion,
 } from '../src/project';
-import { loadModel, poseModel, reviewChanges, expressionSupport, expressionReview } from '../src/stage';
+import {
+  loadModel,
+  lockedGaze,
+  poseModel,
+  reviewChanges,
+  expressionSupport,
+  expressionReview,
+} from '../src/stage';
 
 // Node has no browser image decoder. Keep the VRM and all its geometry intact for skeletal and morph checks.
 async function loadGeometry(bytes: Uint8Array<ArrayBuffer>) {
@@ -44,6 +54,76 @@ async function loadGeometry(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 const sample = process.env.NIMI_TEST_VRM;
+test(
+  'a retimed pose reports the displayed eye direction on a locked candidate and after reopening',
+  { skip: !sample },
+  async () => {
+    const bytes = new Uint8Array(readFileSync(sample!));
+    const vrm = await loadGeometry(bytes),
+      body = inspectBody(bytes);
+    const p = createProject('Listening', await sha256(bytes)),
+      initial = p.current.motion;
+    const locked = edit(p, { ...initial, locked: pose(initial), enter: 325 }, 'lock then retime');
+    const suggestion = makeSuggestion(p, 'Studio', 'lighter', [{ kind: 'lean', value: 5 }]);
+    const comparison = preview(locked, suggestion, [0]);
+    const saved = edit(locked, comparison, 'lighter');
+    const reopened = projectSchema.parse(JSON.parse(JSON.stringify(saved))).current.motion;
+    const eyes = (['leftEye', 'rightEye'] as const).map((name) => vrm.humanoid.getRawBoneNode(name)!);
+    const center = () =>
+      eyes[0].getWorldPosition(new Vector3()).lerp(eyes[1].getWorldPosition(new Vector3()), 0.5);
+    poseModel(vrm, body, initial, 0, 0, 0, false);
+    const target = center().add(new Vector3(0, 0, 1.2));
+    const rest = eyes.map((eye) => eye.getWorldQuaternion(new Quaternion()).invert());
+    for (const take of [comparison, reopened]) {
+      for (const ms of [take.enter, posturePreviewTime(take), take.duration - 400, take.duration]) {
+        const frame = poseModel(vrm, body, take, ms, 0, 0, false);
+        assert.equal(frame.input, atTime(body, initial, ms).input);
+        const expected = target.clone().sub(center());
+        const hint = lockedGaze(frame);
+        const deviates = ms > take.enter && ms < take.duration;
+        assert.equal(hint.warning, deviates);
+        for (const [i, eye] of eyes.entries()) {
+          const direction = new Vector3(0, 0, 1).applyQuaternion(
+            eye.getWorldQuaternion(new Quaternion()).multiply(rest[i]),
+          );
+          const degrees = MathUtils.radToDeg(direction.angleTo(expected));
+          assert.ok(deviates ? degrees > 3 : degrees < 0.001);
+          assert.ok(hint.text.includes(degrees.toFixed(2) + '°'));
+        }
+      }
+    }
+  },
+);
+
+test('review measures the blink selection against the retimed eyelids', { skip: !sample }, async () => {
+  const bytes = new Uint8Array(readFileSync(sample!));
+  const vrm = await loadGeometry(bytes),
+    body = inspectBody(bytes);
+  const p = createProject('Listening', await sha256(bytes)),
+    m = p.current.motion;
+  const [first, last] = m.blinks;
+  const mix = { happy: 0, aa: 0, relaxSmile: false };
+  const c = makeSuggestion(p, 'Studio', 'lighter', [
+    { kind: 'lean', value: 5 },
+    { kind: 'insert', blink: makeBlink(930) },
+    { kind: 'hold', id: first.id, value: 140 },
+  ]);
+  const moved = { ...m, blinks: [{ ...first, start: 600 }, last] };
+  const warnings = reviewChanges(vrm, body, moved, c, [0, 1, 2], mix);
+  assert.equal(warnings[0], null);
+  assert.match(warnings[1]!, /600 ms/);
+  assert.match(warnings[2]!, /930 ms/);
+  for (const i of [1, 2]) assert.equal(reviewChanges(vrm, body, moved, c, [0, i], mix)[i], null);
+
+  // The old blink opened at 790 ms, exactly when the new one closes.
+  const longer = edit(p, { ...m, blinks: [{ ...first, hold: 135 }, last] }, 'linger');
+  const closer = makeSuggestion(longer, 'Studio', 'closer', [
+    { kind: 'insert', blink: makeBlink(700) },
+    { kind: 'hold', id: first.id, value: 30 },
+  ]);
+  assert.deepEqual(reviewChanges(vrm, body, longer.current.motion, closer, [0, 1], mix), [null, null]);
+});
+
 test('initial review measures reachable head pose and actual eyelid contribution', { skip: !sample }, async () => {
   const bytes = new Uint8Array(readFileSync(sample!));
   const body = inspectBody(bytes);
