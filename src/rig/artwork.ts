@@ -13,7 +13,7 @@ export function pixels(c: HTMLCanvasElement) {
   return c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
 }
 
-function checkExtent(w: number, h: number) {
+export function checkExtent(w: number, h: number) {
   if (
     !Number.isSafeInteger(w) ||
     !Number.isSafeInteger(h) ||

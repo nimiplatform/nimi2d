@@ -11,7 +11,7 @@ import { cutPart, CutIssue } from '../cut';
 import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
-import { makeRedraw } from '../redraw';
+import { makeRedraw, strokeFrame } from '../redraw';
 import { type Operation, type Layer, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
@@ -250,18 +250,31 @@ async function patch(
   mode: 'erase' | 'over' | 'behind',
 ) {
   const { w, h } = work.page;
-  const surface = canvas(w, h);
-  const context = surface.getContext('2d')!;
-  context.drawImage(target.texture, target.x, target.y, target.w, target.h);
   const stroke = new Path2D(path);
+  let extent;
+  if (mode !== 'erase') {
+    const surface = canvas(w, h);
+    surface.getContext('2d')!.fill(stroke);
+    extent = svgLayerBounds(pixels(surface), 1);
+    if (!extent) throw new ToolProblem('笔触没有落在画布内。');
+  }
+  const { box, width, height, left, top, sx, sy } = strokeFrame(target, extent);
+  const texture = canvas(width, height),
+    context = texture.getContext('2d')!;
+  const before = pixels(target.texture);
+  context.putImageData(before, left, top);
+  context.setTransform(sx, 0, 0, sy, left - target.x * sx, top - target.y * sy);
+  context.beginPath();
+  context.rect(0, 0, w, h);
+  context.clip();
   context.globalCompositeOperation =
     mode === 'erase' ? 'destination-out' : mode === 'behind' ? 'destination-over' : 'source-over';
   context.fillStyle = fill;
   context.fill(stroke);
-  const box = svgLayerBounds(pixels(surface), 1);
-  if (!box) throw new ToolProblem('这次修补会清空该图层。');
-  const texture = canvas(box.w, box.h);
-  texture.getContext('2d')!.drawImage(surface, -box.x, -box.y);
+  const after = pixels(texture);
+  if (!svgLayerBounds(after, 1)) throw new ToolProblem('这次修补会清空该图层。');
+  if (before.width === width && before.height === height && before.data.every((v, i) => v === after.data[i]))
+    throw new ToolProblem('这笔没有改变所选图层。请核对图层和笔触位置。');
   const settings = work.figure.structure.bindings.get(target.id)!;
   const painted = await makeRedraw({ ...target, ...box, texture }, target, settings, true, true);
   return revise(work, [painted]);

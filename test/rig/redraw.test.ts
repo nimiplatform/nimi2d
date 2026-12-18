@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareLayers, readRedraws, redrawPage, sameOutline, suggestedLayer } from '../../src/rig/redraw';
+import {
+  compareLayers,
+  readRedraws,
+  redrawPage,
+  sameOutline,
+  strokeFrame,
+  suggestedLayer,
+} from '../../src/rig/redraw';
 import { defaultMotion, type Layer, type Page, type Redraw, skeleton, structure } from '../../src/rig/rig';
 import { edit, start } from '../../src/rig/document';
 
@@ -14,6 +21,19 @@ function swatch(red: number, alpha: number) {
 }
 
 const sleeve: Layer = { id: 'p0', name: 'sleeve_L', x: 70, y: 30, w: 20, h: 25, texture: swatch(0, 255) };
+
+test('erasing a corner or painting inside a layer leaves the attachment frame and native sampling grid intact', () => {
+  const grid = { x: 11.25, y: 23.5, w: 37.5, h: 62 };
+  const layer = { ...sleeve, ...grid, texture: { width: 150, height: 124 } as HTMLCanvasElement };
+  const unchanged = { left: 0, top: 0, width: 150, height: 124, sx: 4, sy: 2, box: grid };
+  assert.deepEqual(strokeFrame(layer), unchanged);
+  assert.deepEqual(strokeFrame(layer, { x: 12, y: 27, w: 3, h: 6 }), unchanged);
+  const growth = strokeFrame(layer, { x: 8, y: 26, w: 43, h: 60 });
+  assert.deepEqual(growth.box, { x: 8, y: 23.5, w: 43, h: 62.5 });
+  assert.deepEqual([growth.left, growth.top, growth.width, growth.height], [13, 0, 172, 125]);
+  assert.equal(growth.box.x + growth.left / growth.sx, layer.x);
+  assert.throws(() => strokeFrame(layer, { x: 5, y: 8, w: 8192, h: 8192 }), /画布/);
+});
 const arm: Layer = { ...sleeve, id: 'p1', name: 'arm_L', x: 75, y: 40 };
 const other: Layer = { ...sleeve, id: 'p2', name: 'sleeve_R', x: 10 };
 const project: Page = { w: 100, h: 150, warnings: [], layers: [sleeve, arm, other] };

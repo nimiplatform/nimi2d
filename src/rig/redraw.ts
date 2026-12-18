@@ -1,15 +1,41 @@
-import { decodeCanvas, pixels } from './artwork';
+import { checkExtent, decodeCanvas, pixels } from './artwork';
 import { sha256 } from '../glb';
 import {
   structure,
   operations,
   type Binding,
+  type Box,
   type Edit,
   type Layer,
   type Page,
   type Redraw,
   type Structure,
 } from './rig';
+
+// A brush changes the paint, not the layer's attachment frame. Only
+// expand where new ink needs room, moving existing texels by whole steps.
+export function strokeFrame(layer: Layer, ink?: Box) {
+  const { x, y, w, h, texture } = layer;
+  const sx = texture.width / w,
+    sy = texture.height / h;
+  const pad = (n: number) => Math.max(0, Math.ceil(n));
+  const left = ink ? pad((x - ink.x) * sx) : 0,
+    top = ink ? pad((y - ink.y) * sy) : 0;
+  const right = ink ? pad((ink.x + ink.w - x - w) * sx) : 0,
+    bottom = ink ? pad((ink.y + ink.h - y - h) * sy) : 0;
+  const width = texture.width + left + right,
+    height = texture.height + top + bottom;
+  checkExtent(width, height);
+  return {
+    left,
+    top,
+    width,
+    height,
+    sx,
+    sy,
+    box: { x: x - left / sx, y: y - top / sy, w: w + (left + right) / sx, h: h + (top + bottom) / sy },
+  };
+}
 
 export function sameOutline(a: Layer, b: Layer) {
   if (
