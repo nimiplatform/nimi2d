@@ -9,7 +9,7 @@ import {
   structure,
   triangulate,
 } from '../../src/rig/rig';
-import { comparePixels, reviewFigure } from '../../src/rig/visibility';
+import { checkAlignment, comparePixels, reviewFigure } from '../../src/rig/visibility';
 import { start, edit } from '../../src/rig/document';
 import type { Figure } from '../../src/rig/stage';
 
@@ -99,6 +99,37 @@ test('a different silhouette and a large color replacement require comparison wi
   assert.match(comparePixels(source, ink(12, 12, 20)).join(), /颜色/);
   other.data.fill(0, 0, 12 * 6 * 4);
   assert.match(comparePixels(source, other).join(), /轮廓/);
+});
+
+test('a local colour cast under the eyes matters even when the silhouette and overall palette match', () => {
+  const source = ink(120, 140, 152),
+    candidate = ink(120, 140, 152);
+  const head = { x: 45, y: 20, w: 30, h: 36 };
+  const row = (y: number) => 4 * (y * source.width + 45);
+  for (let y = 39; y < 42; y++) for (let i = row(y); i < row(y) + 120; i += 4) candidate.data[i] = 91;
+  assert.deepEqual(comparePixels(source, candidate, head), []);
+  for (let y = 42; y < 50; y++) for (let i = row(y); i < row(y) + 120; i += 4) candidate.data[i] = 91;
+  assert.deepEqual(comparePixels(source, candidate), []);
+  assert.match(comparePixels(source, candidate, head).join(), /脸部底色/);
+  assert.match(comparePixels(source, candidate, { ...head, w: 2, h: 2 }).join(), /区域太小/);
+});
+
+test('symmetric feathering is harmless but displaced eye or lip ink cannot follow hidden alternate frames', () => {
+  const guide = art();
+  const next = art();
+  const lip = next.layers.find((l) => l.name === 'mouth_closed')!;
+  const eye = next.layers.find((l) => l.name === 'eye_L_sclera')!;
+  lip.x -= 3;
+  lip.w += 6;
+  eye.y += 1;
+  assert.equal(checkAlignment(guide, next), undefined);
+  lip.x += 5;
+  assert.match(checkAlignment(guide, next)!, /张口/);
+  lip.x -= 5;
+  eye.y -= 5;
+  assert.match(checkAlignment(guide, next)!, /闭眼/);
+  next.layers.splice(1, 1);
+  assert.match(checkAlignment(guide, next)!, /图层/);
 });
 
 test('an inward hand hidden behind clothing is reported separately from the upper arm', () => {

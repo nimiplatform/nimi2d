@@ -482,6 +482,30 @@
 .rig-workspace.empty.generating #rig-intro {
   display: none;
 }
+.rig-workspace #rig-paired:not([hidden]) {
+  display: grid;
+  gap: 9px;
+}
+.rig-workspace #rig-paired p {
+  margin: 0;
+}
+.rig-workspace #rig-generate h2:not(:first-child) {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.rig-workspace #rig-job:empty {
+  display: none;
+}
+.rig-workspace #rig-swatch {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+.rig-workspace #rig-canvas.picking {
+  cursor: crosshair;
+}
 
 .rig-workspace #rig-locate {
   color: var(--accent);

@@ -1,0 +1,175 @@
+type Pixels = { width: number; height: number; data: Uint8ClampedArray };
+
+// Paint on a flat matte often includes a few levels of colour noise.
+// Only a consistent perimeter can identify the background.
+const tolerance = 8;
+
+export function subjectPixels(
+  { width, height, data }: Pixels,
+  guide?: Uint8ClampedArray,
+): Uint8ClampedArray<ArrayBuffer> | null {
+  const count = width * height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    data.length !== count * 4
+  )
+    return null;
+  let least = 255,
+    most = 0,
+    visible = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    least = Math.min(least, data[i]);
+    most = Math.max(most, data[i]);
+    if (data[i] >= 16) visible++;
+  }
+  if (visible < count / 200) return null;
+  if (least < 255) return least < most ? new Uint8ClampedArray(data) : null;
+  if (width < 3 || height < 3) return null;
+
+  const edge: number[] = [];
+  for (let x = 0; x < width; x++) edge.push(x, count - width + x);
+  for (let y = 1; y < height - 1; y++) edge.push(y * width, (y + 1) * width - 1);
+  const median = (channel: number) =>
+    edge.map((p) => data[p * 4 + channel]).sort((a, b) => a - b)[edge.length >> 1];
+  const matte = [median(0), median(1), median(2)];
+  const contrast = (i: number, rgba = data) =>
+    Math.max(
+      Math.abs(rgba[i] - matte[0]),
+      Math.abs(rgba[i + 1] - matte[1]),
+      Math.abs(rgba[i + 2] - matte[2]),
+    );
+  const seeds = edge.filter((p) => contrast(p * 4) <= tolerance / 2);
+  if (seeds.length < edge.length * 0.9) return null;
+
+  // Four-connected fill preserves enclosed light fabric and eye highlights,
+  // including shapes that have only a one-pixel outline at the corners.
+  const result = new Uint8ClampedArray(data);
+  const queue = new Uint32Array(count);
+  const nearMatte = new Uint8Array(count);
+  const adjacent = (p: number, fn: (q: number) => void) => {
+    if (p % width) fn(p - 1);
+    if (p % width !== width - 1) fn(p + 1);
+    if (p >= width) fn(p - width);
+    if (p < count - width) fn(p + width);
+  };
+  let end = 0;
+  const visit = (p: number) => {
+    const i = p * 4;
+    if (nearMatte[p]) return;
+    const d = contrast(i);
+    // A second antialiased pixel can follow a very faint first sample.
+    // The faint sample extends the colour correction but stops the fill.
+    if (d <= tolerance * 4) nearMatte[p] = 1;
+    if (d > tolerance) return;
+    result[i] = result[i + 1] = result[i + 2] = result[i + 3] = 0;
+    queue[end++] = p;
+  };
+  for (const p of edge) visit(p);
+  for (let next = 0; next < end; next++) adjacent(queue[next], visit);
+  // A narrow frame or a nearly empty sheet gives no reliable silhouette.
+  if (end < count / 16) return null;
+
+  // A guide can distinguish trapped background between strands or limbs
+  // from painted highlights. Use its colours only with a matching silhouette.
+  if (guide && guide.length === data.length) {
+    let overlap = 0,
+      union = 0;
+    for (let i = 3; i < data.length; i += 4) {
+      const filled = guide[i] >= 128;
+      if (result[i] || filled) union++;
+      if (result[i] && filled) overlap++;
+    }
+    if (overlap > union * 0.7) {
+      const seen = new Uint8Array(count);
+      const alignmentRadius = Math.min(5, Math.ceil(Math.min(width, height) / 320));
+      const supportsPaint = (p: number, radius: number) => {
+        const x = p % width,
+          y = Math.floor(p / width);
+        for (let v = Math.max(0, y - radius); v <= Math.min(height - 1, y + radius); v++) {
+          for (let u = Math.max(0, x - radius); u <= Math.min(width - 1, x + radius); u++) {
+            const i = (v * width + u) * 4;
+            if (guide[i + 3] >= 128 && contrast(i, guide) < 48) return true;
+          }
+        }
+        return false;
+      };
+      const collect = (p: number) => {
+        if (seen[p] || !result[p * 4 + 3] || contrast(p * 4) > tolerance * 3) return;
+        seen[p] = 1;
+        queue[end++] = p;
+      };
+      for (let p = 0; p < count; p++) {
+        end = 0;
+        collect(p);
+        if (!end) continue;
+        let core = 0,
+          clear = 0;
+        for (let k = 0; k < end; k++) {
+          const q = queue[k];
+          if (contrast(q * 4) <= tolerance / 2) core++;
+          if (guide[q * 4 + 3] < 32) clear++;
+          adjacent(q, collect);
+        }
+        // For an opaque guide, allow only small gaps. The guide often
+        // fills those gaps with adjoining hair or fabric.
+        if (core < Math.max(3, end / 6)) continue;
+        if (clear < end / 2 && (end < 10 || end > overlap / 200)) continue;
+        // In a clear opening a wider search can cross the outline and
+        // mistake nearby skin or fabric for paint inside the opening.
+        const radius = clear >= end * 0.95 ? Math.min(2, alignmentRadius) : alignmentRadius;
+        if (queue.subarray(0, end).some((q) => supportsPaint(q, radius))) continue;
+        for (let k = 0; k < end; k++) {
+          const q = queue[k];
+          if (contrast(q * 4) <= tolerance) result.fill(0, q * 4, q * 4 + 4);
+          nearMatte[q] = 1;
+        }
+      }
+    }
+  }
+
+  let ink = 0;
+  for (let p = 0; p < count; p++) {
+    const i = p * 4;
+    if (!result[i + 3]) continue;
+    const d = contrast(i);
+    if (d <= tolerance) continue;
+    if (d >= tolerance * 3) ink++;
+    const x = p % width,
+      y = Math.floor(p / width);
+    if (
+      !(
+        nearMatte[p - width] ||
+        nearMatte[p + width] ||
+        (x && nearMatte[p - 1]) ||
+        (x + 1 < width && nearMatte[p + 1])
+      )
+    )
+      continue;
+
+    // Estimate coverage only when the edge colour lies between the matte
+    // and a stronger nearby stroke. Undo the matte before blending elsewhere.
+    let alpha = 1;
+    for (let row = Math.max(0, y - 2); row <= Math.min(height - 1, y + 2); row++) {
+      for (let col = Math.max(0, x - 2); col <= Math.min(width - 1, x + 2); col++) {
+        const j = (row * width + col) * 4;
+        const strength = contrast(j);
+        if (strength * alpha <= d) continue;
+        const ratio = d / strength;
+        if (matte.every((bg, c) => Math.abs(data[i + c] - bg - ratio * (data[j + c] - bg)) <= tolerance))
+          alpha = ratio;
+      }
+    }
+    if (alpha === 1) continue;
+    // Keep the recovered RGB in gamut on tinted backgrounds.
+    for (let c = 0; c < 3; c++) {
+      const delta = data[i + c] - matte[c];
+      if (delta) alpha = Math.max(alpha, delta / (delta > 0 ? 255 - matte[c] : -matte[c]));
+    }
+    for (let c = 0; c < 3; c++) result[i + c] = matte[c] + (data[i + c] - matte[c]) / alpha;
+    result[i + 3] = alpha * 255;
+  }
+  return ink >= count / 200 ? result : null;
+}

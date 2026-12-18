@@ -13,6 +13,8 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 
 ## Animate artwork
 
+To start with a PNG on a transparent or solid background, choose **从原画分层**. If you have a layered SVG of the same composition, use **选择分层 SVG** to extract the drawing locally. The SVG supplies closed eyes, the open mouth and details hidden behind other parts. Check the eyes, lips, collar and wrists in motion before saving. Keep both source files for further edits.
+
 Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.
 
 - Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
@@ -26,7 +28,7 @@ Studio runs without Cubism Core. Proprietary editor projects are unsupported.
 
 Use **建议** to send the instruction and motion parameters through Nimi to a companion. The model file stays local. Review suggestions individually. Only an explicitly requested first draft can apply automatically after all checks pass and while your working position remains unchanged. Review any gaze compensation that changes a requested head angle or expression mix that hides a blink. When receiving lean proposals from another app, share the project ID and revision only with authorized apps.
 
-**从原画分层** sends your PNG and instructions to a configured model that accepts a reference image and returns SVG. Submit only material you are authorized to share. Review generated layers and occlusions manually.
+If you need layers, choose a model under **让 AI 分层** that accepts a reference image and returns SVG. **同意并生成** sends the PNG and instructions to that model. Submit only material you are authorized to share. You can reuse the downloaded SVG text locally without another generation request.
 
 Cloud tasks can incur charges even if canceled. If a result is missing, reopen the motion project in the same session and choose **核对原任务**, or look up the previous request in the artwork panel. **停止跟踪** removes the local record only. The task may still run and incur charges.
 

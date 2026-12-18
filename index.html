@@ -45,7 +45,7 @@
                 <circle cx="10" cy="11" r="2" />
                 <path d="m4 22 6-6 3 3 6-7 6 7" />
               </svg>
-              <span>从原画分层<small>PNG · AI 辅助</small></span>
+              <span>从原画分层<small>PNG · 本地或 AI</small></span>
             </button>
           </div>
           <div class="row filter">
@@ -241,7 +241,7 @@
       </section>
       <section id="rig" hidden></section>
     </main>
-    <dialog id="dialog">
+    <dialog id="dialog" aria-labelledby="dialogTitle" aria-describedby="dialogBody">
       <form method="dialog">
         <h2 id="dialogTitle"></h2>
         <p id="dialogBody"></p>
@@ -250,9 +250,9 @@
         </div>
       </form>
     </dialog>
-    <dialog id="rename">
+    <dialog id="rename" aria-labelledby="renameTitle">
       <form method="dialog">
-        <h2>工程名称</h2>
+        <h2 id="renameTitle">工程名称</h2>
         <input type="text" maxlength="200" required aria-label="工程名称" />
         <div class="row">
           <span></span><button value="cancel" formnovalidate>取消</button

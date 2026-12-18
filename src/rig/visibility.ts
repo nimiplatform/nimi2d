@@ -1,5 +1,6 @@
 import { canvas, pixels } from './artwork';
-import { poseMesh, sample, type Box, type Role } from './rig';
+import { subjectPixels } from './foreground';
+import { center, classify, poseMesh, sample, type Box, type Page, type Role } from './rig';
 import { rasterize } from './seam';
 import type { Figure } from './stage';
 
@@ -190,7 +191,28 @@ export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'
   return [...(page.review ?? []), ...findings.values()];
 }
 
-export function comparePixels(reference: Ink, art: Ink) {
+// Closing the eyes reveals the guide's skin. A consistent tint there can be
+// quite visible even when almost all pixels on the sheet match. Sample the
+// cheeks below the eyes. Signed medians ignore isolated lines and shadows.
+function checkSkin(before: Ink, after: Ink, head: Box) {
+  const channels: number[][] = [[], [], []];
+  const x0 = Math.max(0, Math.round(head.x + head.w * 0.2));
+  const x1 = Math.min(before.width, Math.round(head.x + head.w * 0.8));
+  const y0 = Math.max(0, Math.round(head.y + head.h * 0.5));
+  const y1 = Math.min(before.height, Math.round(head.y + head.h * 0.85));
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const p = (y * before.width + x) * 4;
+      if (before.data[p + 3] < 128 || after.data[p + 3] < 128) continue;
+      for (let c = 0; c < 3; c++) channels[c].push(before.data[p + c] - after.data[p + c]);
+    }
+  }
+  if (channels[0].length < 12) return '脸部可比较的区域太小，请对照原画检查眼口';
+  if (channels.some((values) => Math.abs(values.sort((a, b) => a - b)[values.length >> 1]) > 24))
+    return '脸部底色与原画不同，闭眼或张口时可能露出色块';
+}
+
+export function comparePixels(reference: Ink, art: Ink, head?: Box) {
   let common = 0,
     union = 0,
     colors = 0;
@@ -210,12 +232,32 @@ export function comparePixels(reference: Ink, art: Ink) {
   const notes: string[] = [];
   if (!union || common / union < 0.8) notes.push('轮廓与参考图差异较大，请检查头身比例、服装和背景');
   if (common && colors / common > 0.18) notes.push('大面积颜色与参考图不同，请核对头发、肤色和服装');
+  if (head && !notes.length) {
+    const issue = checkSkin(reference, art, head);
+    if (issue) notes.push(issue);
+  }
   return notes;
 }
 
-// Compare at neutral in the source coordinate system. Do not stretch an
-// unrelated reference to fit the candidate, or retain its pixels in the work.
-export function compareReference(figure: Figure, reference: HTMLCanvasElement) {
+// The open mouth and closed lids are hidden in the PNG. They stay where
+// the guide placed them. Check the corresponding visible parts after the
+// new PSD has been trimmed and read back, before accepting a neutral match.
+export function checkAlignment(guide: Page, result: Page) {
+  for (const [i, part] of guide.layers.entries()) {
+    const next = result.layers[i];
+    if (!next || next.name !== part.name) return '提取后图层发生变化，请检查分层稿';
+    const role = classify(part.name);
+    if (role !== 'white' && role !== 'lips' && role !== 'eye') continue;
+    const [x, y] = center(part),
+      [u, v] = center(next);
+    if (Math.hypot(x - u, y - v) > Math.max(1.5, part.w * 0.15))
+      return role === 'lips' ? '唇线与分层稿错位，张口时可能跳动' : '眼睛与分层稿错位，闭眼时可能留下重影';
+  }
+}
+
+// Compare at neutral in the source coordinate system, before and after
+// transfer. An unrelated guide must not pass just because we copied the PNG.
+export function compareReference(figure: Figure, reference: HTMLCanvasElement, guidePage?: Page) {
   const { w, h } = figure.page;
   if (Math.abs((reference.width * h) / (reference.height * w) - 1) > 0.02)
     return ['参考图与分层稿的画布比例不同，请检查裁切和角色比例'];
@@ -229,5 +271,21 @@ export function compareReference(figure: Figure, reference: HTMLCanvasElement) {
     if (joint.role === 'blink' || joint.role === 'mouth') continue;
     ctx.drawImage(map, layer.x, layer.y, layer.w, layer.h);
   }
-  return comparePixels(before, pixels(plate));
+  const guide = pixels(plate);
+  const subject = subjectPixels(before, guide.data);
+  if (!subject) return ['无法可靠区分原画和背景，请使用透明或纯色背景并核对轮廓'];
+  const head = figure.parts.find((p) => p.joint.role === 'face')?.layer;
+  const notes = comparePixels(
+    { data: subject, width: before.width, height: before.height },
+    guide,
+    head && {
+      x: (head.x * plate.width) / w,
+      y: (head.y * plate.height) / h,
+      w: (head.w * plate.width) / w,
+      h: (head.h * plate.height) / h,
+    },
+  );
+  const drift = guidePage && checkAlignment(guidePage, figure.page);
+  if (drift) notes.push(drift);
+  return notes;
 }

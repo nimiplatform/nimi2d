@@ -25,6 +25,7 @@ import * as ai from './illustrate';
 import { layout } from './view';
 import { projects } from './shelf';
 import { compareReference, reviewFigure } from './visibility';
+import { separateArtwork } from './separate';
 import './style.css';
 
 function download(data: Uint8Array<ArrayBuffer>, name: string) {
@@ -89,6 +90,43 @@ function message(error: unknown) {
     return '请在 Nimi 中配置支持 SVG 的绘图模型';
   return error instanceof Error ? error.message : String(error);
 }
+
+// Only the part names in the drawing request have known meanings. Keep
+// custom artist labels and the underlying names used for matching intact.
+const partLabels = new Map([
+  ['back_hair', '后发'],
+  ['hair_bangs', '刘海'],
+  ['face_base', '脸部底色'],
+  ['body_inner', '身体底层'],
+  ['shirt', '上衣'],
+  ['collar', '领口'],
+  ['nose', '鼻子'],
+  ['mouth_closed', '闭嘴'],
+  ['mouth_open', '张嘴'],
+]);
+for (const [tag, side] of [
+  ['L', '左'],
+  ['R', '右'],
+]) {
+  for (const [name, label] of [
+    ['arm', '臂'],
+    ['sleeve', '袖'],
+    ['leg', '腿'],
+    ['brow', '眉'],
+    ['ear', '耳'],
+  ])
+    partLabels.set(name + '_' + tag, side + label);
+  for (const [name, label] of [
+    ['sclera', '眼白'],
+    ['iris', '眼虹膜'],
+    ['lashes', '眼睫毛'],
+    ['closed', '眼闭合'],
+    ['highlight', '眼高光'],
+  ])
+    partLabels.set('eye_' + tag + '_' + name, side + label);
+}
+
+const layerName = (name: string) => partLabels.get(name) ?? name;
 
 export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const studio = document.createElement('section');
@@ -174,6 +212,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let tool = 'bind';
   studio.classList.add('empty');
   function inspect(next: string) {
+    if (next !== 'layer') cancelSample();
     for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-pane]')) {
       b.setAttribute('aria-pressed', String(b.dataset.pane === next));
       el(b.dataset.pane!).hidden = b.dataset.pane !== next;
@@ -181,6 +220,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     studio.querySelector('.scroll')!.scrollTop = 0;
   }
   function editTool(next: string) {
+    if (next !== 'shadeTool' || !selected.size) cancelSample();
     tool = next;
     el('editTools').hidden = !selected.size;
     for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-tool]')) {
@@ -221,7 +261,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const t = timeline.valueAsNumber;
     stage.draw(
       sample(preview ?? figure.structure.motion, t),
-      input('wire').checked ? part?.layer.id : undefined,
+      input('wire').checked && !picking ? part?.layer.id : undefined,
       input('solo').checked ? part?.layer.id : undefined,
       !playing && !picking && !trial && !input('original').checked && !input('wire').checked
         ? part && selected.size === 1
@@ -295,6 +335,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   timeline.oninput = () => seek(timeline.valueAsNumber);
   for (const id of ['wire', 'solo']) input(id).onchange = () => draw();
   input('original').onchange = () => {
+    cancelSample();
     clearTrial();
     draw();
   };
@@ -304,8 +345,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     showRange();
   };
   input('compare').onchange = () => {
+    cancelSample();
     clearTrial();
     showReference();
+    describeShadeRange();
   };
   function showReference() {
     el('comparison').hidden = !input('compare').checked;
@@ -563,9 +606,26 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
   function describeShadeRange() {
-    const label = selected.size + ' 层 · ' + (rect ? '框内' : '全层') + (rgb ? ' · 已取色' : '');
-    el('selection').textContent = label + '。同层含皮肤时请框选布料或取色。';
-    button('apply').disabled = !selected.size;
+    const swatch = el('swatch');
+    swatch.hidden = !rgb;
+    if (rgb) {
+      const color = rgb.map((value) => Math.round(value * 255)).join(', ');
+      swatch.style.backgroundColor = 'rgb(' + color + ')';
+      swatch.title = 'RGB ' + color;
+    }
+    const scope = rect ? '框选范围' : '整层';
+    el('selection').textContent = picking
+      ? '在画布上点选颜色，按 Esc 取消。'
+      : '已选 ' +
+        selected.size +
+        ' 层 · ' +
+        scope +
+        (rgb ? ' · 只改相近颜色' : '。同层含皮肤时请框选布料或取色。');
+    button('sample').setAttribute('aria-pressed', String(picking));
+    button('sample').disabled = input('compare').checked;
+    viewport.classList.toggle('picking', picking);
+    button('clear').disabled = !picking && !rect && !rgb;
+    button('apply').disabled = !selected.size || picking || input('compare').checked;
   }
   function describeSelection() {
     describeShadeRange();
@@ -585,7 +645,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     editTool(selected.size > 1 ? 'shadeTool' : tool);
     button('none').disabled = !selected.size;
     el('part').textContent = l
-      ? l.name
+      ? layerName(l.name)
       : selected.size
         ? '已选 ' + selected.size + ' 层'
         : '在画布或左侧选择图层';
@@ -598,7 +658,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const options = visible.filter((p) => p.layer.id !== l.id).reverse();
       behind.replaceChildren(
         new Option('选择放在下方的图层', ''),
-        ...options.map(({ layer }) => new Option(layer.name, layer.id)),
+        ...options.map(({ layer }) => new Option(layerName(layer.name), layer.id)),
       );
       button('raise').disabled = true;
       behind.onchange = () => {
@@ -612,7 +672,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (binding.role === 'sleeve')
       slider(host, '袖型宽度', binding.width ?? 1, 0.7, 1.5, 0.05, (n) => {
         commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } });
-        status('已重算 ' + l.name + ' 的轮廓与绑定。请播放检查袖口和肩部。');
+        status('已重算' + layerName(l.name) + '的轮廓与绑定。请播放检查袖口和肩部。');
       });
     if (binding.role === 'sleeve')
       slider(host, '肩袖贴合', binding.attachment ?? 1, 0, 1, 0.05, (n) => {
@@ -835,7 +895,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function filterLayers() {
     const query = input('findLayer').value.trim().toLowerCase();
     for (const row of el('layers').querySelectorAll('label'))
-      row.hidden = !(row.textContent ?? '').toLowerCase().includes(query);
+      row.hidden = ![row.title, row.textContent ?? ''].some((name) => name.toLowerCase().includes(query));
   }
   input('findLayer').oninput = filterLayers;
   button('none').onclick = () => choose();
@@ -844,6 +904,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     select('insertRole').add(new Option(label, role));
   }
 
+  function cancelSample() {
+    if (!picking) return;
+    picking = false;
+    describeShadeRange();
+    status('');
+    draw();
+  }
+  studio.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.isComposing) cancelSample();
+  });
   function clearRange() {
     picking = false;
     rect = undefined;
@@ -853,7 +923,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     // Playing clears a static color range, but it does not change the target layer.
     describeShadeRange();
   }
-  button('clear').onclick = clearRange;
+  button('clear').onclick = () => {
+    clearRange();
+    status('');
+    draw();
+  };
   button('apply').onclick = () => {
     if (
       !rect &&
@@ -874,13 +948,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     });
   };
   button('sample').onclick = () => {
-    picking = true;
-    seek(0);
-    status('请点选要匹配的颜色。仅在已选图层和范围内生效。');
+    picking = !picking;
+    describeShadeRange();
+    if (playing) seek(timeline.valueAsNumber);
+    else draw();
+    status('');
   };
   input('crop').onchange = () => {
     if (input('crop').checked) {
       picking = false;
+      describeShadeRange();
       seek(0);
       status('在原始姿态上拖动框选布料。');
     } else {
@@ -929,6 +1006,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       picking = false;
       status('已取色');
       describeSelection();
+      draw();
     } else if (input('crop').checked) {
       seek(0);
       origin = coords(e);
@@ -956,6 +1034,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const resize = new ResizeObserver(showRange);
   resize.observe(viewport);
   const tabObserver = new MutationObserver(() => {
+    if (root.hidden) cancelSample();
     epoch++;
   });
   tabObserver.observe(root, { attributeFilter: ['hidden'] });
@@ -1015,6 +1094,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     inspect('animate');
     editTool('bind');
     input('compare').checked = input('original').checked = false;
+    describeShadeRange();
     select('focus').value = 'all';
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
@@ -1056,8 +1136,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         );
       const text = document.createElement('span');
       text.className = 'name';
-      text.textContent = l.name;
-      text.title = l.name;
+      text.textContent = layerName(l.name);
+      label.title = l.name;
       const part = document.createElement('small');
       part.textContent = roles[figure.structure.bindings.get(l.id)!.role];
       label.append(check, preview, text, part);
@@ -1189,7 +1269,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('title').onclick = () => nameProject(false);
   button('carry').onclick = () => {
     try {
-      if (current) download(pack(current), current.doc.name + '.nrig');
+      if (current) {
+        download(pack(current), current.doc.name + '.nrig');
+        status('已生成可继续编辑的 NRIG 工程。');
+      }
     } catch (e) {
       fail(e);
     }
@@ -1227,6 +1310,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       completedFor,
     );
     const auto = input('auto');
+    el('paired').hidden = !reference || !!current || !!jobAbort;
     el('autoChoice').hidden = !mode.initial;
     auto.disabled = !mode.initial || !!jobAbort;
     if (!mode.initial) auto.checked = false;
@@ -1291,11 +1375,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (candidate || raw) {
       button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
       candidate = raw = undefined;
-      job('先前的结果可从下方找回。');
-    }
+      job('之前的结果可在「找回上次结果」中打开。');
+    } else job('');
     input('auto').checked = false;
     if (reference) URL.revokeObjectURL(reference);
     reference = URL.createObjectURL(file);
+    updateGenerationMode();
     for (const id of ['preview', 'comparison']) el<HTMLImageElement>(id).src = reference;
     el('preview').hidden = !current;
     if (!current) {
@@ -1305,6 +1390,53 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('choosePNG').textContent = '更换 PNG 参考图';
     input('compare').parentElement!.hidden = false;
     input('compare').disabled = false;
+  };
+  // A local guide and a generated guide use the same layers and the same
+  // alignment checks. A mismatch leaves the supplied material untouched.
+  async function matchArtwork(guide: Active, source: HTMLCanvasElement) {
+    const review = compareReference(guide.figure, source);
+    if (guide.figure.issues.length || guide.page.review?.length || review.length) return { review };
+    const psd = separateArtwork(guide.page, source);
+    if (!psd) return { review: ['部分原画无法与分层稿对齐，请检查轮廓和图层'] };
+    const work = await prepare(await start(psd, guide.doc.name, 'psd', guide.doc.generated));
+    return { work, review: compareReference(work.figure, source, guide.page) };
+  }
+
+  button('chooseGuide').onclick = () => input('guide').click();
+  input('guide').onchange = () => {
+    const file = input('guide').files?.[0];
+    const png = input('reference').files?.[0];
+    input('guide').value = '';
+    if (!file || !png || current || jobAbort) return;
+    const place = epoch;
+    void run(async () => {
+      if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MiB');
+      button('chooseGuide').disabled = true;
+      job('正在按分层稿提取原画…');
+      try {
+        const name = png.name.replace(/\.png$/i, '').slice(0, 240);
+        const [bytes, source] = await Promise.all([file.arrayBuffer(), decodeCanvas(png)]);
+        const guide = await prepare(await start(new Uint8Array(bytes), name, 'svg'));
+        const { work, review } = await matchArtwork(guide, source);
+        if (current || jobAbort || lifetime.signal.aborted || input('reference').files?.[0] !== png) return;
+        if (epoch !== place) {
+          job('你已切换工作位置。需要继续时，请重新选择分层稿。');
+          return;
+        }
+        if (!work) {
+          job([...guide.figure.issues, ...(guide.page.review ?? []), ...review].join('。'));
+          return;
+        }
+        if (review.length) work.doc.referenceReview = review;
+        display(work, true);
+        job('已按分层稿提取原画。请检查转头、眼口和袖口后保存。', work.doc.id);
+      } catch (error) {
+        if (!current && !jobAbort && !lifetime.signal.aborted && input('reference').files?.[0] === png)
+          job('未能提取原画。' + message(error));
+      } finally {
+        button('chooseGuide').disabled = false;
+      }
+    });
   };
   button('verify').onclick = () =>
     void run(async () => {
@@ -1400,18 +1532,25 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       signal.throwIfAborted();
       candidate = await prepare(work);
       signal.throwIfAborted();
-      const referenceReview = source
-        ? compareReference(candidate.figure, source)
-        : ['原请求未重新读取参考图，请自行对照原画'];
+      let referenceReview = ['原请求未重新读取参考图，请自行对照原画'];
+      if (source) {
+        const matched = await matchArtwork(candidate, source);
+        signal.throwIfAborted();
+        if (matched.work) candidate = matched.work;
+        referenceReview = matched.review;
+      }
       if (referenceReview.length) candidate.doc.referenceReview = referenceReview;
       const review = [...candidate.figure.issues, ...referenceReview, ...reviewFigure(candidate.figure)];
       if (canShow() && !review.length) {
         candidate = await save(s, candidate, canShow);
         if (candidate.saved && canShow()) {
           display(candidate, true);
+          job(
+            '已保存「' + candidate.doc.name + '」本机初稿，请与参考图对照检查遮挡与比例。',
+            candidate.doc.id,
+          );
           candidate = undefined;
           button('redrawAi').hidden = button('adopt').hidden = true;
-          job('已保存「' + work.doc.name + '」本机初稿，请与参考图对照检查遮挡与比例。', work.doc.id);
           return;
         }
       }

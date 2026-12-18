@@ -37,7 +37,7 @@ export const layout = `
       <button id="png">选择 PNG 原画</button>
     </div>
     <input hidden type="file" id="file" accept=".svg,.psd,.nrig"/>
-    <canvas id="canvas" hidden aria-label="原画画布"></canvas>
+    <canvas id="canvas" hidden tabindex="-1" aria-label="原画画布"></canvas>
     <img id="comparison" alt="参考图" hidden/>
     <div class="frame" id="frame" hidden></div>
   </div>
@@ -94,7 +94,7 @@ export const layout = `
       <div class="tool" id="shadeTool" hidden>
       <p id="selection">选择图层或拖动框选。上衣可能和皮肤共层，请框选布料或取样。</p>
       <div id="shade"></div>
-      <div class="row"><button id="sample">在画面取色</button><button id="clear">取消范围</button></div>
+      <div class="row"><button id="sample" aria-pressed="false">在画面取色</button><span id="swatch" hidden></span><button id="clear">清除范围</button></div>
       <div id="tolerance"></div>
       <button id="apply">应用到所选图层</button>
 
@@ -141,10 +141,16 @@ export const layout = `
   </div>
   <section class="block" id="generate" hidden>
     <h2>原画分层</h2>
-    <nimi-model-pill slot-id="illustrate"></nimi-model-pill>
     <button id="choosePNG">选择 PNG 参考图</button>
     <input id="reference" hidden type="file" accept="image/png" aria-label="PNG 参考图" />
     <img id="preview" class="reference" hidden alt="待提交参考图" />
+    <section id="paired" hidden>
+      <button id="chooseGuide">选择分层 SVG</button>
+      <input hidden id="guide" type="file" accept=".svg,.svg.txt" aria-label="同构图的分层 SVG" />
+      <p>已有同构图的分层稿？用它提取原画细节，文件留在本机。</p>
+    </section>
+    <h2>让 AI 分层</h2>
+    <nimi-model-pill slot-id="illustrate"></nimi-model-pill>
     <textarea id="intent" placeholder="可选，例如保留衣领上的刺绣" maxlength="1600" rows="2" aria-label="制作要求"></textarea>
     <button id="verify">核对模型与费用</button>
     <p id="choice">提交后，所选模型会收到参考图和制作要求。可能计费，取消后仍可能产生费用。</p>
@@ -158,7 +164,6 @@ export const layout = `
     <button id="adopt" hidden>将候选作为新工程打开</button>
     <p id="job" role="status"></p>
     <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
-
   </section>
   </div>
   <div class="block" id="diagnostic" role="status" hidden>
