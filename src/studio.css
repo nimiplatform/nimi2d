@@ -677,7 +677,7 @@ input[type='checkbox'] {
 #properties .row h2 {
   margin: 0;
 }
-#properties :is(.row, label) {
+#properties :is(.row, label, .poseField) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -686,13 +686,13 @@ input[type='checkbox'] {
 #properties label {
   font-size: 13px;
 }
-#properties label > input:not([type='checkbox']) {
+#properties :is(label, .poseField) > input:not([type='checkbox']) {
   margin-left: auto;
   min-width: 0;
   width: 53%;
   font-variant-numeric: tabular-nums;
 }
-#properties label > span {
+#properties :is(label, .poseField) > span {
   width: 24px;
   font-size: 11px;
   color: var(--muted);
@@ -913,11 +913,11 @@ body:has(#motion:not([hidden]), #rig:not([hidden])) #top {
 #motion .laneNames div button + button:hover {
   color: var(--accent);
 }
-#properties #angles label:has([type='range']) {
+#properties #angles .poseField {
   display: grid;
   grid-template-columns: 54px minmax(32px, 1fr) 56px 12px;
 }
-#properties #angles label:has([type='range']) input {
+#properties #angles .poseField input {
   margin: 0;
   width: 100%;
 }
@@ -925,7 +925,7 @@ body:has(#motion:not([hidden]), #rig:not([hidden])) #top {
   height: 3px;
   cursor: ew-resize;
 }
-#properties #angles label:has([type='range']) input[type='number'] {
+#properties #angles .poseField input[type='number'] {
   text-align: right;
   padding: 6px;
 }

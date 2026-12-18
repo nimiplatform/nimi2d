@@ -6,6 +6,7 @@ import {
   atTime,
   exportMotion,
   expressionOverlap,
+  posturePreviewTime,
   unavailableExpression,
   type ExpressionSupport,
 } from './motion';
@@ -109,6 +110,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let selectedExpression = '';
   let selected = '',
     time = 0,
+    timelineChoice = 0,
     playing = false,
     frame = 0,
     position = 0,
@@ -183,9 +185,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     cancelAnimationFrame(frame);
     button('play').ariaLabel = button('play').textContent = '播放';
   }
-  function draw() {
+  function draw(preview?: Motion) {
     if (!session || !stage) return;
-    const m = viewed ?? current();
+    const m = preview ?? viewed ?? current();
     time = Math.min(time, m.duration);
     const baseline = input('split').checked
       ? viewed
@@ -222,9 +224,15 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         '°';
   }
   function seek(ms: number) {
+    timelineChoice++;
     pause();
     time = ms;
     draw();
+  }
+  function previewPosture(m: Motion) {
+    pause();
+    if (!timelineChoice) time = posturePreviewTime(m);
+    draw(m);
   }
   function play() {
     if (playing) {
@@ -232,6 +240,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       return;
     }
     if (!session) return;
+    timelineChoice++;
     const m = viewed ?? current();
     if (time >= m.duration) time = 0;
     playing = true;
@@ -329,6 +338,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     position++;
     opened++;
     time = 0;
+    timelineChoice = 0;
     selected = project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
     session = { project, digest, body, model, support };
@@ -397,13 +407,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     if (!get('motion').hidden) notice('已保存到本机');
   }
-  function update(fn: (m: Motion) => Motion, reason: string, ms?: number) {
-    const key = opened;
+  function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture') {
+    const key = opened,
+      cursor = timelineChoice;
     run(async () => {
       if (!session || key !== opened || viewed) return;
       try {
         await commit(edit(session.project, fn(current()), reason));
-        if (ms !== undefined) seek(ms);
+        if (cursor !== timelineChoice) return;
+        if (target === 'posture' && !timelineChoice) previewPosture(current());
+        else if (typeof target === 'number') seek(target);
       } catch (e) {
         refresh(true);
         if (e instanceof ZodError && e.issues[0].code === 'custom')
@@ -605,7 +618,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     const range = rule.minValue + '–' + rule.maxValue + (unit === 'ms' || unit === 'cm' ? ' ' : '') + unit;
     let control = section.querySelector<HTMLInputElement>(`input[name="${label}"]`);
     if (!control) {
-      const row = document.createElement('label'),
+      const row = document.createElement(previewAngle ? 'div' : 'label'),
         u = document.createElement('span');
       u.textContent = unit || range;
       if (!unit) u.style.width = 'auto';
@@ -616,6 +629,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       control.max = String(rule.maxValue);
       control.step = rule.isInt ? '1' : unit ? '0.1' : '0.01';
       control.title = range;
+      if (previewAngle) {
+        row.className = 'poseField';
+        control.ariaLabel = label + ' ' + unit;
+      }
       if (parent === 'expressionFields') control.setAttribute('aria-label', '表情' + label);
       row.append(label, control, u);
       section.append(row);
@@ -666,19 +683,12 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         control.before(rail);
       }
       rail.value = String(value);
+      rail.ariaValueText = rail.value + ' ' + unit;
       rail.oninput = () => {
         if (!stage || viewed) return;
-        const m = { ...current(), [previewAngle]: rail.valueAsNumber };
+        rail.ariaValueText = rail.value + ' ' + unit;
         control.value = rail.value;
-        seek(m.enter);
-        stage.show(
-          m,
-          m.enter,
-          +input('happy').value,
-          +input('aa').value,
-          input('protect').checked,
-          input('split').checked ? session!.project.original.motion : undefined,
-        );
+        previewPosture({ ...current(), [previewAngle]: rail.valueAsNumber });
       };
       rail.onchange = () => change(rail.valueAsNumber);
     }
@@ -801,7 +811,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         m[key],
         unit,
         numericFields.angles[key],
-        (v) => update((m) => ({ ...m, [key]: v }), label + '调整', current().enter),
+        (v) => update((m) => ({ ...m, [key]: v }), label + '调整', 'posture'),
         key === 'enter' || key === 'leave' ? undefined : key,
       );
     if (!m.locked)
@@ -1154,7 +1164,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       inspect('body');
       if (!viewed) {
         show();
-        seek(current().enter);
+        previewPosture(current());
       }
     };
     button('returnEdit').onclick = () => {
@@ -1246,7 +1256,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('play').onclick = play;
     button('stop').onclick = () => seek(0);
     input('scrub').oninput = () => seek(+input('scrub').value);
-    input('split').oninput = draw;
+    input('split').oninput = () => draw();
     for (const key of ['happy', 'aa', 'protect'])
       input(key).oninput = () => {
         draw();

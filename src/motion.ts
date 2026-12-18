@@ -9,6 +9,31 @@ function progress(p: Pose, duration: number, t: number) {
   return x * x * (3 - 2 * x);
 }
 
+// Prefer the longest open-eye interval at full pose. If a single blink
+// spans the entire hold, show its more fully posed open boundary.
+export function posturePreviewTime(m: Motion) {
+  const end = m.duration - m.leave;
+  let start = m.enter,
+    longest = -1,
+    preview = start;
+  function consider(stop: number) {
+    if (stop - start > longest) {
+      longest = stop - start;
+      preview = Math.round((start + stop) / 2);
+    }
+  }
+  for (const blink of m.blinks) {
+    if (blink.start > end) break;
+    const next = endOf(blink);
+    if (blink.start < m.enter && next > end)
+      return progress(m, m.duration, blink.start) >= progress(m, m.duration, next) ? blink.start : next;
+    consider(blink.start);
+    start = Math.max(start, next);
+  }
+  consider(end);
+  return preview;
+}
+
 // Work in normalized VRM space. The observer stays 1.2 m in front of the eyes at rest.
 function solve(body: Body, p: Pose, duration: number, t: number) {
   const eye = body.eye ?? body.head;

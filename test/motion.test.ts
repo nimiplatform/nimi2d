@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
 import { inspectBody, parseGLB, sha256 } from '../src/glb';
-import { atTime, exportMotion } from '../src/motion';
+import { atTime, exportMotion, posturePreviewTime } from '../src/motion';
 import { proposal } from '../src/partner';
 import {
   conflict,
@@ -25,6 +25,18 @@ import { Archive } from '../src/storage';
 
 const start = () => createProject('Listener', 'b'.repeat(64));
 const reopened = (p: unknown) => projectSchema.parse(JSON.parse(JSON.stringify(p)));
+
+test('posture preview chooses an open hold, or its nearest open boundary, without moving a blink', () => {
+  const m = start().current.motion;
+  const source = structuredClone(m);
+  assert.equal(posturePreviewTime(m), 1433);
+  // The whole steady pose fits inside a blink. The first open
+  // boundary has 440 / 500 pose progress, the last only 285 / 400.
+  const short = { ...m, enter: 500, duration: 1000, leave: 400, blinks: [m.blinks[0]] };
+  assert.equal(posturePreviewTime(short), 440);
+  assert.equal(posturePreviewTime({ ...short, enter: 650, leave: 330 }), 715);
+  assert.deepEqual(m, source);
+});
 
 test('numeric controls use the effective project bounds, independent of timing conflicts', () => {
   const p = start(),
