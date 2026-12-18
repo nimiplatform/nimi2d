@@ -1717,11 +1717,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     } else if (r.status === 'review') {
       const findings = r.findings ?? [];
       job(
-        r.needsFace
-          ? '已保留分层。眼睛和嘴唇还没分开，暂时无法导出动画。可以打开工程自己改，或让助手继续。'
-          : findings.length
-            ? '请先核对候选。' + findings[0]
-            : '请先核对候选，再决定是否保存。',
+        r.needsFace && r.originalEyes === 'closed'
+          ? r.opening
+            ? '已保留睁眼试稿。眼口尚未绑定，当前只能保存分层工程。'
+            : '分层已保留。原画中的双眼闭着，还需要睁眼时的画面才能制作注视动作。'
+          : r.needsFace
+            ? '已保留分层。眼睛和嘴唇还没分开，暂时无法导出动画。可以打开工程自己改，或让助手继续。'
+            : findings.length
+              ? '请先核对候选。' + findings[0]
+              : '请先核对候选，再决定是否保存。',
         undefined,
         r.result,
       );
@@ -1897,10 +1901,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ' / ' +
       r.maxDrawings +
       ' 次' +
-      (tokens ? ' · 已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '') +
       (r.missingUsage ? ' · ' + r.missingUsage + ' 次未返回用量' : '');
-    el('steps').hidden = !r.steps.length && !r.timings?.length;
-    el('timing').hidden = !r.timings?.length;
+    el('tokenUsage').textContent = tokens ? '已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '';
+    el('steps').hidden = !r.steps.length && !r.timings?.length && !tokens;
+    el('timing').hidden = !r.timings?.length && !tokens;
     el('callTimes').replaceChildren(
       ...(r.timings ?? []).map((t) => {
         const row = document.createElement('p');
@@ -1995,20 +1999,27 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
+    const needsDrawing = canRequestEyes(r);
     button('underpaint').textContent = r.needsFace ? '另建睁眼候选' : '检查并补画遮挡处';
     button('underpaint').hidden =
       !r.candidate?.fitted ||
       !!r.painting ||
       !!r.partition ||
-      (!!r.needsFace && !canRequestEyes(r)) ||
+      (!!r.needsFace && !needsDrawing) ||
       (r.waiting && !r.needsFace) ||
       r.id !== runs.value;
     button('newReview').hidden =
-      !r.candidate?.fitted || !!r.painting || (!r.waiting && r.status !== 'ready') || r.id !== runs.value;
+      !r.candidate?.fitted ||
+      !!r.painting ||
+      needsDrawing ||
+      (!r.waiting && r.status !== 'ready') ||
+      r.id !== runs.value;
     const resume = button('resume');
     resume.hidden =
       r.status === 'ready' ||
       r.waiting ||
+      (needsDrawing &&
+        (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')) ||
       (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
     resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
   }
@@ -2150,33 +2161,53 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
     const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
-    el('choice').textContent =
-      (seed && prior?.waiting ? '上次请求的云端结果未确认，仍可能计费。这是独立的新任务，费用另计。' : '') +
-      (seed === 'eyes'
-        ? '仅适合原稿双眼闭合的角色。补画睁眼时的样子，另存候选供你核对眼形和瞳色。'
-        : seed === 'occlusion'
-          ? '只补画被遮住的部分。另存候选，保留当前动作、绑定和原稿。'
-          : seed
-            ? '这次检查另存为新候选，原记录不会改变。'
-            : '') +
-      verified.director.provider +
-      ' 会查看原画、要求和动作画面，最多再调用 ' +
-      (seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0)) +
-      ' 次，每次最多等待 5 分钟，输出上限 ' +
-      verified.director.maxOutput.toLocaleString() +
-      ' 个 token。' +
-      (remaining > 0
-        ? verified.illustrator.provider +
-          (verified.illustrator.mask
-            ? ' 会收到原画、绘图要求和补画选区，最多再绘图 '
-            : ' 会收到原画和绘图要求，最多再绘图 ') +
-          remaining +
-          ' 次。' +
-          (verified.illustrator.mask && !seed && !prior?.restoreOnly
-            ? '双眼闭合时，可在此额度内补画睁眼特写。新增眼形和瞳色留给你确认。'
-            : '')
-        : '沿用已有分层，不重新绘图。') +
-      '请仅提交获准的素材。按服务实际用量计费，金额未知，停止后仍可能计费。';
+    const summary = el('choice');
+    summary.replaceChildren();
+    const note = (text: string, warn = false) => {
+      const p = document.createElement('p');
+      p.textContent = text;
+      if (warn) p.className = 'warn';
+      summary.append(p);
+    };
+    const limit = (name: string, n: number, model: string) => {
+      const p = document.createElement('p'),
+        title = document.createElement('strong');
+      title.textContent = name + ' · 最多 ' + n + ' 次';
+      p.append(title, model);
+      summary.append(p);
+    };
+    if (seed && prior?.waiting) note('上次云端结果未确认，仍可能计费。新任务会另计费用。', true);
+    if (seed === 'eyes') note('只为闭眼的原稿补画睁眼特写。另存候选，眼形和瞳色由你确认。');
+    else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
+    else if (seed) note('检查结果另存为新候选，原记录不变。');
+    limit(
+      '看图和修正',
+      seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0),
+      verified.director.provider,
+    );
+    if (remaining > 0) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
+    else note('沿用已有分层，不重新绘图。');
+    note(
+      '看图模型会收到原画、要求和试放画面。' +
+        (remaining > 0
+          ? seed === 'eyes'
+            ? '绘图模型只收到面部特写、眼部选区和要求。'
+            : verified.illustrator.mask
+              ? '绘图会发送原画、要求和局部选区。'
+              : '绘图会发送原画和要求。'
+          : ''),
+    );
+    if (remaining > 0 && verified.illustrator.mask && !seed && !prior?.restoreOnly)
+      note('闭眼原稿可能在额度内补画睁眼特写，新增眼形和瞳色由你确认。');
+    note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
+    const more = document.createElement('details'),
+      title = document.createElement('summary');
+    title.textContent = '每步执行上限';
+    more.append(
+      title,
+      '每次看图最多等待 5 分钟，输出上限 ' + verified.director.maxOutput.toLocaleString() + ' 个 token。',
+    );
+    summary.append(more);
     button('send').textContent =
       seed === 'eyes' && prior?.waiting
         ? '同意另计费用，新建睁眼候选'
@@ -2193,6 +2224,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('send').scrollIntoView({ block: 'nearest' });
   }
   button('verify').onclick = () => void run(() => verify(false));
+  button('cancelQuote').onclick = () => {
+    invalidate();
+    if (production) outcome(production.current);
+    const back = production?.current.needsFace ? button('underpaint') : button('resume');
+    if (!back.hidden) back.focus();
+    else if (!button('verify').hidden) button('verify').focus();
+  };
   button('resume').onclick = () => void run(() => verify(true));
   button('newReview').onclick = () => void run(() => verify(true, 'candidate'));
   button('underpaint').onclick = () =>

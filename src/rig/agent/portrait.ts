@@ -1,9 +1,10 @@
 import { canvas, pixels } from '../artwork';
-import { assertEyeOwnership } from './eye-ownership';
+import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import { classify, operations, type Box, type Layer, type Operation, type Point, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
 import { eyeLayers, irisLayers, mouthLayers, openedEyeLayers, restingLid } from './features';
+import { innerLid, lidStudyPixels } from './lid-bounds';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 
@@ -136,7 +137,7 @@ function portraitInput(work: Active, source: HTMLCanvasElement) {
   return { layer, crop, plate };
 }
 
-function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
+function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
   const marks = eyesSelection.safeParse(boxes);
   if (!marks.success) throw new SelectionProblem('请分别框住两只闭眼。');
   const { layer, crop, plate } = portraitInput(work, source);
@@ -216,6 +217,15 @@ function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeM
         );
       }
     };
+    const edited = () => ink.some((value, i) => value !== actual[i] || value !== displayed[i]);
+    return { area, side, name, allowed, edited, permits, check };
+  });
+  return { layer, plate, original, crop, regions };
+}
+
+function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
+  const { layer, plate, original, crop, regions: surfaces } = eyeSurfaces(work, source, boxes);
+  const regions = surfaces.map(({ area, side, name, permits, check }) => {
     let lid: Piece;
     try {
       lid = restingLid(plate, area, side);
@@ -227,6 +237,52 @@ function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeM
     return { area, side, lid, permits, check };
   });
   return { layer, plate, original, crop, regions };
+}
+
+// A read-only suggestion. The caller must explicitly choose the returned
+// normalized coordinates before they can become a drawing request.
+export function suggestLidBounds(
+  work: Active,
+  source: HTMLCanvasElement,
+  boxes: ClosedEyeMarks,
+): ClosedEyeMarks | undefined {
+  const parsed = eyesSelection.safeParse(boxes);
+  if (!parsed.success) return;
+  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
+  for (const mark of [boxes.viewerLeft, boxes.viewerRight]) {
+    const { w, h } = featureBox(crop, mark);
+    if (w * h > lidStudyPixels) return;
+  }
+  try {
+    const { plate, regions } = eyeSurfaces(work, source, boxes);
+    const proposed = parsed.data;
+    let changed = false,
+      curved = false;
+    for (const { area, side, allowed, edited } of regions) {
+      if (edited()) return;
+      const candidate = innerLid(plate, area, allowed, side);
+      if (!candidate) return;
+      // A nearly straight far lid is possible on a turned face. Two
+      // unresolved strokes give no evidence for proposing closed eyes.
+      if (candidate.arc > 0.5) curved = true;
+      const b = candidate.box;
+      const field = side === 'R' ? 'viewerLeft' : 'viewerRight';
+      const [t, l, d, r] = boxes[field];
+      if (b.w === area.w && b.h === area.h) continue;
+      proposed[field] = [
+        b.y === area.y ? t : Math.max(t, Math.ceil((1000 * (b.y - crop.y)) / crop.h)),
+        b.x === area.x ? l : Math.max(l, Math.ceil((1000 * (b.x - crop.x)) / crop.w)),
+        b.y + b.h === area.y + area.h ? d : Math.min(d, Math.floor((1000 * (b.y + b.h - crop.y)) / crop.h)),
+        b.x + b.w === area.x + area.w ? r : Math.min(r, Math.floor((1000 * (b.x + b.w - crop.x)) / crop.w)),
+      ];
+      changed = true;
+    }
+    if (!changed || !curved) return;
+    eyeOpeningMask(work, source, proposed);
+    return proposed;
+  } catch (error) {
+    if (!(error instanceof SelectionProblem)) throw error;
+  }
 }
 
 export function eyeOpeningMask(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
@@ -283,8 +339,7 @@ export async function openEyeEdits(
     try {
       const layers = openedEyeLayers(plate, fresh, lid, box, side, iris && featureBox(crop, iris));
       for (const part of layers) check(part);
-      assertEyeOwnership(work, layers);
-      parts.push(...layers);
+      parts.push(...assertEyeOwnership(work, layers));
     } catch (error) {
       if (!(error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message)))
         throw error;
@@ -416,6 +471,7 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
         }
       }
   }
+  const restoreEdge = protectFaceFill(level, out);
   let end = 0;
   for (let i = 0; i < level.length; i++) {
     if (level[i] !== 0 || out[4 * i + 3] !== 255) continue;
@@ -449,6 +505,7 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
           out[i * 4 + c] = indices.reduce((sum, n) => sum + out[n * 4 + c], 0) / indices.length;
     }
   const texture = canvas(w, h);
+  restoreEdge();
   texture.getContext('2d')!.putImageData(image, 0, 0);
   return { ...layer, texture };
 }
@@ -624,8 +681,7 @@ export async function featureEdits(
           throw new SelectionProblem('找不到原眼孔，请先检查眼白层。');
         cut = irisLayers(plate, eye, placement, side);
       } else continue;
-      assertEyeOwnership(work, cut);
-      parts.push(...cut);
+      parts.push(...assertEyeOwnership(work, cut));
     } catch (error) {
       if (!(error instanceof Error && /^(无法分清|需要完整)/.test(error.message))) throw error;
       missing.push(name + (hint ? 'Iris ' : ' ') + error.message);

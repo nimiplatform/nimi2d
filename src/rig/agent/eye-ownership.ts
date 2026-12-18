@@ -36,8 +36,24 @@ function hasPupil({ width, height, data }: ImageData) {
   return false;
 }
 
-/** Check one extracted eye before it can change the face underneath. */
-export function assertEyeOwnership(work: Active, layers: readonly Piece[]): void {
+// Never extend the face into a hole. Colour can travel under a feathered
+// edge to reach an interior pixel, but the edge itself stays as drawn.
+export function protectFaceFill(level: Int32Array, ink: Uint8ClampedArray) {
+  const rgba = new Uint32Array(ink.buffer, ink.byteOffset, level.length);
+  const edge = new Map<number, number>();
+  for (let i = 0; i < level.length; i++) {
+    if (level[i] >= 0) continue;
+    const alpha = ink[4 * i + 3];
+    if (!alpha) level[i] = 0;
+    else if (alpha !== 255) edge.set(i, rgba[i]);
+  }
+  return () => {
+    for (const [i, pixel] of edge) rgba[i] = pixel;
+  };
+}
+
+/** Check the complete cut before narrowing any paint to the face. */
+export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piece[] {
   const white = layers.find((p) => classify(p.name) === 'white');
   const iris = layers.find((p) => classify(p.name) === 'iris');
   const { parts } = work.figure;
@@ -45,7 +61,10 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): void
   const face = parts[index];
   const original = work.original.page.layers.find((p) => p.id === face?.layer.id);
   if (!white || !iris || !face || !original) throw new Error(outside);
-  const { x, y, w, h } = white;
+  const x = Math.min(...layers.map((p) => p.x)),
+    y = Math.min(...layers.map((p) => p.y)),
+    w = Math.max(...layers.map((p) => p.x + p.w)) - x,
+    h = Math.max(...layers.map((p) => p.y + p.h)) - y;
   const crop = canvas(w, h),
     ctx = crop.getContext('2d')!;
   const draw = (part: Layer, map: HTMLCanvasElement) => {
@@ -65,28 +84,62 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): void
     draw(layer, map);
   }
   const front = pixels(crop).data;
-  function check(part: Piece) {
-    const image = pixels(part.texture);
+  const aperture = pixels(white.texture),
+    pupil = pixels(iris.texture);
+  function sample(part: Piece, u: number, v: number) {
+    u -= part.x;
+    v -= part.y;
+    return u < 0 || v < 0 || u >= part.w || v >= part.h ? -1 : 4 * (u + v * part.w);
+  }
+  const check = (part: Piece) => {
+    const image = part === white ? aperture : part === iris ? pupil : pixels(part.texture);
+    const pigment = part === iris || classify(part.name) === 'light';
     let visible = 0,
-      total = 0;
+      total = 0,
+      clipped = false,
+      donor = -1;
+    const lightness = (i: number) => image.data[i] + 2 * image.data[i + 1] + image.data[i + 2];
     for (let v = 0; v < part.h; v++)
       for (let u = 0; u < part.w; u++) {
-        const alpha = image.data[4 * (v * part.w + u) + 3];
+        const i = 4 * (v * part.w + u);
+        const alpha = image.data[i + 3];
         if (!alpha) continue;
-        const col = part.x + u - x,
-          row = part.y + v - y;
-        if (col < 0 || row < 0 || col >= w || row >= h) throw new Error(outside);
-        const j = 4 * (row * w + col) + 3;
-        const support = Math.min(prior[j], current[j]) * (1 - front[j] / 255);
-        // Allow feathering and clipped corners on the opening. Solid iris
-        // pigment must never be borrowed from outside the face.
-        if (part === iris && alpha >= 128 && !support) throw new Error(outside);
+        const a = part.x + u,
+          b = part.y + v;
+        const j = 4 * ((b - y) * w + a - x) + 3;
+        const support = front[j] ? 0 : Math.min(prior[j], current[j]);
         visible += alpha * support;
         total += alpha;
+        if (pigment) {
+          const at = sample(white, a, b);
+          if (at < 0 || !aperture.data[at + 3] || !support) throw new Error(outside);
+          continue;
+        }
+        if (alpha > support) {
+          image.data[i + 3] = support;
+          clipped = true;
+        }
+        if (part !== white || support !== 255 || alpha !== 255) continue;
+        const k = sample(iris, a, b);
+        if ((k < 0 || !pupil.data[k + 3]) && (donor < 0 || lightness(i) > lightness(donor))) donor = i;
       }
     if (visible * 2 <= total * 255) throw new Error(outside);
-    return image;
-  }
-  check(white);
-  if (!hasPupil(check(iris))) throw new Error(line);
+    if (!clipped) return part;
+    if (part === white) {
+      // A formerly brightest sample can be outside the clipped opening.
+      // Rebuild only the covered backing from this eye's remaining white.
+      if (donor < 0) throw new Error(outside);
+      for (let i = 0; i < pupil.width * pupil.height; i++) {
+        if (pupil.data[4 * i + 3] !== 255) continue;
+        const k = sample(white, iris.x + (i % iris.w), iris.y + Math.floor(i / iris.w));
+        if (k >= 0) image.data.copyWithin(k, donor, donor + 3);
+      }
+    }
+    const texture = canvas(image.width, image.height);
+    texture.getContext('2d')!.putImageData(image, 0, 0);
+    return { ...part, texture };
+  };
+  const result = layers.map(check);
+  if (!hasPupil(pupil)) throw new Error(line);
+  return result;
 }

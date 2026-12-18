@@ -1,0 +1,149 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { eyeOpeningMask, featureBox, SelectionProblem, suggestLidBounds } from '../../src/rig/agent/portrait';
+import type { Active } from '../../src/rig/project';
+
+// Same-size document surfaces. Exercise the actual normalized selection
+// and mask code, including reading back just the marked pixels.
+function surface(width = 0, height = 0) {
+  let data = new Uint8ClampedArray(width * height * 4);
+  const place = (rgba: Uint8ClampedArray, w: number, h: number, x: number, y: number) => {
+    if (data.length !== image.width * image.height * 4)
+      data = new Uint8ClampedArray(image.width * image.height * 4);
+    for (let v = 0; v < h; v++)
+      for (let u = 0; u < w; u++) {
+        if (x + u < 0 || y + v < 0 || x + u >= image.width || y + v >= image.height) continue;
+        const i = 4 * (v * w + u);
+        if (rgba[i + 3]) data.set(rgba.subarray(i, i + 4), 4 * ((y + v) * image.width + x + u));
+      }
+  };
+  const image = {
+    width,
+    height,
+    getContext: () => ({
+      createImageData: (w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      getImageData: (x: number, y: number, w: number, h: number) => {
+        const copy = new Uint8ClampedArray(w * h * 4);
+        if (data.length)
+          for (let row = 0; row < h; row++) {
+            const start = 4 * ((y + row) * image.width + x);
+            copy.set(data.subarray(start, start + w * 4), row * w * 4);
+          }
+        return { width: w, height: h, data: copy };
+      },
+      putImageData: (p: ImageData, x: number, y: number) => place(p.data, p.width, p.height, x, y),
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        const black = new Uint8ClampedArray(w * h * 4);
+        for (let i = 3; i < black.length; i += 4) black[i] = 255;
+        place(black, w, h, x, y);
+      },
+      drawImage: (src: HTMLCanvasElement, x: number, y: number) => {
+        const c = src.getContext('2d')!.getImageData(0, 0, src.width, src.height);
+        place(c.data, c.width, c.height, x, y);
+      },
+    }),
+  };
+  return image as unknown as HTMLCanvasElement;
+}
+test.before(() =>
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => surface() },
+  }),
+);
+test.after(() => Reflect.deleteProperty(globalThis, 'document'));
+
+const size = { x: 0, y: 0, w: 64, h: 48 };
+const marks = { viewerLeft: [210, 126, 499, 499], viewerRight: [230, 657, 640, 906] };
+
+function portrait(kind = 'lid') {
+  const { w, h } = size;
+  const plate = surface(w, h),
+    front = surface(w, h);
+  const face = plate.getContext('2d')!.createImageData(w, h);
+  const hair = front.getContext('2d')!.createImageData(w, h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = 4 * (x + w * y);
+      const arc = Math.round(5 * (1 - ((x - 19) / 10) ** 2));
+      const near = x >= 9 && x <= 29 && Math.abs(y - (kind === 'brow' ? 20 - arc : 13 + arc)) <= 1;
+      const far = x >= 42 && x < 54 && Math.abs(y - (17 + Math.floor((x - 42) / 3))) <= 1;
+      face.data.set(kind !== 'blank' && (near || far) ? [23, 18, 31, 255] : [211, 158, 141, 255], i);
+      if (x >= (kind === 'blocked' ? 49 : 54)) hair.data.set([32, 19, 57, 255], i);
+    }
+  plate.getContext('2d')!.putImageData(face, 0, 0);
+  front.getContext('2d')!.putImageData(hair, 0, 0);
+  const layer = { id: 'p0', name: 'face', ...size, texture: plate };
+  const map = surface(w, h);
+  if (kind === 'manual') face.data.set([92, 51, 41, 255], 4 * (w * 18 + 47));
+  map.getContext('2d')!.putImageData(face, 0, 0);
+  const work = {
+    page: { ...size },
+    original: { page: { layers: [layer] } },
+    figure: {
+      structure: { bindings: new Map([['p0', { role: 'face' }]]) },
+      parts: [
+        { joint: { role: 'face' }, layer, map },
+        { joint: { role: 'hair' }, layer: { ...size, id: 'p1', texture: front }, map: front },
+      ],
+    },
+  } as unknown as Active;
+  return { work, plate };
+}
+
+test('a tall angled selection can shrink inside its own boundaries without crossing hair or moving the other eye', () => {
+  const { work, plate } = portrait();
+  const entered = structuredClone(marks);
+  assert.throws(() => eyeOpeningMask(work, plate, entered), SelectionProblem);
+  const suggestion = suggestLidBounds(work, plate, entered);
+  assert.ok(suggestion);
+  assert.deepEqual(entered, marks);
+  assert.deepEqual(suggestion.viewerLeft, marks.viewerLeft);
+  const [top, left, bottom, right] = suggestion.viewerRight;
+  assert.ok(
+    top >= marks.viewerRight[0] &&
+      left >= marks.viewerRight[1] &&
+      bottom <= marks.viewerRight[2] &&
+      right <= marks.viewerRight[3],
+  );
+  const mask = eyeOpeningMask(work, plate, suggestion);
+  const data = mask.getContext('2d')!.getImageData(0, 0, 64, 48).data;
+  const bounds = Object.values(suggestion).map((q) => featureBox(size, q));
+  let found = 0;
+  for (let y = 0; y < 48; y++)
+    for (let x = 0; x < 64; x++) {
+      const value = data[(y * 64 + x) * 4];
+      const allowed = bounds.some((b) => x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h);
+      assert.equal(value, allowed ? 255 : 0);
+      if (value) {
+        assert.ok(x < 54);
+        found++;
+      }
+    }
+  assert.ok(found > 0);
+  assert.equal(suggestLidBounds(work, plate, suggestion), undefined);
+});
+
+test('blank skin, a brow, overwritten paint, an obstructed centre and overlapping eyes cannot produce a suggestion', () => {
+  for (const kind of ['blank', 'brow', 'manual', 'blocked']) {
+    const { work, plate } = portrait(kind);
+    assert.equal(suggestLidBounds(work, plate, marks), undefined, kind);
+  }
+  const { work, plate } = portrait();
+  assert.equal(suggestLidBounds(work, plate, { ...marks, viewerLeft: marks.viewerRight }), undefined);
+  assert.equal(suggestLidBounds(work, plate, { ...marks, viewerRight: [0, 800, 0, 850] }), undefined);
+  const huge = portrait();
+  Object.assign(huge.work.page, { w: 4096, h: 4096 });
+  Object.assign(huge.work.figure.parts[0].layer, { w: 4096, h: 4096 });
+  assert.equal(
+    suggestLidBounds(huge.work, huge.plate, {
+      viewerLeft: [0, 0, 900, 450],
+      viewerRight: [0, 550, 900, 999],
+    }),
+    undefined,
+  );
+});

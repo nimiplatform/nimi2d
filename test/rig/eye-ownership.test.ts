@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertEyeOwnership } from '../../src/rig/agent/eye-ownership';
+import { assertEyeOwnership, protectFaceFill } from '../../src/rig/agent/eye-ownership';
 import type { Active } from '../../src/rig/project';
 import type { Layer, Role } from '../../src/rig/rig';
 
@@ -14,6 +14,9 @@ function bitmap(w: number, h: number, read: (u: number, v: number) => number[] =
     height: h,
     getContext: () => ({
       getImageData: () => ({ width: image.width, height: image.height, data: data.slice() }),
+      putImageData: (next: ImageData) => {
+        data = next.data.slice();
+      },
       clearRect: () => {
         data.fill(0);
       },
@@ -100,4 +103,56 @@ test('a diagonal lash plus lighter skin lacks pupil depth while a slanted dark i
   });
   assert.throws(() => assertEyeOwnership(work(face()), [white, sloped(false)]), /闭眼/);
   assert.doesNotThrow(() => assertEyeOwnership(work(face()), [white, sloped(true)]));
+});
+
+test('the visible opening clips to the original face without cutting its iris, reflection or lash', () => {
+  const original = face((x) => (x > 18 ? 0 : x === 18 ? 96 : 255));
+  const open = {
+    ...white,
+    texture: bitmap(9, 5, (x, y) =>
+      x >= 7 || (x >= 3 && x < 6 && y >= 1 && y <= 3) ? [255, 255, 255, 255] : [210, 206, 191, 255],
+    ),
+  };
+  const lash = {
+    ...open,
+    name: 'eye_R_lash',
+    y: open.y - 1,
+    h: 1,
+    texture: bitmap(9, 1, () => [32, 22, 14, 255]),
+  };
+  const glint = {
+    name: 'eye_R_highlight',
+    x: iris.x + 1,
+    y: iris.y + 1,
+    w: 1,
+    h: 1,
+    texture: bitmap(1, 1, () => [255, 254, 247, 255]),
+  };
+  const layers = assertEyeOwnership(work(original, face()), [open, iris, glint, lash]);
+  const pixel = (piece: Omit<Layer, 'id'>, x: number, y: number) => {
+    const ink = piece.texture.getContext('2d')!.getImageData(0, 0, piece.w, piece.h).data;
+    const i = 4 * (x + piece.w * y);
+    return [...ink.subarray(i, i + 4)];
+  };
+  assert.equal(pixel(layers[0], 7, 2)[3], 0);
+  assert.equal(pixel(layers[0], 6, 2)[3], 96);
+  assert.deepEqual(pixel(layers[0], 4, 2), [210, 206, 191, 255]);
+  assert.deepEqual(pixel(layers[1], 1, 1), [18, 24, 32, 255]);
+  assert.deepEqual(pixel(layers[2], 0, 0), [255, 254, 247, 255]);
+  assert.deepEqual(pixel(layers[3], 0, 0), [32, 22, 14, 255]);
+  assert.equal(pixel(layers[3], 8, 0)[3], 0);
+  assert.equal(pixel(open, 7, 2)[3], 255);
+  assert.throws(() => assertEyeOwnership(work(original), [open, iris, { ...glint, x: 19 }, lash]), /背景/);
+  const punctured = { ...white, texture: bitmap(9, 5, (x, y) => [0, 0, 0, x === 4 && y === 2 ? 0 : 255]) };
+  assert.throws(() => assertEyeOwnership(work(face()), [punctured, iris]), /背景/);
+});
+
+test('a sampling margin cannot fill transparent pixels or erase a partially transparent edge', () => {
+  const level = new Int32Array([-1, -1, -1, 0]);
+  const ink = new Uint8ClampedArray([0, 0, 0, 0, 83, 68, 51, 48, 82, 71, 66, 255, 41, 35, 29, 255]);
+  const restore = protectFaceFill(level, ink);
+  assert.deepEqual([...level], [0, -1, -1, 0]);
+  ink.set([167, 136, 131, 255, 169, 134, 132, 255], 4);
+  restore();
+  assert.deepEqual([...ink], [0, 0, 0, 0, 83, 68, 51, 48, 169, 134, 132, 255, 41, 35, 29, 255]);
 });

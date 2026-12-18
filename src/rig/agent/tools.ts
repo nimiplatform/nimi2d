@@ -18,7 +18,7 @@ import { compareReference, reviewFigure, type ExposedArea } from '../visibility'
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition } from './partition';
 import { regionView, mapBytes } from './artwork';
-import { featureEdits, openEyeEdits, SelectionProblem, type Marks } from './portrait';
+import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
 import { portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
@@ -333,7 +333,14 @@ export function productionTools(
     take = work;
     return summary('all');
   };
-  type Result = { text: object; sample?: Uint8Array; done?: boolean; error?: boolean; preview?: string };
+  type Result = {
+    text: object;
+    sample?: Uint8Array;
+    done?: boolean;
+    error?: boolean;
+    preview?: string;
+    step?: string;
+  };
   async function palette() {
     const { reference, details } = await regionView(job, source);
     const sample = Uint8Array.from(atob(reference.data), (c) => c.charCodeAt(0));
@@ -389,7 +396,9 @@ export function productionTools(
           ...job.current.steps,
           {
             task,
-            label: result.error ? '未完成 · ' + label : result.preview ? '试放 · ' + label : label,
+            label:
+              result.step ??
+              (result.error ? '未完成 · ' + label : result.preview ? '试放 · ' + label : label),
             time: Date.now(),
           },
         ],
@@ -606,19 +615,23 @@ export function productionTools(
           );
         } catch (error) {
           if (!(error instanceof SelectionProblem) || job.current.painting) throw error;
-          const view = await portrait(eyes);
+          const smaller = suggestLidBounds(await current(), source, eyes);
+          const view = await portrait(smaller ?? eyes);
           return {
             ...view,
             error: true,
+            step: smaller ? '眼框碰到边缘，已标出较小选区。尚未提交绘图。' : '眼框未通过检查，尚未提交绘图。',
             text: {
               ...view.text,
               message: error.message,
-              correction:
-                'No drawing was submitted. Correct only the failed lid box on this crop. Do not include brow, hair, or backdrop.',
+              ...(smaller ? { rejectedBoxes: eyes, suggestedBoxes: smaller } : {}),
+              correction: smaller
+                ? 'No drawing was submitted. The highlighted boxes are a tighter proposal inside your selection. Inspect both lids. If both fit, use those exact suggestedBoxes in paint_open_eyes. Otherwise reselect or finish for review.'
+                : 'No drawing was submitted. Correct only the failed lid box on this crop. Do not include brow, hair, or backdrop.',
             },
           };
         }
-        await completeDrawing(job, source, paid, '补画睁眼时的样子');
+        await completeDrawing(job, source, paid, '收到睁眼试稿，等待核对眼形和瞳色。');
         if (job.current.opening?.request !== paid.id)
           throw new ToolProblem('The eye study could not be used. The original is unchanged. Return review.');
         return portrait();
