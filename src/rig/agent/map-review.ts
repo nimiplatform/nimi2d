@@ -1,4 +1,5 @@
 import { canvas } from '../artwork';
+import { CutIssue } from '../cut';
 import { inkOptions, restoreInk } from './ink-gaps';
 import { type readMap, restoreRegions } from './partition';
 import { applyReferencePaint, referencePaint, type ReferenceSelection } from './reference-paint';
@@ -11,7 +12,10 @@ export function mapReview(plate: Awaited<ReturnType<typeof readMap>>) {
   const { options, areas } = review;
   if (!crop && !options.length && !areas.length) return;
   const { width: w, height: h } = original;
-  const board = canvas(896, 436 + options.length * 152);
+  const heading = options.length ? 356 : 436;
+  const row = Math.min(248, Math.floor((896 - heading) / Math.max(1, options.length)));
+  const board = canvas(896, heading + options.length * row);
+  const details = new Map<number, ReturnType<typeof referencePaint>>();
   const ctx = board.getContext('2d')!;
   ctx.fillStyle = '#27303e';
   ctx.fillRect(0, 0, board.width, board.height);
@@ -32,7 +36,18 @@ export function mapReview(plate: Awaited<ReturnType<typeof readMap>>) {
     const sw = box.right - box.left,
       sh = box.bottom - box.top;
     const ratio = Math.min((width - 6) / sw, (height - 30) / sh);
+    ctx.fillStyle = '#fbfbff';
     ctx.fillText(label, x + width / 2, y + 18);
+    // Transparent parts of dark irises and brows disappear on a dark mat.
+    if (y) {
+      ctx.fillStyle = '#939ca9';
+      ctx.fillRect(
+        x + (width - sw * ratio) / 2,
+        y + 25 + (height - 28 - sh * ratio) / 2,
+        sw * ratio,
+        sh * ratio,
+      );
+    }
     ctx.drawImage(
       source,
       box.left,
@@ -45,7 +60,7 @@ export function mapReview(plate: Awaited<ReturnType<typeof readMap>>) {
       sh * ratio,
     );
   }
-  tile(image, '分区', 0, 0, 448, 436);
+  tile(image, '分区', 0, 0, 448, heading);
   for (const [i, item] of options.entries()) {
     const pad = Math.ceil(Math.max(item.right - item.left, item.bottom - item.top) / 8);
     const box = {
@@ -54,19 +69,58 @@ export function mapReview(plate: Awaited<ReturnType<typeof readMap>>) {
       right: Math.min(w, item.right + pad),
       bottom: Math.min(h, item.bottom + pad),
     };
-    const line = 436 + i * 152;
+    const line = heading + i * row;
+    const restored = ink.slice(),
+      assigned = labels.slice();
+    restoreInk(original, assigned, restored, review, [item.region]);
+    // An incomplete stroke can remain visible even after the initial
+    // recovery. Offer the precise alternative in the same frame, before
+    // cutting any features from it. A free-form patch still needs a close-up.
+    const { left: l, top: t, right: r, bottom: b } = box;
+    try {
+      const extra = referencePaint(original, assigned, restored, {
+        region: item.region,
+        polygon: [l, t, r, t, r, b, l, b],
+      });
+      details.set(item.region, extra);
+    } catch (error) {
+      if (!(error instanceof CutIssue)) throw error;
+    }
+    const patch = details.get(item.region);
+    const cell = 896 / (patch ? 4 : 3);
     stage.putImageData(original, 0, 0);
-    tile(surface, item.region + ' · 原画', 0, line, 298, 152, box);
+    tile(surface, item.region + ' · 原画', 0, line, cell, row, box);
     stage.putImageData(new ImageData(ink, w, h), 0, 0);
-    tile(surface, '提取', 298, line, 300, 152, box);
-    const restored = ink.slice();
-    restoreInk(original, labels.slice(), restored, review, [item.region]);
-    stage.putImageData(new ImageData(restored, w, h), 0, 0);
-    tile(surface, '补回原笔触', 598, line, 298, 152, box);
+    tile(surface, '提取', cell, line, cell, row, box);
+    const after = new ImageData(restored, w, h);
+    stage.putImageData(after, 0, 0);
+    tile(surface, '补回原笔触', cell * 2, line, cell, row, box);
+    if (patch) {
+      applyReferencePaint(original, assigned, restored, patch);
+      stage.putImageData(after, 0, 0);
+      tile(surface, '连同细节补回', cell * 3, line, cell, row, box);
+    }
   }
   stage.putImageData(new ImageData(ink, w, h), 0, 0);
-  tile(surface, '按分区提取', 448, 0, 448, 436);
-  return { board, options, areas };
+  tile(surface, '按分区提取', 448, 0, 448, heading);
+  return { board, options, areas, details };
+}
+
+// A fourth-column choice already contains the ordinary restoration.
+// No mask, coordinate or source colour comes from the decision.
+export function reviewedInk(
+  shown: Map<number, ReturnType<typeof referencePaint>> | undefined,
+  restore: number[] = [],
+  detail: number[] = [],
+) {
+  if (new Set(restore).size !== restore.length || new Set(detail).size !== detail.length)
+    throw new CutIssue('请只选择一次同一个分区。');
+  const patches = detail.map((id) => {
+    const patch = shown?.get(id);
+    if (!patch) throw new CutIssue('请只选择对照中显示了细节补回的分区。');
+    return patch;
+  });
+  return { restore: [...new Set([...restore, ...detail])], patches };
 }
 
 // Work on a freshly decoded guide. Compare the exact base that would be

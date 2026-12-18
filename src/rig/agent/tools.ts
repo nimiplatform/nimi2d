@@ -17,7 +17,7 @@ import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
-import { inspectInk } from './map-review';
+import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
@@ -418,7 +418,7 @@ export function productionTools(
           ? 'finish_take now.'
           : r.partition
             ? available(job, 'inspect_ink')
-              ? 'Read the numbered map. For lost fine detail, inspect_ink before assigning. If the recovery rows are sufficient, assign_regions now.'
+              ? 'Compare the recovery columns with the original before assign_regions. Use restoreDetails for the fourth column if it preserves the actual strokes. For a smaller selection use inspect_ink.'
               : 'Use assign_regions with the printed numbers. Check any proposed repairs.'
             : r.needsFace
               ? r.opening
@@ -571,6 +571,14 @@ export function productionTools(
         }),
       ),
       restore: rows,
+      restoreDetails: opt(
+        arr(int({ minimum: 1, maximum: 16 }), {
+          minItems: 1,
+          maxItems: 3,
+          description:
+            'Region numbers for the FOURTH column only. Includes the third column. Choose for missing strokes such as brows and pupils only if the original openings are preserved.',
+        }),
+      ),
       inkPreviewId: opt(
         int({
           minimum: 0,
@@ -602,7 +610,7 @@ export function productionTools(
       ),
       reason,
     }),
-    execute: ({ parts, reason, acceptCrop, restore, originalEyes, inkPreviewId }, api) =>
+    execute: ({ parts, reason, acceptCrop, restore, restoreDetails, originalEyes, inkPreviewId }, api) =>
       act(api.taskId, reason, async () => {
         if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
         const plan = planSchema.safeParse(
@@ -613,7 +621,7 @@ export function productionTools(
         try {
           const review = job.mapReview;
           if (
-            (acceptCrop || restore || inkPreviewId !== undefined) &&
+            (acceptCrop || restore || restoreDetails || inkPreviewId !== undefined) &&
             (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
           )
             throw new ToolProblem('Inspect the current plate before accepting repairs.');
@@ -626,6 +634,7 @@ export function productionTools(
             inkPreviewId !== undefined &&
             (!selected ||
               restore ||
+              restoreDetails ||
               selected.task !== inkPreviewId ||
               selected.plate !== review ||
               selected.task !== job.current.steps.at(-1)?.task)
@@ -635,8 +644,9 @@ export function productionTools(
             );
           take = await partition(source, bytes, parts, job.current.name, {
             acceptCrop,
-            restore: selected?.restore ?? restore,
-            patch: selected?.patch,
+            ...(selected
+              ? { restore: selected.restore, patches: [selected.patch] }
+              : reviewedInk(review?.details, restore, restoreDetails)),
           });
         } catch (error) {
           const view = await palette();
@@ -645,7 +655,7 @@ export function productionTools(
             text: {
               ...view.text,
               message:
-                error instanceof ToolProblem
+                error instanceof ToolProblem || error instanceof CutIssue
                   ? error.message
                   : 'Assignment failed. Use each real region number once. Only restore ink in the listed comparison rows.',
             },

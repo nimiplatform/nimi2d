@@ -280,7 +280,7 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
   const { image, indices } = numberedMap(plate);
   const review = mapReview(plate);
   job.mapReview = review
-    ? { id: job.current.partition!, digest: await sha256(bytes), crop: plate.crop }
+    ? { id: job.current.partition!, digest: await sha256(bytes), crop: plate.crop, details: review.details }
     : undefined;
   return {
     reference: pngPreview(review?.board ?? image),
@@ -289,8 +289,13 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
       canvas: [source.width, source.height],
       comparison: review && {
         columns:
-          'Top: numbered map, current cut. Rows: region, original, cut, recovery. Choose restore for lost ink, never real openings. If a face, pupil or other fine detail was cut away, inspect_ink before assign_regions to magnify and recover remaining strokes.',
+          'Top: numbered map and cut. Rows: original, cut, restore, optional restoreDetails. Look for lost eyebrows, pupils and linework. Choose the closest faithful option. Preserve real holes. For a smaller area, inspect_ink before assigning.',
         restore: review.options,
+        restoreDetails: Array.from(review.details, ([region, p]) => ({
+          region,
+          extraPixels: p.pixels,
+          xywh: p.bounds,
+        })),
         possibleMissingInk: review.areas,
         crop: plate.crop
           ? 'The automatic background cut disagrees with this outline. Check the FULL original for missing limbs, props and framing. Only set acceptCrop true if the cut preserves the complete subject with the selected recoveries.'

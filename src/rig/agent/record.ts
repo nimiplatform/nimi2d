@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readPsd } from 'ag-psd';
 import { planSchema } from './partition';
+import type { referencePaint } from './reference-paint';
 import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
@@ -155,7 +156,12 @@ export class Production {
   // Resuming a job reopens the saved candidate, never an unapproved texture.
   paintReview?: { task: number; layer: string; base: Active; proposed: Active };
   revealed?: { digest: string; areas: Exposure[] };
-  mapReview?: { id: string; digest: string; crop: boolean };
+  mapReview?: {
+    id: string;
+    digest: string;
+    crop: boolean;
+    details?: Map<number, ReturnType<typeof referencePaint>>;
+  };
   unbound: string[] = [];
   canGrip = false;
   inspect(work: Active) {

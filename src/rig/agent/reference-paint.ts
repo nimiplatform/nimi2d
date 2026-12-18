@@ -1,4 +1,4 @@
-import { cutLabels } from '../cut';
+import { cutLabels, CutIssue } from '../cut';
 import { paperDistance, tolerance } from '../foreground';
 import type { Point } from '../rig';
 
@@ -53,7 +53,7 @@ function crossings(
   const n = labels.length;
   const adjacent = (p: number, q: number) => q >= 0 && q < n && Math.abs((p % width) - (q % width)) <= 1;
   const directions = [1, width, width - 1, width + 1];
-  const mask = new Uint8Array(n);
+  const axes = new Int8Array(n);
   for (let p = 0; p < n; p++) {
     if (!eligible[p]) continue;
     for (const step of directions) {
@@ -75,10 +75,22 @@ function crossings(
           data[4 * right + 3] !== 255)
       )
         continue;
-      for (let k = p; k < right; k += step) mask[k] |= other ? 2 : 1;
+      for (let k = p; k < right; k += step) {
+        if (other) axes[k] = -1;
+        else if (axes[k] >= 0) axes[k]++;
+      }
     }
   }
-  return mask;
+  // A narrow tip can lose a crossing at the silhouette. Keep it beside
+  // a supported pixel, without growing a bridge along a single diagonal.
+  const supported = (p: number, q: number) => adjacent(p, q) && axes[q] > 1;
+  for (let p = 0; p < n; p++) {
+    if (!eligible[p]) continue;
+    eligible[p] = Number(
+      axes[p] > 1 || (axes[p] === 1 && directions.some((d) => supported(p, p - d) || supported(p, p + d))),
+    );
+  }
+  return eligible;
 }
 
 // The caller supplies one already registered first partition. This is a
@@ -143,10 +155,7 @@ export function referencePaint(
     bottom = 0,
     pixels = 0;
   for (let p = 0; p < mask.length; p++) {
-    if (mask[p] !== 1) {
-      mask[p] = 0;
-      continue;
-    }
+    if (!mask[p]) continue;
     pixels++;
     const u = p % w,
       v = Math.floor(p / w);
@@ -155,7 +164,7 @@ export function referencePaint(
     right = Math.max(right, u + 1);
     bottom = Math.max(bottom, v + 1);
   }
-  if (!pixels) throw new Error('选区内没有能确认归属的原笔触。请避开背景、镂空和相邻部件。');
+  if (!pixels) throw new CutIssue('选区内没有能确认归属的原笔触。请避开背景、镂空和相邻部件。');
   const bounds: [number, number, number, number] = [x, y, right - x, bottom - y];
   // Keep only the proposed changes, rather than retaining two entire images.
   const original = new Uint32Array(4 * pixels);

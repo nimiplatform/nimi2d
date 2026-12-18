@@ -423,14 +423,14 @@ export async function partition(
   mapBytes: Uint8Array<ArrayBuffer>,
   parts: Assignment[],
   name: string,
-  choice?: { acceptCrop?: boolean; restore?: number[]; patch?: ReturnType<typeof referencePaint> },
+  choice?: { acceptCrop?: boolean; restore?: number[]; patches?: ReturnType<typeof referencePaint>[] },
 ) {
   const { width: w, height: h } = source;
   const plate = await readMap(source, mapBytes);
   if (plate.crop && !choice?.acceptCrop) throw new Error('请先对照原画，确认分区没有裁掉角色。');
   const { ink: matte, regions, labels, boxes, original } = plate;
   restoreRegions(plate, choice?.restore);
-  if (choice?.patch) applyReferencePaint(original, labels, matte, choice.patch);
+  for (const patch of choice?.patches ?? []) applyReferencePaint(original, labels, matte, patch);
   const keys = parts.map((p) => p.region);
   if (
     new Set(keys).size !== regions.length ||

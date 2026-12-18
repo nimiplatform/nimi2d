@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { referencePaint, applyReferencePaint } from '../../src/rig/agent/reference-paint';
+import { reviewedInk } from '../../src/rig/agent/map-review';
 
 const width = 72,
   height = 48;
@@ -32,6 +33,23 @@ function material() {
   };
   return { source, ink, labels, hole };
 }
+
+test('a detail choice uses only strokes in the shown column and preserves the other selections', () => {
+  const { source, ink, labels, hole } = material();
+  const point = hole(22, 20);
+  const patch = referencePaint(source, labels, ink, selection);
+  const shown = new Map([[selection.region, patch]]);
+  assert.deepEqual(reviewedInk(shown, [2]), { restore: [2], patches: [] });
+  assert.throws(() => reviewedInk(shown, [], [2]), /对照/);
+  assert.throws(() => reviewedInk(undefined, [], [12]), /对照/);
+  assert.throws(() => reviewedInk(shown, [], [12, 12]), /一次/);
+  const selected = reviewedInk(shown, [2, 12], [12]);
+  assert.deepEqual(selected.restore, [2, 12]);
+  assert.equal(selected.patches.length, 1);
+  assert.equal(labels[point], 0);
+  applyReferencePaint(source, labels, ink, selected.patches[0]);
+  assert.equal(labels[point], 12);
+});
 
 test('only the chosen material enters the mask and preview and application use identical source pixels', () => {
   const { source, ink, labels, hole } = material();
@@ -85,6 +103,25 @@ test('transparent original art preserves real holes, including selections which 
   const review = referencePaint(source, labels, ink, { region: 12, polygon: rect });
   assert.equal(review.mask[chosen], 1);
   assert.equal(review.mask[keep], 0);
+});
+
+test('a single crossing cannot bridge an opening, but a fine stroke can reach the outer contour', () => {
+  const { source, labels, ink, hole } = material();
+  for (let x = 22; x < 40; x++) {
+    hole(x, 18, paper);
+    hole(x, 19);
+    hole(x, 20, paper);
+  }
+  assert.throws(() => referencePaint(source, labels, ink, selection), /没有能确认/);
+  const line = Array.from({ length: 24 }, (_, i) => hole(6 + i, 27));
+  const diagonal = Array.from({ length: 20 }, (_, i) => hole(6 + i, 31 + Math.floor(i / 2)));
+  const review = referencePaint(source, labels, ink, {
+    region: selection.region,
+    polygon: [0, 12, 48, 12, 48, 43, 0, 43],
+  });
+  assert.equal(review.pixels, line.length + diagonal.length);
+  for (const p of [...line, ...diagonal]) assert.equal(review.mask[p], 1);
+  for (let x = 22; x < 40; x++) assert.equal(review.mask[at(x, 19)], 0);
 });
 
 test('invalid geometry, missing targets and changed inputs fail before a single label is written', () => {
