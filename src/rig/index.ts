@@ -15,6 +15,7 @@ import {
   structure,
   type Edit,
   type Layer,
+  type Motion,
   type Page,
   type Role,
   type Redraw,
@@ -41,18 +42,27 @@ function slider(
   max: number,
   step: number,
   change?: (n: number) => void,
+  preview?: (n: number) => void,
 ) {
-  const row = document.createElement('label'),
-    input = document.createElement('input'),
-    output = document.createElement('output');
-  row.className = 'slider';
-  row.textContent = label;
-  Object.assign(input, { type: 'range', min, max, step, value });
+  let input = box.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) {
+    const row = document.createElement('label');
+    row.className = 'slider';
+    row.textContent = label;
+    input = document.createElement('input');
+    Object.assign(input, { type: 'range', min, max, step });
+    input.setAttribute('aria-label', label);
+    row.append(input, document.createElement('output'));
+    box.append(row);
+  }
+  const output = input.nextElementSibling as HTMLOutputElement;
+  input.value = String(value);
   output.value = input.value;
-  input.oninput = () => (output.value = input.value);
+  input.oninput = () => {
+    output.value = input.value;
+    preview?.(input.valueAsNumber);
+  };
   input.onchange = () => change?.(input.valueAsNumber);
-  row.append(input, output);
-  box.append(row);
   return input;
 }
 type Figure = ReturnType<typeof buildFigure>;
@@ -131,17 +141,34 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
   };
   const changed = () => current && current.saved !== current.doc.revision;
-  const allowReplace = () => !changed() || confirm('尚未保存当前修订。放弃未保存的修改并打开其他工程？');
+  async function allowReplace() {
+    if (!current || !changed()) return true;
+    const work = current,
+      dialog = el<HTMLDialogElement>('unsaved');
+    if (dialog.open) return false;
+    el('unsavedText').textContent =
+      '「' +
+      projectTitle(work.doc.name) +
+      '」有未保存的修改。放弃后将无法恢复这些修改。' +
+      (trial ? '请先结束试放再保存。' : '');
+    dialog.querySelector<HTMLButtonElement>('[value=save]')!.disabled = !!trial;
+    dialog.returnValue = 'keep';
+    dialog.showModal();
+    await new Promise<void>((resolve) => dialog.addEventListener('close', () => resolve(), { once: true }));
+    if (lifetime.signal.aborted || work !== current) return false;
+    return dialog.returnValue === 'discard' || (dialog.returnValue === 'save' && (await saveCurrent()));
+  }
   function refreshTitle() {
     if (!current) return;
     const { doc } = current;
     el('title').textContent = projectTitle(doc.name);
-    el('saved').textContent = changed() ? '未保存' : '已保存';
+    el('saved').textContent = changed() ? '未保存' : current.digest ? '已保存' : '来自文件';
+    button('save').textContent = current.digest ? '保存' : '保存到本机';
     button('title').disabled = !!trial;
     button('export').disabled = !!trial;
     button('undo').disabled = !doc.past.length;
     button('redo').disabled = !doc.future.length;
-    button('save').disabled = !changed();
+    button('save').disabled = !!current.digest && !changed();
     button('deliver').disabled = current.figure.issues.length > 0;
   }
   let tool = 'bind';
@@ -170,7 +197,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function currentLayer() {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
   }
-  function draw() {
+  function draw(preview?: Motion) {
     if (!current || !stage) return;
     const figure = input('original').checked ? current.original : (trial?.figure ?? current.figure);
     if (loaded !== figure) {
@@ -193,7 +220,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       );
     const t = timeline.valueAsNumber;
     stage.draw(
-      sample(figure.structure.motion, t),
+      sample(preview ?? figure.structure.motion, t),
       input('wire').checked ? part?.layer.id : undefined,
       input('solo').checked ? part?.layer.id : undefined,
       !playing && !picking && !trial && !input('original').checked && !input('wire').checked
@@ -206,7 +233,38 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('timecode').textContent = t + ' ms';
     timeline.ariaValueText = t + ' 毫秒';
   }
+  const locate = button('locate');
+  let previousTime: number | undefined;
+  function clearLocation() {
+    locate.hidden = true;
+    previousTime = undefined;
+    locate.onclick = null;
+  }
+  function offerFrame(label: string, ms: number) {
+    if (playing || previousTime !== undefined) return;
+    locate.textContent = '查看' + label;
+    locate.hidden = timeline.valueAsNumber === ms && !input('original').checked && !input('compare').checked;
+    locate.onclick = () => {
+      const at = timeline.valueAsNumber;
+      const original = input('original').checked,
+        reference = input('compare').checked;
+      input('original').checked = input('compare').checked = false;
+      showReference();
+      seek(ms);
+      previousTime = at;
+      locate.hidden = false;
+      locate.textContent = '返回 ' + at + ' ms';
+      locate.onclick = () => {
+        input('original').checked = original;
+        input('compare').checked = reference;
+        showReference();
+        seek(at);
+        offerFrame(label, ms);
+      };
+    };
+  }
   function seek(ms: number) {
+    clearLocation();
     cancelAnimationFrame(frame);
     playing = false;
     button('play').textContent = '播放';
@@ -219,6 +277,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       return;
     }
     clearRange();
+    clearLocation();
     playing = true;
     button('play').textContent = '暂停';
     const start = performance.now() - timeline.valueAsNumber;
@@ -234,7 +293,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('reset').onclick = () => seek(0);
 
   timeline.oninput = () => seek(timeline.valueAsNumber);
-  for (const id of ['wire', 'solo']) input(id).onchange = draw;
+  for (const id of ['wire', 'solo']) input(id).onchange = () => draw();
   input('original').onchange = () => {
     clearTrial();
     draw();
@@ -246,10 +305,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   input('compare').onchange = () => {
     clearTrial();
+    showReference();
+  };
+  function showReference() {
     el('comparison').hidden = !input('compare').checked;
     viewport.hidden = !current || input('compare').checked;
     el('intro').hidden = !!current || input('compare').checked;
-  };
+  }
 
   function swatch(id: string, layer?: Layer) {
     const panel = el<HTMLCanvasElement>(id);
@@ -510,7 +572,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const l = currentLayer(),
       host = el('joint'),
       role = select('role');
-    host.replaceChildren();
+    const side = current?.figure.parts.find((p) => p.layer.id === l?.id)?.joint;
+    const group = [l?.id, side?.role, side?.dir, !!side?.reach].join('/');
+    if (host.dataset.group !== group) {
+      host.replaceChildren();
+      host.dataset.group = group;
+    }
+    el('armOrder').hidden = true;
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     describeRedraw(l);
@@ -557,15 +625,21 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         const { motion } = current.figure.structure;
         const key = dir > 0 ? 'leftInward' : 'rightInward';
         const label = (dir > 0 ? '左' : '右') + '臂内收';
-        const range = slider(host, label, motion[key] ?? 0, 0, 1, 0.01, (n) => {
-          commit({ kind: 'motion', motion: { ...motion, [key]: n } });
-          if (!playing) seek(1460);
-        });
-        range.addEventListener('input', () => {
-          if (playing || trial || input('original').checked) return;
-          seek(1460);
-          stage?.draw(sample({ ...motion, [key]: range.valueAsNumber }, 1460));
-        });
+        const inward = slider(
+          host,
+          label,
+          motion[key] ?? 0,
+          0,
+          1,
+          0.01,
+          (n) => {
+            commit({ kind: 'motion', motion: { ...motion, [key]: n } });
+            offerFrame('内收', 1460);
+          },
+          (n) => {
+            if (!playing && !trial && !input('original').checked) draw({ ...motion, [key]: n });
+          },
+        );
         const linked = visible.filter(
           (p) => p.joint.dir === dir && (p.joint.role === 'arm' || p.joint.role === 'sleeve'),
         );
@@ -574,19 +648,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           .reverse()
           .find((p) => ['body', 'collar', 'skirt'].includes(p.joint.role));
         if (garment && linked.some((p) => visible.indexOf(p) < visible.indexOf(garment))) {
-          const lift = document.createElement('button');
+          el('armOrder').hidden = false;
+          const lift = button('liftArm');
           lift.textContent = linked.length > 1 ? '将手臂和衣袖放到衣身前' : '将手臂放到衣身前';
-          const scopeNote = document.createElement('small');
-          scopeNote.textContent = '整段动作生效，可撤销。';
+
           const rest = linked.filter((p) => p !== part).map((p) => p.layer.id);
-          lift.onclick = () =>
+          lift.onclick = () => {
             commit({
               kind: 'stack',
               layer: l.id,
               inFrontOf: garment.layer.id,
               ...(rest.length ? { together: rest } : {}),
             });
-          host.append(lift, scopeNote);
+            if (el('armOrder').hidden) inward.focus({ preventScroll: true });
+          };
         }
       }
       const [px, py] = part.joint.pivot;
@@ -628,7 +703,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current) return;
     refreshTitle();
     const { motion } = current.figure.structure;
-    input('original').checked = false;
     showChecks(current);
     const curves = el('curves');
     curves.replaceChildren();
@@ -648,7 +722,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       curves.append(trace);
     }
     const panel = el('motion');
-    panel.replaceChildren();
+    const first = !panel.childElementCount;
     const controls = [
       ['turn', '转头', -1],
       ['gaze', '注视', -1],
@@ -660,12 +734,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls) {
-      if (key === 'arm') {
+      if (first && key === 'arm') {
         const heading = document.createElement('h2');
         heading.textContent = '身体与跟随';
         panel.append(heading);
       }
-      const range = slider(
+      slider(
         panel,
         label,
         motion[key],
@@ -674,28 +748,30 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
         (n) => {
           commit({ kind: 'motion', motion: { ...motion, [key]: n } });
-          if (!playing) seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
+          offerFrame(
+            key === 'blinkMs' ? '停顿' : label,
+            key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : key === 'arm' ? 1460 : 890,
+          );
+        },
+        (n) => {
+          if (!playing && !trial && !input('original').checked) draw({ ...motion, [key]: n });
         },
       );
-      range.addEventListener('input', () => {
-        const m = { ...motion, [key]: range.valueAsNumber };
-        if (!playing && !trial && !input('original').checked) {
-          seek(key === 'leftCorrection' ? 807 : key === 'gaze' ? 690 : 890);
-          stage?.draw(sample(m, timeline.valueAsNumber));
-        }
-      });
       if (key === 'mouth') {
-        const option = document.createElement('label');
-        option.className = 'row';
-        const check = document.createElement('input');
-        check.type = 'checkbox';
+        let check = panel.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        if (!check) {
+          const option = document.createElement('label');
+          option.className = 'row';
+          check = document.createElement('input');
+          check.type = 'checkbox';
+          option.append(check, ' 轻微张口时避免双唇线');
+          panel.append(option);
+        }
         check.checked = !!motion.reduceLipOverlap;
         check.onchange = () => {
           commit({ kind: 'motion', motion: { ...motion, reduceLipOverlap: check.checked } });
-          if (!playing && motion.mouth > 0) seek(mouthReviewTime(motion));
+          if (motion.mouth > 0) offerFrame('轻微张口', mouthReviewTime(motion));
         };
-        option.append(check, ' 轻微张口时避免双唇线');
-        panel.append(option);
       }
     }
     describeSelection();
@@ -743,14 +819,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           input('findLayer').value = '';
           filterLayers();
         }
-        const row = c.closest('label')!;
-        const frame = el('layers').getBoundingClientRect(),
-          box = row.getBoundingClientRect();
-        if (box.top < frame.top || box.bottom > frame.bottom) row.scrollIntoView({ block: 'center' });
+        revealLayer(c);
       }
     }
     describeSelection();
     draw();
+  }
+  function revealLayer(input: HTMLInputElement) {
+    const row = input.closest('label')!;
+    if (row.hidden) return;
+    const frame = el('layers').getBoundingClientRect(),
+      box = row.getBoundingClientRect();
+    if (box.top < frame.top || box.bottom > frame.bottom) row.scrollIntoView({ block: 'center' });
   }
   function filterLayers() {
     const query = input('findLayer').value.trim().toLowerCase();
@@ -934,7 +1014,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     input('wire').checked = input('solo').checked = false;
     inspect('animate');
     editTool('bind');
-    input('compare').checked = false;
+    input('compare').checked = input('original').checked = false;
     select('focus').value = 'all';
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
@@ -984,8 +1064,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       layers.append(label);
     }
     filterLayers();
+    const chosen = layers.querySelector<HTMLInputElement>('input:checked');
+    if (chosen && selected.size === 1) revealLayer(chosen);
   }
   async function openFile(file: File) {
+    if (!(await allowReplace())) return;
     if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MiB');
     const previous = current;
     status('正在读取原稿并绑定网格…');
@@ -995,6 +1078,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ? await unpack(bytes)
       : await start(bytes, file.name, name.endsWith('.psd') ? 'psd' : 'svg');
     const ready = await prepare(work);
+    if (name.endsWith('.nrig')) ready.saved = ready.doc.revision;
     if (current !== previous) throw new Error('编辑位置已改变，请重新打开');
     display(ready);
   }
@@ -1002,7 +1086,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   input('file').onchange = () => {
     const file = input('file').files?.[0];
     input('file').value = '';
-    if (file && allowReplace()) void run(() => openFile(file));
+    if (file) void run(() => openFile(file));
   };
   let historyVersion = 0;
   const history = select('history');
@@ -1033,6 +1117,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (receipt.sha256 !== digest) throw new Error('存档内容不匹配');
     } catch (e) {
       const read = await new Archive(assets).read(relativePath).catch(() => null);
+      if (!w.digest && read && read.digest !== digest)
+        throw new Error('本机已有这个工程的其他版本，请另存副本。');
       if (read?.digest !== digest) throw e;
     }
     if (!lifetime.signal.aborted) notifySaved();
@@ -1041,7 +1127,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const open = (path: string) =>
     void run(async () => {
       if (current && changed() && path === projects + current.doc.id + '.nrig') return;
-      if (!path || !allowReplace()) return;
+      if (!path || !(await allowReplace())) return;
       const previous = current;
       const { bytes, digest } = await new Archive((await scope()).client.storage.assets).read(path);
       const work = await unpack(bytes);
@@ -1050,17 +1136,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
       display(ready);
     });
+  async function saveCurrent() {
+    const w = current;
+    if (!w || trial) return false;
+    const saved = await save(await scope(), w);
+    if (!current || current.doc.id !== w.doc.id || lifetime.signal.aborted) return false;
+    current = { ...current, saved: saved.saved, digest: saved.digest };
+    refreshTitle();
+    status(changed() ? '还有新的修改未保存。' : '');
+    if (completedFor === w.doc.id) job('');
+    return !changed();
+  }
   button('save').onclick = () =>
     void run(async () => {
-      if (!current) return;
-      const w = current;
-      const saved = await save(await scope(), w);
-      if (current.doc.id === w.doc.id) {
-        current = { ...current, saved: saved.saved, digest: saved.digest };
-        refreshTitle();
-      }
-      status(changed() ? '还有新的修改未保存。' : '');
-      if (completedFor === w.doc.id) job('');
+      await saveCurrent();
     });
   function nameProject(copy: boolean) {
     if (!current || trial) return;
@@ -1086,8 +1175,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         void run(async () => {
           const duplicate = { ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined };
           const saved = await save(await scope(), duplicate);
-          if (current === w) display(saved, true);
-          status('已另存「' + name + '」');
+          if (current === w) {
+            current = saved;
+            refreshTitle();
+            updateGenerationMode();
+          } else status('已另存「' + name + '」，继续编辑当前工程。');
         });
       },
       { once: true },
@@ -1155,12 +1247,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     true,
   );
   let fresh = false;
-  function paint(newProject = false) {
+  async function paint(newProject = false) {
     if (jobAbort) {
       inspect('generate');
       return;
     }
-    if (newProject && !allowReplace()) return;
+    if (newProject && !(await allowReplace())) return;
     fresh = newProject;
     studio.classList.add('generating');
     inspect('generate');
@@ -1364,26 +1456,29 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('find').onclick = () => void generate(true);
   button('send').onclick = () => void generate(false);
-  button('adopt').onclick = () => {
-    if (!candidate || !allowReplace()) return;
-    display(candidate, true);
-    job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
-    candidate = undefined;
-    button('redrawAi').hidden = button('adopt').hidden = true;
-  };
+  button('adopt').onclick = () =>
+    void run(async () => {
+      const target = candidate;
+      if (!candidate || !(await allowReplace()) || target !== candidate) return;
+      display(candidate, true);
+      job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
+      candidate = undefined;
+      button('redrawAi').hidden = button('adopt').hidden = true;
+    });
   inspect('generate');
   return {
     open,
     pick: () => button('pick').click(),
     paint: () => paint(true),
     importFile: (file: File) => {
-      if (allowReplace()) void run(() => openFile(file));
+      void run(() => openFile(file));
     },
     away: () => {
       if (playing) seek(timeline.valueAsNumber);
     },
     close: () => {
       lifetime.abort();
+      el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();
       tabObserver.disconnect();
       cancelAnimationFrame(frame);

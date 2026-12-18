@@ -147,6 +147,11 @@
   background: #121415;
   border-radius: 4px;
 }
+.rig-workspace .scroll {
+  flex: 1;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
 .rig-workspace .controls {
   border-left: 1px solid var(--border);
 }
@@ -352,6 +357,9 @@
   color: #efbb91;
 }
 .rig-workspace #rig-diagnostic {
+  flex: none;
+  padding: 10px 16px;
+  gap: 4px;
   background: #312921;
   max-height: 135px;
   overflow: auto;
@@ -473,4 +481,23 @@
 }
 .rig-workspace.empty.generating #rig-intro {
   display: none;
+}
+
+.rig-workspace #rig-locate {
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+  background: #243a34;
+}
+.rig-workspace #rig-armOrder:not([hidden]) {
+  display: grid;
+  gap: 7px;
+}
+.rig-workspace .playbar .row {
+  flex-wrap: nowrap;
+}
+@media (max-width: 1020px) {
+  .rig-workspace .playbar .row:has(#rig-locate:not([hidden])) .legend {
+    display: none;
+  }
 }

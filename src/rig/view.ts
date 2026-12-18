@@ -45,7 +45,7 @@ export const layout = `
     <div class="row">
       <button id="reset" aria-label="回正" title="回到起点"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z"/></svg></button>
       <button id="play" disabled>播放</button>
-      <span class="timecode" id="timecode">0 ms</span><span></span><small class="legend"><i>转头</i><i>闭眼</i><i>张口</i></small>
+      <span class="timecode" id="timecode">0 ms</span><button id="locate" hidden></button><span></span><small class="legend"><i>转头</i><i>闭眼</i><i>张口</i></small>
     </div>
     <div class="take">
       <div class="marks"><span>0</span><span>0.8s</span><span>1.6s</span><span>2.4s</span><span>3.2s</span></div>
@@ -62,10 +62,6 @@ export const layout = `
     <button data-pane="generate">分层</button>
   </nav>
   <div class="scroll">
-  <div class="block" id="diagnostic" hidden>
-    <p class="warn" id="review" hidden></p>
-    <p id="issues"></p>
-  </div>
   <div id="editing" hidden>
     <div class="block" id="animate">
       <h2>头部与眼口</h2>
@@ -83,6 +79,9 @@ export const layout = `
         <small>绑定部位</small>
       <select id="role" aria-label="绑定部位"></select>
       <div id="joint"></div>
+      <div id="armOrder" hidden>
+        <button id="liftArm"></button><small>整段动作生效，可撤销。</small>
+      </div>
       <div id="stack" hidden>
         <label>画序参考层<select id="behind" aria-label="画序参考层"></select></label>
         <button id="raise">移到参考层前面</button>
@@ -161,5 +160,20 @@ export const layout = `
 
   </section>
   </div>
+  <div class="block" id="diagnostic" role="status" hidden>
+    <p class="warn" id="review" hidden></p>
+    <p id="issues"></p>
+  </div>
 </aside>
+<dialog id="unsaved" aria-labelledby="rig-unsavedTitle">
+  <form method="dialog">
+    <h2 id="unsavedTitle">保存修改？</h2>
+    <p id="unsavedText"></p>
+    <div class="row">
+      <button value="keep" autofocus>继续编辑</button>
+      <button value="discard">放弃修改</button>
+      <button class="primary" value="save">保存并继续</button>
+    </div>
+  </form>
+</dialog>
 <div class="status" id="status" role="status"></div>`;
