@@ -5,6 +5,8 @@ import { matchArtwork, prepare, revise, type Active } from '../project';
 import { hiddenMask, applyHiddenPaint } from './hidden-paint';
 import type { Production } from './record';
 import { maskBrief, readMap, numberedMap, type Plan } from './partition';
+import { sha256 } from '../../glb';
+import { mapReview } from './map-review';
 
 // Preserve the source composition. The director, not a fixed character
 // template, specifies the parts, pose, overlaps and visual landmarks.
@@ -228,11 +230,26 @@ export async function mapBytes(job: Production) {
 }
 
 export async function regionView(job: Production, source: HTMLCanvasElement) {
-  const { image, indices } = numberedMap(await readMap(source, await mapBytes(job)));
+  const bytes = await mapBytes(job);
+  const plate = await readMap(source, bytes);
+  const { image, indices } = numberedMap(plate);
+  const review = mapReview(plate);
+  job.mapReview = review
+    ? { id: job.current.partition!, digest: await sha256(bytes), crop: plate.crop }
+    : undefined;
   return {
-    reference: pngPreview(image),
+    reference: pngPreview(review?.board ?? image),
     details: {
-      task: 'Look at the last image. Use assign_regions once with EVERY numbered region. Use its actual number, not its position in the original plan. The background is already excluded. Identify the face and torso by comparing to the source.',
+      task: 'Compare to the source. In assign_regions use each actual printed region number once, not its position in the plan. Exclude backdrop.',
+      comparison: review && {
+        columns:
+          'Top: numbered map, current cut. Each lower row: region number with original, cut, proposed recovery. Use restore only on rows that recover real ink. Preserve real openings.',
+        restore: review.options,
+        possibleMissingInk: review.areas,
+        crop: plate.crop
+          ? 'The automatic background cut disagrees with this outline. Check the FULL original for missing limbs, props and framing. Only set acceptCrop true if the cut preserves the complete subject with the selected recoveries.'
+          : undefined,
+      },
       foreground: indices,
     },
   };

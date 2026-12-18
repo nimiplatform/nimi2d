@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mappedSubject } from '../../src/rig/scene';
+import { mappedSubject, registeredScene } from '../../src/rig/scene';
 import { resolveMap } from '../../src/rig/agent/partition';
 import { subjectPixels } from '../../src/rig/foreground';
 
@@ -78,4 +78,71 @@ test('an unrelated scene, empty mask, stripe or far offset cannot use the map as
   assert.ok(!mappedSubject(src, { regions: new Uint8Array(regions.length) }));
   const backdrop = scene(0, 0, false);
   assert.ok(!mappedSubject(backdrop.src, { regions: scene().regions }));
+});
+
+test('a registered scene can be inspected without accepting a conflicting paper silhouette', () => {
+  const { src, regions, map } = scene();
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const p = pixel(x, y);
+      if (!regions[p]) {
+        const wash = x >= 8 && y >= 8 && x < width - 8 && y < height - 8;
+        src.data.fill(wash ? 238 : 255, 4 * p, 4 * p + 3);
+      }
+      // The plate mistook an interior mark for a hole. Registration alone
+      // cannot decide whether to restore it or a real background opening.
+      if (x >= 96 && x < 105 && y >= 50 && y < 56) {
+        regions[p] = 0;
+        map.data.set([0, 0, 0, 255], 4 * p);
+      }
+    }
+  const before = src.data.slice();
+  const labels = regions.slice();
+  const alpha = (image: Uint8ClampedArray, x: number, y: number) => image[4 * pixel(x, y) + 3];
+  const original = mappedSubject(src, { regions });
+  assert.ok(original);
+  assert.equal(alpha(original.ink, 14, 60), 255);
+  assert.throws(() => resolveMap(map, src.data, src), /轮廓/);
+  const preview = registeredScene(src, { regions });
+  assert.ok(preview);
+  assert.equal(alpha(preview.ink, 14, 60), 0);
+  assert.equal(alpha(preview.ink, 60, 48), 0);
+  assert.equal(alpha(preview.ink, 100, 52), 0);
+  assert.equal(alpha(preview.ink, 110, 52), 255);
+  assert.deepEqual(src.data, before);
+  assert.deepEqual(regions, labels);
+  assert.deepEqual(mappedSubject(src, { regions })?.ink, original.ink);
+  assert.throws(() => resolveMap(map, src.data, src), /轮廓/);
+});
+
+test('a registered outline cannot silently remove an independent pale or dark part', () => {
+  for (const shade of [235, 30]) {
+    const { src, regions, map } = scene();
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const p = pixel(x, y);
+        if (!regions[p]) {
+          const detached = x >= 8 && x < 22 && y >= 44 && y < 67;
+          src.data.fill(detached ? shade : 255, 4 * p, 4 * p + 3);
+        }
+      }
+    const at = pixel(15, 55) * 4 + 3;
+    assert.equal(registeredScene(src, { regions })?.ink[at], 0);
+    assert.equal(mappedSubject(src, { regions })?.ink[at], 255);
+    assert.throws(() => resolveMap(map, src.data, src), /独立部件/);
+  }
+});
+
+test('an explicit scene preview still needs opaque artwork and a matching contour on both axes', () => {
+  const { src, regions } = scene();
+  // A two-pixel shift is outside this canvas's one-pixel registration
+  // range, even though its strongest edges still reach the inner band.
+  for (const [x, y] of [[2, 0], [0, -2], [17, -12]]) {
+    assert.ok(!registeredScene(src, { regions: scene(x, y).regions }));
+  }
+  assert.ok(!registeredScene(src, { regions: regions.subarray(1) }));
+  assert.ok(!registeredScene(scene(0, 0, false).src, { regions }));
+  src.data[3] = 254;
+  assert.ok(!registeredScene(src, { regions }));
+  assert.equal(mappedSubject(src, { regions })?.ink[3], 254);
 });

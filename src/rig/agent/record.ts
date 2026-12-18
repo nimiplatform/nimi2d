@@ -119,10 +119,15 @@ export class Production {
   faceInView = false;
   repairable = false;
   edgeReview?: 'available' | 'previewed';
+  // A comparison can be accepted only in the turn immediately after viewing it.
+  // Resuming a job reopens the saved candidate, never an unapproved texture.
+  paintReview?: { task: number; layer: string; base: Active; proposed: Active };
+  mapReview?: { id: string; digest: string; crop: boolean };
   unbound: string[] = [];
   canGrip = false;
   inspect(work: Active) {
     this.edgeReview = undefined;
+    this.paintReview = undefined;
     this.canGrip = work.figure.parts.some(
       ({ layer }) => work.figure.structure.bindings.get(layer.id)?.grip || canHold(work.figure, layer.id),
     );

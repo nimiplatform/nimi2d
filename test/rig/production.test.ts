@@ -388,6 +388,61 @@ test('missing or substituted drafts cannot be approved and private storage error
   assert.notEqual((await reopen()).current.status, 'ready');
 });
 
+test('a replacement separation requires a reviewed problem on this plate and a remaining drawing', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const png = { ...choice, formats: ['png'] as Choice['formats'] };
+  const partition = crypto.randomUUID();
+  await job.update({ partition, drawings: 1 });
+  assert.equal(available(job, 'separate_ink', png), false);
+  job.mapReview = { id: crypto.randomUUID(), crop: true, digest: 'other' };
+  assert.equal(available(job, 'separate_ink', png), false);
+  job.mapReview = { id: partition, crop: true, digest: 'reviewed' };
+  assert.equal(available(job, 'separate_ink', choice), false);
+  assert.equal(available(job, 'separate_ink', png), true);
+  const original = job.current;
+  for (const condition of [
+    { calls: 4 },
+    { drawings: 2 },
+    { failedDrawing: 'png' as const },
+    { painting: { task: 8, request: crypto.randomUUID() } },
+  ]) {
+    job.current = { ...original, ...condition };
+    assert.equal(available(job, 'separate_ink', png), false);
+  }
+  assert.equal(available(await reopen(), 'separate_ink', png), false);
+  assert.deepEqual(submits, []);
+});
+
+test('a paint comparison never authorizes a stale patch after reopening or switching layers', async () => {
+  const { job, choice, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.unbound = [];
+  const before = job.current.candidate;
+  const registry = productionTools(job, source, choice, job.scope.signal, noop, () => false)
+    .snapshot()
+    .tools();
+  const keep = registry.find((t) => t.tool.name === 'keep_patch')!.tool;
+  await job.update({ steps: [{ task: 9, label: '试放', time: Date.now() }] });
+  job.paintReview = { base: work, proposed: work, layer: 'p1', task: 9 };
+  assert.ok(available(job, 'keep_patch'));
+  assert.equal(available(await reopen(), 'keep_patch'), false);
+  const refused = await keep.execute(
+    { id: 'p0', previewId: 9, reason: '改错层' },
+    { taskId: 10 } as ToolExecutionApi,
+    BACKGROUND_CONTEXT,
+  );
+  assert.ok(refused.isError);
+  assert.ok(!available(job, 'keep_patch'));
+  const retry = await invoke(await reopen(), choice, 11, 'keep_patch', {
+    id: 'p1',
+    previewId: 9,
+    reason: '重开后沿用旧判断',
+  });
+  assert.ok(retry.isError);
+  assert.deepEqual((await reopen()).current.candidate, before);
+});
+
 test('an edge cleanup cannot write a layer without seeing the current preview', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();

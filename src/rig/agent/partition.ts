@@ -2,7 +2,8 @@ import { writePsd } from 'ag-psd';
 import { regionTexture } from '../occlusion';
 import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
-import { mappedSubject } from '../scene';
+import { mappedSubject, registeredScene } from '../scene';
+import { restoreInk, inkOptions } from './ink-gaps';
 import { tolerance as colourNoise } from '../foreground';
 import { edit, start } from '../document';
 import { prepare, revise } from '../project';
@@ -129,6 +130,8 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
 }
 const RGB = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
+class ShapeMismatch extends Error {}
+
 export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<ArrayBuffer>) {
   const { width: w, height: h } = source;
   const original = pixels(source);
@@ -137,7 +140,18 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
   const image = canvas(w, h);
   image.getContext('2d')!.drawImage(raw, 0, 0, w, h);
   const map = pixels(image);
-  return { image, map, ...resolveMap(map, original.data, original) };
+  let resolved: ReturnType<typeof resolveMap>,
+    crop = false;
+  try {
+    resolved = resolveMap(map, original.data, original);
+  } catch (error) {
+    if (!(error instanceof ShapeMismatch)) throw error;
+    // The background extraction and colour guide disagree. Only an
+    // independently aligned cut can be reviewed. Never accept it silently.
+    resolved = resolveMap(map, original.data, original, registeredScene);
+    crop = true;
+  }
+  return { image, map, original, crop, ...resolved };
 }
 
 export type Assignment = Plan[number] & { region: number };
@@ -203,6 +217,7 @@ export function mapLabels(
   background: string,
   keys: string[],
   original?: Ink,
+  subjectFrom = mappedSubject,
 ) {
   const palette = [background, ...keys].map(RGB);
   const { width: w, height: h, data } = map;
@@ -229,7 +244,7 @@ export function mapLabels(
     nearest[i] = best;
   }
   const subject = original
-    ? mappedSubject(original, { regions: nearest })
+    ? subjectFrom(original, { regions: nearest })
     : { ink: outline, strong: () => true };
   if (!subject) throw new Error('无法核对原画和分区图中的背景。');
   const raw = ('aligned' in subject && subject.aligned) || nearest;
@@ -240,7 +255,7 @@ export function mapLabels(
     if (visible && raw[i]) common++;
   }
   // Compare the actual outline before attempting any edge repair.
-  if (!union || common / union < 0.8) throw new Error('分区图与原画的外轮廓不同。');
+  if (!union || common / union < 0.8) throw new ShapeMismatch('分区图与原画的外轮廓不同。');
   // A mix at the border of two flat colours can match a third colour.
   // Seed only actual plate interiors, then propagate through the ink.
   for (let y = 1; y < h - 1; y++)
@@ -301,7 +316,12 @@ export function mapLabels(
 
 // Never commit a paid plate which cannot be assigned. A visible swatch
 // can disappear after its ambiguous contour pixels have been resolved.
-export function resolveMap(map: Ink, ink: Uint8ClampedArray<ArrayBuffer>, original?: Ink) {
+export function resolveMap(
+  map: Ink,
+  ink: Uint8ClampedArray<ArrayBuffer>,
+  original?: Ink,
+  subjectFrom = mappedSubject,
+) {
   const { background, regions } = readPalette(map, ink);
   const resolve = (items: Colour[]) =>
     mapLabels(
@@ -310,6 +330,7 @@ export function resolveMap(map: Ink, ink: Uint8ClampedArray<ArrayBuffer>, origin
       background,
       items.map((c) => c.hex),
       original,
+      subjectFrom,
     );
   let layout = resolve(regions);
   const visible = regions.filter((_, i) => layout.boxes[i].visible > 0);
@@ -388,9 +409,15 @@ export async function partition(
   mapBytes: Uint8Array<ArrayBuffer>,
   parts: Assignment[],
   name: string,
+  choice?: { acceptCrop?: boolean; restore?: number[] },
 ) {
   const { width: w, height: h } = source;
-  const { ink: matte, regions, labels, boxes } = await readMap(source, mapBytes);
+  const plate = await readMap(source, mapBytes);
+  if (plate.crop && !choice?.acceptCrop) throw new Error('请先对照原画，确认分区没有裁掉角色。');
+  const { ink: matte, regions, labels, boxes, original } = plate;
+  if (choice?.restore?.length) {
+    restoreInk(original, labels, matte, inkOptions(original, labels, matte), choice.restore);
+  }
   const keys = parts.map((p) => p.region);
   if (
     new Set(keys).size !== regions.length ||

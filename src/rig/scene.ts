@@ -6,8 +6,13 @@ type Guide = Uint8ClampedArray | { regions: Uint8Array };
 // A region map can be right even if the original has scenery or paper grain.
 // It still has to locate independently observable edges in the painting.
 export function mappedSubject(src: Source, guide: Guide) {
-  const plain = extractSubject(src, guide);
-  if (plain) return plain;
+  return extractSubject(src, guide) ?? registeredScene(src, guide);
+}
+
+// When a flat-matte extraction disagrees with a plate, callers can preview
+// this cut separately. Edge registration cannot tell whether omitted paint
+// belongs to the subject. Never let that preview replace the default cut.
+export function registeredScene(src: Source, guide: Guide) {
   const { width, height, data } = src;
   const n = width * height;
   if (width < 3 || height < 3 || data.length !== 4 * n || !Number.isSafeInteger(n)) return null;
@@ -83,8 +88,10 @@ function align(src: Source, mask: Uint8Array) {
   let dx = 0,
     dy = 0,
     best = score(0);
-  for (let v = -r; v <= r; v++)
-    for (let u = -r; u <= r; u++) {
+  // The central band reaches another radius past the permissible shift.
+  // A peak there is evidence of an offset the registration cannot undo.
+  for (let v = -2 * r; v <= 2 * r; v++)
+    for (let u = -2 * r; u <= 2 * r; u++) {
       const merit = score(v * w + u);
       if (merit > best) {
         best = merit;
@@ -92,6 +99,7 @@ function align(src: Source, mask: Uint8Array) {
         dy = v;
       }
     }
+  if (Math.max(Math.abs(dx), Math.abs(dy)) > r) return;
   // A nearby stroke is not sufficient. Compare the central band with
   // equally wide flanks. Unrelated edges should win one in three at random.
   let hits = 0;
