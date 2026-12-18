@@ -133,7 +133,7 @@ export async function draw(
         mask = prepared.selection;
         opening = { eyes, target: current.candidate.digest };
         instruction =
-          'Edit only the two white eye openings in this portrait. Paint the same character with both eyes naturally open, matching the original head angle, individual lid shapes, perspective, lighting and brushwork. Keep the corners in place. Include the actual iris, pupil and visible whites. Do not alter eyebrows, lips or the face outside these areas. Keep the exact square framing. ' +
+          'Paint the same character naturally opening both eyes inside the two white selections. Keep the corners, head angle, expression, perspective, lighting and brushwork. Fit a complete upper lash line, iris, pupil and visible whites within the paintable part of each eye. On the far side respect the nose and face outline. Preserve the original skin at mask edges. Do not paint on the mask boundary or change eyebrows, lips or surrounding face. Keep the exact square framing. ' +
           'Use the artist’s brief only to guide the gaze and eye details in this single still: ' +
           current.intent;
       } else if (taskPlan) {

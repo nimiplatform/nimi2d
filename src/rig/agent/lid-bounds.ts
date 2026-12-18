@@ -8,7 +8,9 @@ export const lidStudyPixels = 1024 * 1024;
 // Keep the marked centre. A different patch of dark ink elsewhere in the
 // frame is not a substitute for the requested eye. Each row contributes
 // one clear span, so intersecting row ranges takes at most O(w*h).
-function innerBoxes({ x, y, w, h }: Box, allowed: Uint8Array) {
+function innerBoxes(area: Box, allowed: Uint8Array) {
+  const { x, y, w, h } = area;
+  if (h > w && fitsUpperLid(area, allowed)) return [lowerSquare(area)];
   const cx = Math.floor(w / 2),
     cy = Math.floor(h / 2);
   const rows = Array.from({ length: h }, (_, v) => {
@@ -67,6 +69,24 @@ function bend(lid: Omit<Layer, 'id'>) {
   return centre / (width - 2 * edge) - ends / (2 * edge);
 }
 
+// On a turned face the narrow visible lid can be shorter than the
+// opening above it. Trace the closed line in the lower square. The upper
+// rows are for drawing only and must all belong to the visible face.
+function lowerSquare(area: Box) {
+  return { ...area, y: area.y + area.h - area.w, h: area.w };
+}
+
+function fitsUpperLid(area: Box, allowed: Uint8Array) {
+  return area.h <= 2 * area.w && !allowed.includes(0);
+}
+
+export function traceClosedLid(plate: HTMLCanvasElement, area: Box, allowed: Uint8Array, side: 'L' | 'R') {
+  if (area.h <= area.w) return restingLid(plate, area, side);
+  if (!fitsUpperLid(area, allowed)) return;
+  const lid = restingLid(plate, lowerSquare(area), side);
+  if (bend(lid) >= -1) return lid;
+}
+
 export function innerLid(plate: HTMLCanvasElement, area: Box, allowed: Uint8Array, side: 'L' | 'R') {
   // Limit total tracing work to the pixel count of a single eye study.
   let budget = lidStudyPixels;
@@ -78,6 +98,16 @@ export function innerLid(plate: HTMLCanvasElement, area: Box, allowed: Uint8Arra
       // An upward arch beyond raster rounding may be a brow. Don't keep
       // cropping it until it resembles a straight lid.
       if (arc < -1) return;
+      if (box.h === box.w) {
+        // Do not discard room the artist already gave the upper lid just
+        // because the line detector needs a wider than tall window.
+        while (box.y > area.y && box.h < 2 * box.w) {
+          const row = (box.y - 1 - area.y) * area.w + box.x - area.x;
+          if (allowed.subarray(row, row + box.w).includes(0)) break;
+          box.y--;
+          box.h++;
+        }
+      }
       return { box, arc };
     } catch (error) {
       if (!(error instanceof Error && error.message.startsWith('无法找到完整唇线'))) throw error;

@@ -3,8 +3,8 @@ import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import { classify, operations, type Box, type Layer, type Operation, type Point, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
-import { eyeLayers, irisLayers, mouthLayers, openedEyeLayers, restingLid } from './features';
-import { innerLid, lidStudyPixels } from './lid-bounds';
+import { eyeLayers, irisLayers, mouthLayers, openedEyeLayers } from './features';
+import { innerLid, lidStudyPixels, traceClosedLid } from './lid-bounds';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 
@@ -225,12 +225,14 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
 
 function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
   const { layer, plate, original, crop, regions: surfaces } = eyeSurfaces(work, source, boxes);
-  const regions = surfaces.map(({ area, side, name, permits, check }) => {
-    let lid: Piece;
+  const regions = surfaces.map(({ area, side, name, permits, check, allowed }) => {
+    let lid: Piece | undefined;
     try {
-      lid = restingLid(plate, area, side);
+      lid = traceClosedLid(plate, area, allowed, side);
     } catch (error) {
       if (!(error instanceof Error && error.message.startsWith('无法找到完整唇线'))) throw error;
+    }
+    if (!lid) {
       throw new SelectionProblem(name + '没有找到连续的原闭眼线，请框住两个眼角并避开眉毛。');
     }
     check(lid);

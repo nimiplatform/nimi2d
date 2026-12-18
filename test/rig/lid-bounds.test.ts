@@ -104,6 +104,9 @@ test('a tall angled selection can shrink inside its own boundaries without cross
   assert.deepEqual(entered, marks);
   assert.deepEqual(suggestion.viewerLeft, marks.viewerLeft);
   const [top, left, bottom, right] = suggestion.viewerRight;
+  const opening = featureBox(size, suggestion.viewerRight);
+  assert.equal(top, marks.viewerRight[0]);
+  assert.ok(opening.h > opening.w, 'space above the foreshortened lid remains available');
   assert.ok(
     top >= marks.viewerRight[0] &&
       left >= marks.viewerRight[1] &&
