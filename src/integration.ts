@@ -84,9 +84,22 @@ function native(client: NimiAppScope['client']): client is NimiLocalAppClient {
   return 'auth' in client;
 }
 
+// Runtime reuses the target for studio.motion in this Host session. Finish
+// withdrawing the previous project before registering another under that ID.
+export function createSuggestionReceiver(scope: NimiAppScope) {
+  let idle = Promise.resolve();
+  return (signal: AbortSignal, ready: () => void, handle: (call: Call) => Promise<unknown>) => {
+    const current = idle.then(() => {
+      if (!signal.aborted) return serve(scope, signal, ready, handle);
+    });
+    idle = current.catch(() => {});
+    return current;
+  };
+}
+
 // The author explicitly opens one project for proposals. Runtime checks the
 // separate connection and operation grants for every caller.
-export async function serve(
+async function serve(
   scope: NimiAppScope,
   signal: AbortSignal,
   ready: () => void,

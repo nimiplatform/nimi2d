@@ -44,7 +44,7 @@ import {
 } from './project';
 import { Stage, headEffect, loadModel, reviewChanges, expressionSupport, expressionReview } from './stage';
 import { Archive, encode, type OpenProject } from './storage';
-import { serve, receiveSuggestion } from './integration';
+import { createSuggestionReceiver, receiveSuggestion } from './integration';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => get<HTMLButtonElement>(id);
@@ -129,7 +129,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const tracking = document.createElement('div');
   get('workState').after(tracking);
   let checkingArchive = false;
-  let sharing: AbortController | undefined;
+  const serve = createSuggestionReceiver(scope);
+  let sharing: { controller: AbortController; ready: boolean } | undefined;
   let partners: readonly Partner[] = [];
   let updating = Promise.resolve();
   const current = () => session!.project.current.motion;
@@ -155,12 +156,12 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     });
   }
   function updateAddress() {
-    button('connect').textContent = sharing ? '停止接收' : '接收建议';
+    button('connect').textContent = !sharing ? '接收建议' : sharing.ready ? '停止接收' : '正在连接…';
     get('address').textContent =
-      sharing && session ? session.project.id + ' · 修订 ' + session.project.revision : '';
+      sharing?.ready && session ? session.project.id + ' · 修订 ' + session.project.revision : '';
   }
   function stopSharing() {
-    sharing?.abort();
+    sharing?.controller.abort();
     sharing = undefined;
     updateAddress();
   }
@@ -171,12 +172,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     if (!session) return;
     const projectId = session.project.id;
-    const controller = new AbortController();
-    sharing = controller;
-    button('connect').textContent = '正在连接…';
-    const signal = AbortSignal.any([scope.signal, controller.signal]);
+    const receiver = { controller: new AbortController(), ready: false };
+    sharing = receiver;
+    updateAddress();
+    const signal = AbortSignal.any([scope.signal, receiver.controller.signal]);
+    const ready = () => {
+      receiver.ready = true;
+      updateAddress();
+    };
     try {
-      await serve(scope, signal, updateAddress, (call) =>
+      await serve(signal, ready, (call) =>
         enqueue(async () => {
           signal.throwIfAborted();
           if (!session || session.project.id !== projectId) throw new Error('当前工程已改变。');
@@ -189,7 +194,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     } catch (error) {
       if (!signal.aborted) report(error);
     } finally {
-      if (sharing === controller) stopSharing();
+      if (sharing === receiver) stopSharing();
     }
   }
   function pause() {
