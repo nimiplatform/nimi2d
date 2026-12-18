@@ -756,7 +756,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         current === w &&
         currentLayer() === layer &&
         !lifetime.signal.aborted &&
-        epoch === place &&
         !root.hidden &&
         !findPaint.hidden;
       const choices = el('inkChoices');
@@ -764,14 +763,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       findPaint.disabled = true;
       try {
         const original = await decodeCanvas(await source());
-        if (!here()) return;
+        if (!here() || place !== epoch) return;
         const cuts = inspectOpenings(w, original, layer.id);
         if (!cuts.length) {
           status('在这一层没有找到能从原画补回的空缺。');
           return;
         }
         const preview = await recoverOpenings(w, original, layer, cuts);
-        if (!here()) return;
+        if (!here() || place !== epoch) return;
         const paint = (work: Active) => work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
         const before = paint(w),
           filled = paint(preview);
@@ -833,11 +832,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         restoreInk.showModal();
         await new Promise<void>((done) => restoreInk.addEventListener('close', () => done(), { once: true }));
         if (!here() || restoreInk.returnValue !== 'apply') return;
+        // Clicks inside the modal count as interaction. Only edits after
+        // this explicit choice can invalidate the pending layer write.
+        const accepted = epoch;
         const chosen = selectedCuts();
         if (!chosen.length) return;
         const next =
           chosen.length === cuts.length ? preview : await recoverOpenings(w, original, layer, chosen);
-        if (!here()) return;
+        if (!here() || accepted !== epoch) return;
         pack(next);
         current = next;
         renderLayers(next);
@@ -846,7 +848,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       } finally {
         choices.replaceChildren();
         findPaint.disabled = false;
-        if (here()) findPaint.focus({ preventScroll: true });
+        if (!root.hidden && !findPaint.hidden && document.activeElement === document.body)
+          findPaint.focus({ preventScroll: true });
       }
     });
   checkFringe.onclick = async () => {
