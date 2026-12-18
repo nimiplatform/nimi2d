@@ -150,6 +150,8 @@ export function reviewFigure(
 
   const rest = new Map<number, number>();
   const crop = bottomContact(figure);
+  const noLegs = !parts.some(({ joint }) => joint.role === 'leg');
+  if (!crop && noLegs) warn('framing', '请核对下身的裁切和前景遮挡。若原画中能看到左腿或右腿，请检查分层。');
   const bodyTimes = [0, 650, 807, 890, 1460, 2200];
   const times = motion.closedAtRest ? new Set([...bodyTimes, ...eyeTimes(motion)]) : bodyTimes;
   for (const ms of times) {
@@ -244,7 +246,7 @@ export function reviewFigure(
     const figureView = eyesOnly ? undefined : visible(full, 288, 384, false);
     const close = visible(region, 288, 256, true);
     const label = '在 ' + ms + ' ms ';
-    if (!crop && figureView) {
+    if (!crop && !noLegs && figureView) {
       for (const dir of sides) {
         if (!any('leg', dir)) warn('leg' + dir, '未识别角色' + name(dir) + '腿，请核对全身范围与遮挡');
         else if (!figureView.seen('leg', dir))

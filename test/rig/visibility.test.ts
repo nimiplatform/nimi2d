@@ -152,6 +152,15 @@ test('a visible torso cropped by the frame omits both legs only, preserving shou
   assert.match(review, /左眼闭眼线.*不可见/);
 });
 
+test('an ambiguous cut above the bottom is one framing review without guessing which leg was in the picture', () => {
+  const page = portrait();
+  page.h = 160;
+  const review = check(page, [reorder]);
+  assert.equal(review.filter((t) => t.includes('腿')).length, 1);
+  assert.match(review.join(), /裁切.*左腿.*右腿/);
+  assert.doesNotMatch(review.join(), /未识别角色.腿/);
+});
+
 test('blank space, faint pixels, a narrow tab or another part at the bottom cannot establish a crop', () => {
   const page = portrait();
   page.h = 160;
