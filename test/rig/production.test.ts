@@ -340,12 +340,28 @@ test('a review with only delivery left can authorize corrections without buying 
   assert.deepEqual(extension, { maxCalls: 21, maxDrawings: 1 });
   for (const status of ['working', 'ready', 'paused'] as const)
     assert.equal(correctionLimit({ ...pending, status }), undefined);
-  assert.equal(correctionLimit({ ...pending, calls: 14 }), undefined);
+  assert.equal(correctionLimit({ ...pending, calls: 13 }), undefined);
   assert.deepEqual((await reopen()).current, pending);
   await job.update({ ...extension, status: 'paused' });
   assert.ok(available(job, 'adjust_parts'));
   assert.equal(available(job, 'draw_layers'), false);
   assert.equal(available(job, 'separate_ink'), false);
+  assert.equal(submits.length, 0);
+});
+
+test('the two reserved inspection and delivery decisions cannot repair a reviewed take', async () => {
+  const { job, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  await job.update({ status: 'review', calls: 20, maxCalls: 22, drawings: 3, maxDrawings: 3 });
+  const r = (await reopen()).current;
+  assert.equal(available(job, 'patch_layer'), false);
+  assert.equal(available(job, 'adjust_parts'), false);
+  assert.equal(available(job, 'check_face'), true);
+  assert.deepEqual(correctionLimit(r), { maxCalls: 26, maxDrawings: 3 });
+  assert.equal(correctionLimit({ ...r, status: 'paused' }), undefined);
+  assert.equal(correctionLimit({ ...r, waiting: true }), undefined);
+  assert.equal(correctionLimit({ ...r, needsFace: true }), undefined);
+  assert.deepEqual((await reopen()).current, r);
   assert.equal(submits.length, 0);
 });
 

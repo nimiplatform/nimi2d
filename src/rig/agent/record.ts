@@ -114,13 +114,13 @@ export function canRequestEyes(r: Receipt) {
   );
 }
 
-// When the last decision is reserved for delivery, a take already returned
-// for review cannot be corrected with that decision alone. Ask for a new
-// allowance explicitly. A paused run can still use its final decision.
+// In a finished review the final check and delivery cannot make edits.
+// A paused run can still use them without changing its original allowance.
 export function correctionLimit(r: Receipt): Limits | undefined {
   if (r.status === 'working' || r.status === 'ready' || r.waiting || r.painting) return;
   const remaining = r.maxCalls - r.calls;
-  if (remaining > 0 && !(r.status === 'review' && r.candidate && remaining === 1)) return;
+  const reserved = r.candidate?.fitted && !r.needsFace ? 2 : 1;
+  if (remaining > 0 && !(r.status === 'review' && r.candidate && remaining <= reserved)) return;
   return { maxCalls: r.calls + 6, maxDrawings: r.drawings };
 }
 
