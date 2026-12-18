@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from './seam';
 import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
+import { cropBakedSurface } from './frame-clip';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
@@ -464,7 +465,9 @@ export class Stage {
       typeof target === 'object' ? target : target === 'face' ? face : target === 'chest' ? body : undefined;
     const span = selection
       ? Math.min(1, Math.max((selection.w / page.w) * 1.7, (selection.h / page.h) * 1.25))
-      : wholeTakeSpan(this.figure);
+      : target === 'page'
+        ? 1
+        : wholeTakeSpan(this.figure);
     const origin = (c: number) =>
       selection ? Math.max(0, Math.min(1 - span, c - span / 2)) : (1 - span) / 2;
     const x = origin(selection ? (selection.x + selection.w / 2) / page.w : 0.5);
@@ -720,15 +723,19 @@ function cover(f: Figure) {
   return Uint8Array.from(atob(small.toDataURL('image/png').split(',')[1]), (c) => c.charCodeAt(0));
 }
 
-export async function exportGLB(f: Figure) {
+const glbLimit = 64 * 1024 * 1024;
+
+export async function exportGLB(f: Figure, { cropToPage = false } = {}) {
   if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
   const scene = new THREE.Scene();
   const surfaces: Surface[] = [];
+  let remaining = glbLimit;
   try {
     const tracks = f.parts.map((part, i) => {
       const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length));
       surfaces.push(mesh);
+      if (cropToPage) remaining -= cropBakedSurface(mesh, track, f.page, remaining);
       scene.add(mesh);
       return track;
     });
@@ -780,7 +787,7 @@ export function finishTextures(result: ArrayBuffer, thumbnail: Uint8Array) {
   doc.buffers[0].byteLength = offset;
   const json = new TextEncoder().encode(JSON.stringify(doc));
   const padded = Math.ceil(json.length / 4) * 4;
-  if (28 + padded + offset > 64 * 1024 * 1024)
+  if (28 + padded + offset > glbLimit)
     throw new Error('含封面的 GLB 超过 64 MiB，请缩小原画后再导出。');
   const aligned = new Uint8Array(28 + padded + offset);
   aligned.set(bytes.subarray(0, 20));
