@@ -27,6 +27,7 @@ export const layout = `
 </aside>
 <section class="stage-area">
   <div class="row view-tools">
+    <button id="backdrop" aria-pressed="false" hidden>原画背景</button>
     <select id="focus" aria-label="查看部位"><option value="all">全身</option><option value="page">原画幅</option><option value="face">面部</option><option value="chest">肩袖</option></select>
     <label><input id="original" type="checkbox"/>原稿</label>
     <label><input id="wire" type="checkbox"/>网格</label>
@@ -197,6 +198,7 @@ export const layout = `
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
     <button id="adopt" class="primary" hidden>打开候选工程</button>
+    <small id="sceneNote" hidden>背景会单独成层。被挡住的部分在本机补齐，请检查动作边缘。打开工程后可撤销。</small>
     <button id="resume" hidden>继续制作</button>
     <button id="underpaint" hidden>检查并补画遮挡处</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary>

@@ -3,6 +3,7 @@ import { Archive } from '../storage';
 import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
+import { addBackdrop, hasBackdrop } from './backdrop';
 import { edit, pack, start, unpack } from './document';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
@@ -188,10 +189,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   // The history view shares the actual stage and transport with the
   // editor. Previewing a production never makes it the editable document.
   let reviewing: Figure | undefined;
+  const backdrop = button('backdrop');
+  let withScene: Active | undefined;
+  const selectedTake = () => withScene && reviewing === withScene.figure ? withScene : candidate;
   function endMotionReview() {
     if (!reviewing) return;
     if (playing) seek(timeline.valueAsNumber);
     reviewing = undefined;
+    withScene = undefined;
+    backdrop.hidden = true;
+    backdrop.setAttribute('aria-pressed', 'false');
+    button('adopt').textContent = '打开候选工程';
+    el('sceneNote').hidden = true;
     studio.classList.remove('reviewing');
     viewport.hidden = button('motionView').hidden = true;
     viewport.setAttribute('aria-label', '原画画布');
@@ -2029,6 +2038,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current && work && reference && r?.candidate?.fitted && !r.needsFace && !r.partition) {
       stage ??= new Stage(viewport);
       reviewing = work.figure;
+      backdrop.hidden = hasBackdrop(work);
       select('focus').value = 'all';
       timeline.valueAsNumber = 0;
       button('play').disabled = false;
@@ -2469,21 +2479,48 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         rawFormat === 'png' ? 'parts.png' : rawFormat === 'patch' ? 'underpaint.png' : 'artwork.svg.txt',
       );
   };
+  backdrop.onclick = () =>
+    void run(async () => {
+      const base = candidate;
+      const source = base && artwork.get(base.original);
+      if (!base || !source || !reviewing || current || jobAbort) return;
+      const enable = reviewing === base.figure;
+      if (enable && !withScene) {
+        backdrop.disabled = true;
+        backdrop.textContent = '补全背景中…';
+        button('adopt').disabled = true;
+        try {
+          const image = await decodeCanvas(await source());
+          if (candidate !== base || !reviewing || lifetime.signal.aborted) return;
+          const next = await addBackdrop(base, image);
+          if (candidate !== base || !reviewing || lifetime.signal.aborted) return;
+          withScene = next;
+        } finally {
+          backdrop.disabled = button('adopt').disabled = false;
+          backdrop.textContent = '原画背景';
+        }
+      }
+      reviewing = enable ? withScene!.figure : base.figure;
+      backdrop.setAttribute('aria-pressed', String(enable));
+      button('adopt').textContent = enable ? '打开带背景的工程' : '打开候选工程';
+      el('sceneNote').hidden = !enable;
+      if (!viewport.hidden) draw();
+    });
   button('adopt').onclick = () =>
     void run(async () => {
-      const target = candidate;
-      if (!candidate || !(await allowReplace()) || target !== candidate) return;
+      const target = selectedTake();
+      if (!target || !(await allowReplace()) || target !== selectedTake()) return;
       const position =
-        reviewing === candidate.figure
+        reviewing === target.figure
           ? { focus: select('focus').value, at: timeline.valueAsNumber }
           : undefined;
-      display(candidate, true);
+      display(target, true);
       if (position) {
         select('focus').value = position.focus;
         stage!.focus(position.focus);
         seek(position.at);
       }
-      job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
+      job('已打开候选「' + target.doc.name + '」，请核对后保存。', target.doc.id);
       candidate = undefined;
       button('redrawAi').hidden = button('adopt').hidden = true;
     });
