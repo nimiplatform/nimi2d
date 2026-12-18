@@ -552,6 +552,43 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       });
     if (['arm', 'sleeve'].includes(binding.role)) {
       const part = current.figure.parts.find((p) => p.layer === l)!;
+      const { dir, reach } = part.joint;
+      if (reach) {
+        const { motion } = current.figure.structure;
+        const key = dir > 0 ? 'leftInward' : 'rightInward';
+        const label = (dir > 0 ? '左' : '右') + '臂内收';
+        const range = slider(host, label, motion[key] ?? 0, 0, 1, 0.01, (n) => {
+          commit({ kind: 'motion', motion: { ...motion, [key]: n } });
+          if (!playing) seek(1460);
+        });
+        range.addEventListener('input', () => {
+          if (playing || trial || input('original').checked) return;
+          seek(1460);
+          stage?.draw(sample({ ...motion, [key]: range.valueAsNumber }, 1460));
+        });
+        const linked = visible.filter(
+          (p) => p.joint.dir === dir && (p.joint.role === 'arm' || p.joint.role === 'sleeve'),
+        );
+        const garment = visible
+          .slice()
+          .reverse()
+          .find((p) => ['body', 'collar', 'skirt'].includes(p.joint.role));
+        if (garment && linked.some((p) => visible.indexOf(p) < visible.indexOf(garment))) {
+          const lift = document.createElement('button');
+          lift.textContent = linked.length > 1 ? '将手臂和衣袖放到衣身前' : '将手臂放到衣身前';
+          const scopeNote = document.createElement('small');
+          scopeNote.textContent = '整段动作生效，可撤销。';
+          const rest = linked.filter((p) => p !== part).map((p) => p.layer.id);
+          lift.onclick = () =>
+            commit({
+              kind: 'stack',
+              layer: l.id,
+              inFrontOf: garment.layer.id,
+              ...(rest.length ? { together: rest } : {}),
+            });
+          host.append(lift, scopeNote);
+        }
+      }
       const [px, py] = part.joint.pivot;
       const pivot: [number, number] = binding.pivot ?? [
         Math.max(0, Math.min(1, (px - l.x) / l.w)),

@@ -50,6 +50,8 @@ export const motion = z.strictObject({
   reduceLipOverlap: z.boolean().optional(),
   blink: value,
   arm: value,
+  leftInward: value.optional(),
+  rightInward: value.optional(),
   drag: value,
   blinkMs: z.number().int().min(40).max(420),
   leftCorrection: z.number().min(-1).max(1),
@@ -72,7 +74,12 @@ export const editSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('shade'), stain }),
   z.object({ kind: z.literal('motion'), motion }),
   redraw,
-  z.strictObject({ kind: z.literal('stack'), layer: identifier, inFrontOf: identifier }),
+  z.strictObject({
+    kind: z.literal('stack'),
+    layer: identifier,
+    together: z.array(identifier).min(1).max(127).optional(),
+    inFrontOf: identifier,
+  }),
 ]);
 export type Edit = z.infer<typeof editSchema>;
 export type Stain = z.infer<typeof stain>;
@@ -166,6 +173,8 @@ export function sample(m: Motion, ms: number): Pose {
     mouth: aperture(m, ms),
     ...(m.reduceLipOverlap ? { reduceLipOverlap: true } : {}),
     arm: m.arm * lift(ms),
+    ...(m.leftInward ? { leftInward: m.leftInward * lift(ms) } : {}),
+    ...(m.rightInward ? { rightInward: m.rightInward * lift(ms) } : {}),
     sway: m.drag && m.turn && ms < duration ? m.drag * m.turn * follow(ms, turn, 12) : 0,
     cloth: m.drag && m.arm && ms < duration ? m.drag * m.arm * follow(ms, lift, 16) : 0,
   };
@@ -208,11 +217,13 @@ export function structure(
   for (const edit of edits) {
     switch (edit.kind) {
       case 'stack': {
-        const { layer, inFrontOf } = edit;
-        if (layer === inFrontOf || !bindings.has(layer) || !bindings.has(inFrontOf))
+        const { layer, together = [], inFrontOf } = edit;
+        const selected = new Set([layer, ...together]);
+        const moving = order.filter((id) => selected.has(id));
+        if (moving.length !== 1 + together.length || selected.has(inFrontOf) || !bindings.has(inFrontOf))
           throw new Error('画序引用的图层无效');
-        order.splice(order.indexOf(layer), 1);
-        order.splice(order.indexOf(inFrontOf) + 1, 0, layer);
+        for (const id of moving) order.splice(order.indexOf(id), 1);
+        order.splice(order.indexOf(inFrontOf) + 1, 0, ...moving);
         break;
       }
       case 'redraw':
@@ -302,6 +313,8 @@ export function skeleton(page: Page, structure: Structure) {
         : find(sleeves);
     const limb = anchor || find(arms);
     const arm = settings.role === 'arm' || settings.role === 'sleeve';
+    const skin = arm ? find(group('arm')) : undefined;
+    const armLayer = skin?.sourceBounds ?? skin;
     const pivot: Point = settings.pivot
       ? [l.x + settings.pivot[0] * l.w, l.y + settings.pivot[1] * l.h]
       : arm && limb
@@ -311,6 +324,14 @@ export function skeleton(page: Page, structure: Structure) {
       ...settings,
       gain: settings.gain ?? eyeGain,
       pivot,
+      // A long hanging sleeve extends far below the arm. Estimate reach
+      // from the arm itself and keep an explicit shoulder pivot untouched.
+      reach: armLayer && {
+        baseY: settings.pivot ? pivot[1] : Math.min(pivot[1], armLayer.y + armLayer.h * 0.13),
+        x: armLayer.x + armLayer.w * (dir > 0 ? 0.88 : 0.12),
+        y: armLayer.y + armLayer.h * 0.9,
+        drape: anchor ? clamp((anchor.y + anchor.h - armLayer.y - armLayer.h) / armLayer.h) : 0,
+      },
       dir,
       head,
       headX,
@@ -382,6 +403,57 @@ export function upperBodyShift(head: Box, pose: Pose): Point {
   return [pose.turn * head.w * 0.055, -pose.arm * head.h * 0.018];
 }
 
+// Bend in the moving arm's local frame after its existing authored swing.
+// Spread the elbow over a circular arc. The hand beyond the arc follows
+// its end tangent as a rigid unit rather than stretching across the torso.
+function armBend(
+  j: Joint,
+  reach: NonNullable<Joint['reach']>,
+  amount: number,
+  c: number,
+  s: number,
+  shiftX: number,
+  shiftY: number,
+) {
+  const cx = j.pivot[0] + shiftX,
+    cy = reach.baseY + shiftY;
+  const ex = reach.x - j.pivot[0],
+    ey = reach.y - reach.baseY;
+  const length = Math.max(1, Math.hypot(ex, ey));
+  const tx = (ex * c - ey * s) / length,
+    ty = (ex * s + ey * c) / length;
+  const start = 0.18 * length,
+    arc = 0.62 * length;
+  const radians = (j.dir * amount * clamp(j.gain ?? 1) * Math.PI) / 180;
+  // A trailing sleeve needs more shoulder rotation and less elbow curl
+  // so that the hanging panel below the cuff can still fall vertically.
+  const elbow = radians * (100 - 87 * reach.drape),
+    shoulder = radians * (20 + 34 * reach.drape);
+  const radius = arc / elbow;
+  const drop = j.role === 'sleeve' && reach.drape ? reach.y + 0.16 * length : Infinity;
+  return (x: number, y: number): Point => {
+    const tail = Math.max(0, y - drop);
+    let dx = x - cx,
+      dy = y - cy - tail;
+    const u = ty * dx - tx * dy,
+      v = tx * dx + ty * dy;
+    if (v > start) {
+      const q = Math.min(1, (v - start) / arc) * elbow;
+      const extra = Math.max(v - start - arc, 0);
+      const a = Math.cos(q),
+        b = Math.sin(q);
+      const across = u * a + radius * (a - 1) - extra * b;
+      const along = (radius + u) * b + start + extra * a;
+      dx = across * ty + along * tx;
+      dy = along * ty - across * tx;
+    }
+    const angle = shoulder * ease((Math.hypot(dx, dy) / j.head.h - 0.16) / 0.9);
+    const cos = Math.cos(angle),
+      sin = Math.sin(angle);
+    return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos + tail];
+  };
+}
+
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
   const result = new Float32Array(mesh.rest.length);
   const {
@@ -407,9 +479,11 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
   const isHead = isEye || ['mouth', 'lips', 'hair', 'features', 'face'].includes(role);
   const limb = role === 'sleeve' || role === 'arm';
   const mouthScale = (role === 'mouth' || role === 'lips') && j.mouth ? mouthWeight(role, pose) : 1;
+  const inward = (dir > 0 ? pose.leftInward : pose.rightInward) ?? 0;
   const angle = -dir * pose.arm * gain * 0.24;
   const c = Math.cos(angle),
     s = Math.sin(angle);
+  const bend = inward && gain && j.reach ? armBend(j, j.reach, inward, c, s, shiftX, shiftY) : undefined;
   for (let i = 0; i < mesh.rest.length; i += 2) {
     let x = mesh.rest[i],
       y = mesh.rest[i + 1];
@@ -498,6 +572,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
         y += lock * (originalY + torso * shiftY - y);
       }
     }
+    if (bend) [x, y] = bend(x, y);
     result[i] = x;
     result[i + 1] = y;
   }

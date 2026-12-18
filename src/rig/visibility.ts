@@ -91,6 +91,7 @@ export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'
       warn('light' + dir, name(dir) + '眼缺少独立高光，请对照原稿');
   }
 
+  const rest = new Map<number, number>();
   for (const ms of [0, 650, 807, 890, 1460, 2200]) {
     const pose = sample(motion, ms);
     const posed = inputs.map((p) => ({
@@ -103,7 +104,11 @@ export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'
       for (const [i, item] of posed.entries()) {
         rasterize(item, area, w, h, (idx, pixel) => {
           occupied[idx] |= item.mask;
-          front[idx] = (i + 1) * 4 + (detail ? (item.marks?.[pixel] ?? 0) : 0);
+          // Count the visible distal end separately. The shoulder may
+          // remain visible while a folded hand disappears behind clothing.
+          const distal =
+            item.part.joint.role === 'arm' && pixel >= 0.72 * item.image.width * item.image.height;
+          front[idx] = (i + 1) * 4 + (detail ? (item.marks?.[pixel] ?? 0) : Number(distal));
         });
       }
       if (detail && !ms) {
@@ -160,7 +165,13 @@ export function reviewFigure(figure: Pick<Figure, 'page' | 'parts' | 'structure'
         sleeve = dir > 0 ? leftSleeve : rightSleeve;
       if (!figureView.seen('leg', dir))
         warn('leg' + dir, side + '腿' + label + '不可见，请核对衣物遮挡和画序');
-      if (any('arm', dir) && !figureView.seen('arm', dir) && !figureView.seen('sleeve', dir))
+      const distal = figureView.seen('arm', dir, 1);
+      const visibleArm = figureView.seen('arm', dir) + distal;
+      if (!ms) rest.set(dir, distal);
+      const before = rest.get(dir) ?? 0;
+      if ((dir > 0 ? pose.leftInward : pose.rightInward) && before > 10 && distal < before * 0.1)
+        warn('covered' + dir, side + '手' + label + '几乎不可见，请检查衣身与手臂的画序');
+      if (any('arm', dir) && !visibleArm && !figureView.seen('sleeve', dir))
         warn('arm' + dir, side + '臂' + label + '被完全挡住，请检查画序');
       if (any('arm', dir) && any('sleeve', dir)) {
         if (!figureView.overlap(body | sleeve) || !figureView.overlap(sleeve | arm))

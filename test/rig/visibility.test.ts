@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { type Edit, type Layer, type Page, skeleton, structure, triangulate } from '../../src/rig/rig';
+import {
+  defaultMotion,
+  type Edit,
+  type Layer,
+  type Page,
+  skeleton,
+  structure,
+  triangulate,
+} from '../../src/rig/rig';
 import { comparePixels, reviewFigure } from '../../src/rig/visibility';
 import { start, edit } from '../../src/rig/document';
 import type { Figure } from '../../src/rig/stage';
@@ -91,4 +99,16 @@ test('a different silhouette and a large color replacement require comparison wi
   assert.match(comparePixels(source, ink(12, 12, 20)).join(), /颜色/);
   other.data.fill(0, 0, 12 * 6 * 4);
   assert.match(comparePixels(source, other).join(), /轮廓/);
+});
+
+test('an inward hand hidden behind clothing is reported separately from the upper arm', () => {
+  const page = art();
+  const behind: Edit = { kind: 'stack', layer: 'p2', inFrontOf: 'p4' };
+  const reach: Edit = { kind: 'motion', motion: { ...defaultMotion, leftInward: 1 } };
+  assert.doesNotMatch(check(page, [reorder, behind]).join(), /左手/);
+  assert.match(check(page, [reorder, behind, reach]).join(), /左手.*不可见/);
+  assert.doesNotMatch(
+    check(page, [reorder, behind, reach, { kind: 'stack', layer: 'p3', inFrontOf: 'p2' }]).join(),
+    /左手/,
+  );
 });

@@ -376,3 +376,50 @@ test('high-gain iris and lash contours stay aligned through partial closure with
       for (let k = 2; k < surface.length; k += 2) assert.ok(surface[k] > surface[k - 2]);
     }
 });
+
+test('inward reach follows one arm and its sleeve, preserves the other side and returns at the authored time', async () => {
+  const left = layer(10, 'arm_L', { x: 71, y: 36, w: 24, h: 66 });
+  const right = layer(11, 'arm_R', { x: 5, y: 36, w: 24, h: 66 });
+  const art = { ...page, layers: [right, left, ...page.layers] };
+  const stroke = { ...defaultMotion, leftInward: 1, blinkMs: 305, drag: 0 };
+  const edits: Edit[] = [{ kind: 'motion', motion: stroke }];
+  const painter = skeleton(art, structure(art, edits));
+  const point = (l: Layer, t: number, folded: boolean, lock = false) => {
+    const joint = painter.bind(l);
+    const mesh = { rest: [85, 73], triangles: [], uv: [0.5, 0.8] };
+    return poseMesh(
+      mesh,
+      l,
+      lock ? { ...joint, gain: 0 } : joint,
+      sample(folded ? stroke : defaultMotion, t),
+      0,
+    );
+  };
+  const cuff = art.layers[2];
+  for (const t of [0, 200, 690, 1030, 1460, 2180, 3200]) {
+    assert.deepEqual(point(right, t, true), point(right, t, false));
+    assert.deepEqual(point(left, t, true, true), point(left, t, false, true));
+    assert.deepEqual(point(left, t, true), point(cuff, t, true));
+    if (!t || t === duration) assert.deepEqual(point(left, t, true), point(left, t, false));
+  }
+  assert.ok(point(left, 1460, true)[0] < point(left, 1460, false)[0] - 20);
+  const mirror = sample({ ...defaultMotion, rightInward: 1 }, 1460);
+  assert.deepEqual(
+    poseMesh({ rest: [85, 73], triangles: [], uv: [0.5, 0.8] }, left, painter.bind(left), mirror, 0),
+    point(left, 1460, false),
+  );
+  const stack: Edit = { kind: 'stack', layer: left.id, together: [cuff.id], inFrontOf: 'p2' };
+  const w = await start(Uint8Array.of(1), 'Arm', 'svg');
+  const reached = edit(w.doc, edits[0]);
+  const onTop = edit(reached, stack);
+  const state = structure(art, onTop.past);
+  assert.deepEqual(state.order.slice(state.order.indexOf('p2') + 1, state.order.indexOf('p2') + 3), [
+    left.id,
+    cuff.id,
+  ]);
+  assert.deepEqual(state.motion, stroke);
+  assert.deepEqual(structure(art, edit(onTop, 'undo').past), structure(art, reached.past));
+  assert.throws(() => structure(art, [{ ...stack, together: [left.id] }]), /画序/);
+  assert.throws(() => structure(art, [{ ...stack, together: ['p999'] }]), /画序/);
+  assert.throws(() => edit(w.doc, { kind: 'motion', motion: { ...stroke, leftInward: 1.2 } }));
+});

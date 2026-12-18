@@ -16,6 +16,7 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.
 
 - Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
+- Select an arm or sleeve and adjust its inward bend in **绑定**. The hand and sleeve on that side follow the existing arm timing. If clothing hides the hand, bring the arm and sleeve in front together. This changes their stacking order for the entire take and can be undone.
 - Use **图层** for binding, pivots and stacking order. Select a region or sample a color to protect skin in a shared layer. Under **重绘**, open layered artwork of the same aspect ratio to replace one layer or add a missing part in front of or behind it. Preview the change before applying. Keep the source for vector edits because the project stores the accepted pixels.
 - Choose **保存** to save on this device. Export an editable NRIG to retain the source, bindings and history. The GLB includes the animation and a transparent cover of the character at rest with your current colors and contours. Compatible players can drive the mouth during speech.
 
