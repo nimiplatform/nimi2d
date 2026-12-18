@@ -5,11 +5,11 @@ import { inspectBody, sha256, type Body } from './glb';
 import {
   atTime,
   exportMotion,
-  expressionOverlap,
   posturePreviewTime,
   unavailableExpression,
   type ExpressionSupport,
 } from './motion';
+import { blinkChange, expressionChange, insertClip, type Clip } from './timeline';
 import { projectTitle } from './library';
 import { importBlinks } from './import-blinks';
 import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from './partner';
@@ -24,7 +24,6 @@ import {
   faceLabel,
   numericFields,
   removeExpression,
-  withExpression,
   type Expression,
   type Preset,
   offer,
@@ -107,6 +106,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
+  let previewTitle = '';
   let selectedExpression = '';
   let selected = '',
     time = 0,
@@ -125,7 +125,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let partners: readonly Partner[] = [];
   let updating = Promise.resolve();
   const current = () => session!.project.current.motion;
-  const active = () => current().blinks.find((b) => b.id === selected)!;
+  // Keep the latest input visible while previous saves settle. Writes are
+  // still serialized and rebased by object ID on the last committed frame.
+  let draft: Motion | undefined;
+  const displayed = () => draft ?? current();
+  const active = () => displayed().blinks.find((b) => b.id === selected)!;
   function enqueue<T>(work: () => Promise<T>) {
     const pending = updating.then(() => {
       scope.signal.throwIfAborted();
@@ -187,7 +191,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function draw(preview?: Motion) {
     if (!session || !stage) return;
-    const m = preview ?? viewed ?? current();
+    const m = preview ?? viewed ?? displayed();
     time = Math.min(time, m.duration);
     const baseline = input('split').checked
       ? viewed
@@ -241,7 +245,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     if (!session) return;
     timelineChoice++;
-    const m = viewed ?? current();
+    const m = viewed ?? displayed();
     if (time >= m.duration) time = 0;
     playing = true;
     button('play').ariaLabel = button('play').textContent = '暂停';
@@ -339,6 +343,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     opened++;
     time = 0;
     timelineChoice = 0;
+    draft = undefined;
     selected = project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
     session = { project, digest, body, model, support };
@@ -387,16 +392,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     if (!session) return;
     await present(await archive.save(next, session), sameView);
   }
-  async function present(saved: OpenProject, sameView: boolean) {
+  async function present(saved: OpenProject, sameView: boolean, submitted?: Motion) {
     if (scope.signal.aborted || !session) return;
     const next = saved.project;
     session = { ...session, ...saved };
     notifySaved();
     button('motionName').textContent = projectTitle(next.name);
     updateAddress();
+    // An older acknowledgement must not repaint over a newer manual edit.
+    if (submitted && draft !== submitted) return;
+    if (submitted) draft = undefined;
     if (!sameView) {
       position++;
-      viewed = undefined;
+      if (!submitted) viewed = undefined;
       pause();
       refresh();
     } else {
@@ -407,37 +415,68 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     if (!get('motion').hidden) notice('已保存到本机');
   }
-  function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture') {
+  function editError(error: unknown, reason: string) {
+    return error instanceof ZodError && error.issues[0].code === 'custom'
+      ? new Error('未保存 · ' + reason + ' · ' + error.issues[0].message)
+      : error;
+  }
+  function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture', added?: Clip) {
+    if (!session || viewed) return;
     const key = opened,
       cursor = timelineChoice;
+    let submitted: Motion;
+    try {
+      submitted = projectSchema.shape.current.shape.motion.parse(fn(displayed()));
+    } catch (error) {
+      refresh(true);
+      report(editError(error, reason));
+      return;
+    }
+    const before = displayed();
+    draft = submitted;
+    // Export reads the committed revision. Don't offer the previous file
+    // while the value shown on the timeline still awaits confirmation.
+    button('backup').disabled = button('deliver').disabled = true;
+    if (added) {
+      if ('preset' in added) {
+        selectedExpression = added.id;
+        inspect('face');
+      } else {
+        selected = added.id;
+        inspect('eye');
+      }
+    }
+    if (
+      added ||
+      submitted.blinks.length < before.blinks.length ||
+      (submitted.expressions?.length ?? 0) < (before.expressions?.length ?? 0)
+    )
+      refresh(true);
+    notice('正在保存…');
     run(async () => {
-      if (!session || key !== opened || viewed) return;
+      if (!session || key !== opened) return;
       try {
-        await commit(edit(session.project, fn(current()), reason));
-        if (cursor !== timelineChoice) return;
+        const saved = await archive.save(edit(session.project, fn(current()), reason), session);
+        await present(saved, false, submitted);
+        if (scope.signal.aborted || key !== opened || viewed || draft || cursor !== timelineChoice) return;
         if (target === 'posture' && !timelineChoice) previewPosture(current());
         else if (typeof target === 'number') seek(target);
       } catch (e) {
-        refresh(true);
-        if (e instanceof ZodError && e.issues[0].code === 'custom')
-          throw new Error('未保存 · ' + reason + ' · ' + e.issues[0].message);
-        throw e;
+        if (scope.signal.aborted || key !== opened) return;
+        if (draft === submitted) {
+          draft = undefined;
+          refresh(true);
+        }
+        throw editError(e, reason);
       }
     });
   }
-  function modifyBlink(change: Partial<Blink>, reason: string) {
-    const id = selected;
+  function addClip(clip: Clip, reason: string, target: number) {
+    update((m) => insertClip(m, clip), reason, target, clip);
+  }
+  function modifyBlink(change: Partial<Omit<Blink, 'id'>>, reason: string) {
     const seekTo = { ...active(), ...change };
-    update(
-      (m) => ({
-        ...m,
-        blinks: m.blinks
-          .map((b) => (b.id === id ? { ...b, ...change } : b))
-          .sort((a, b) => a.start - b.start),
-      }),
-      reason,
-      seekTo.start + seekTo.close + seekTo.hold / 2,
-    );
+    update(blinkChange(selected, change), reason, seekTo.start + seekTo.close + seekTo.hold / 2);
   }
   const tracks = get('faceTracks');
   const trackHint = get('trackHint');
@@ -507,11 +546,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         if ('preset' in clip) {
           selectedExpression = clip.id;
           inspect('face');
-          update(
-            (live) => withExpression(live, { ...clip, start }),
-            '移动' + faceLabel[clip.preset],
-            start + clip.enter,
-          );
+          update(expressionChange(clip.id, { start }), '移动' + faceLabel[clip.preset], start + clip.enter);
         } else {
           selected = clip.id;
           inspect('eye');
@@ -523,6 +558,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   function show(m?: Motion, title = '') {
     if (!session) return;
     viewed = m;
+    previewTitle = title;
     if (!m) select('compare').value = 'current';
     pause();
     position++;
@@ -532,11 +568,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('addAa').disabled = !!m || !session.support.aa;
     button('returnEdit').hidden = !m;
     select('compare').hidden = !!m && select('compare').selectedIndex < 0;
-    button('deliver').disabled = !!m || !!unavailableExpression(session.body, current(), session.support);
+    button('backup').disabled = !!draft;
+    button('deliver').disabled =
+      !!draft || !!m || !!unavailableExpression(session.body, current(), session.support);
     workControls();
     get('badge').hidden = !m;
     get('badge').textContent = m ? '对照 · ' + title : '';
-    const clip = m ?? current();
+    const clip = m ?? displayed();
     input('scrub').max = String(clip.duration);
     const a = (1000 * clip.enter) / clip.duration,
       b = 1000 * (1 - clip.leave / clip.duration);
@@ -671,7 +709,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     control.onchange = () => {
       delete control.dataset.typing;
       const v = control.valueAsNumber;
-      if (valid(v)) change(v);
+      if (!valid(v)) return;
+      const rail = control.parentElement?.querySelector<HTMLInputElement>('[type=range]');
+      if (rail) {
+        rail.value = String(v);
+        rail.ariaValueText = rail.value + ' ' + unit;
+      }
+      change(v);
     };
     if (previewAngle) {
       const row = control.parentElement!;
@@ -688,7 +732,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         if (!stage || viewed) return;
         rail.ariaValueText = rail.value + ' ' + unit;
         control.value = rail.value;
-        previewPosture({ ...current(), [previewAngle]: rail.valueAsNumber });
+        previewPosture({ ...displayed(), [previewAngle]: rail.valueAsNumber });
       };
       rail.onchange = () => change(rail.valueAsNumber);
     }
@@ -703,7 +747,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   function addExpression(preset: Preset) {
     if (!session || viewed || !session.support[preset]) return;
     const start = Math.round(time),
-      m = current();
+      m = displayed();
     const clips = m.expressions?.filter((e) => e.preset === preset) ?? [];
     const end = clips.find((e) => e.start > start)?.start ?? m.duration;
     if (clips.some((e) => e.start <= start && start < expressionEnd(e)) || end - start < 3) {
@@ -712,13 +756,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     const e = makeExpression(preset, start, end - start);
     if (session.body.preset?.[preset]?.isBinary) e.weight = 1;
-    selectedExpression = e.id;
-    inspect('face');
-    update(
-      (live) => withExpression(live, e),
-      '添加' + faceLabel[preset],
-      start + e.enter + Math.floor(e.hold / 2),
-    );
+    addClip(e, '添加' + faceLabel[preset], start + e.enter + Math.floor(e.hold / 2));
   }
   function expressionControls(m: Motion) {
     if (!session) return;
@@ -740,8 +778,22 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       ),
     );
     const notes = get('expressionNotes');
-    notes.textContent = expressionReview(session.model, session.body, m) + expressionOverlap(session.body, m);
+    notes.textContent = expressionReview(session.model, session.body, m);
     notes.hidden = !notes.textContent;
+    const overlapping =
+      e?.preset === 'aa' && !notes.hidden
+        ? options.filter(
+            (s) =>
+              s.preset === 'happy' && !s.protect && s.start < expressionEnd(e) && expressionEnd(s) > e.start,
+          )
+        : [];
+    const editSmile = button('editSmile');
+    editSmile.hidden = overlapping.length !== 1;
+    editSmile.onclick = () => {
+      selectedExpression = overlapping[0].id;
+      refresh();
+      input('protectExpression').focus();
+    };
     if (!e) return;
     const change = (
       patch:
@@ -750,13 +802,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     ) => {
       const next = { ...e, ...patch };
       update(
-        (live) => {
-          const latest = live.expressions?.find((c) => c.id === e.id);
-          if (!latest) throw new Error('表情片段已移除。');
-          return withExpression(live, { ...latest, ...patch });
-        },
+        expressionChange(e.id, patch),
         '调整' + faceLabel[e.preset],
-        Math.round(next.start + next.enter + next.hold / 2),
+        'protect' in patch ? undefined : Math.round(next.start + next.enter + next.hold / 2),
       );
     };
     for (const [key, label] of [
@@ -784,12 +832,14 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   function refresh(unchanged = false) {
     if (!session) return;
     const p = session.project,
-      m = current();
+      m = displayed();
     if (!active()) selected = m.blinks.at(-1)!.id;
     const b = active();
     button('undo').disabled = !p.past.length;
     button('redo').disabled = !p.future.length;
     button('remove').disabled = m.blinks.length <= 1;
+    const previousView = select('compare').value;
+
     select('compare').replaceChildren(
       new Option('当前版本', 'current'),
       new Option('原始动作', 'original'),
@@ -847,7 +897,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       );
       if (key === 'hold')
         button('extend').onclick = () => {
-          const hold = b.hold + Number(select('stepMs').value);
+          const hold = active().hold + Number(select('stepMs').value);
           if (valid(hold)) modifyBlink({ hold }, '延长眨眼停顿');
         };
     }
@@ -855,7 +905,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('auto').disabled = p.revision !== 1;
     input('auto').parentElement!.hidden = p.revision !== 1;
     if (input('auto').disabled) input('auto').checked = false;
-    show();
+    if (viewed) select('compare').value = previousView;
+    show(viewed, previewTitle);
     if (!unchanged) candidates();
   }
   function review(candidate: Suggestion, selected = candidate.changes.map((_, i) => i)) {
@@ -1140,7 +1191,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     ] as const)
       button(id).onclick = () => {
         if (viewed) return;
-        const clip = current().expressions?.find((e) => e.preset === key);
+        const clip = displayed().expressions?.find((e) => e.preset === key);
         if (clip) selectExpression(clip);
       };
     const timeline = get('tracks');
@@ -1148,7 +1199,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       const box = timeline.getBoundingClientRect();
       seek(
         Math.round(
-          Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (viewed ?? current()).duration,
+          Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (viewed ?? displayed()).duration,
         ),
       );
     };
@@ -1164,7 +1215,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       inspect('body');
       if (!viewed) {
         show();
-        previewPosture(current());
+        previewPosture(displayed());
       }
     };
     button('returnEdit').onclick = () => {
@@ -1206,7 +1257,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('addHappy').onclick = () => addExpression('happy');
     button('addAa').onclick = () => addExpression('aa');
     select('selectExpression').onchange = () => {
-      const e = current().expressions?.find((c) => c.id === select('selectExpression').value);
+      const e = displayed().expressions?.find((c) => c.id === select('selectExpression').value);
       if (e) selectExpression(e);
     };
     button('fromMotion').onclick = () => {
@@ -1271,16 +1322,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     };
     button('insert').onclick = () => {
       const b = makeBlink(Math.max(1, Math.round(time)));
-      selected = b.id;
-      inspect('eye');
-      update(
-        (m) => ({ ...m, blinks: [...m.blinks, b].sort((a, b) => a.start - b.start) }),
-        '新增眨眼',
-        b.start + b.close,
-      );
+      addClip(b, '新增眨眼', b.start + b.close);
     };
-    button('remove').onclick = () =>
-      update((m) => ({ ...m, blinks: m.blinks.filter((b) => b.id !== selected) }), '移除眨眼');
+    button('remove').onclick = () => update(blinkChange(selected, null), '移除眨眼');
     button('undo').onclick = () => run(() => commit(travel(session!.project, 'past')));
     button('redo').onclick = () => run(() => commit(travel(session!.project, 'future')));
     select('compare').onchange = () => {
@@ -1305,7 +1349,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               body.meta.name +
               '」。' +
               expressionReview(session!.model, body, p.current.motion) +
-              expressionOverlap(body, p.current.motion) +
               (input('happy').valueAsNumber || input('aa').valueAsNumber
                 ? '试演中的叠加效果不会写入文件。'
                 : '') +

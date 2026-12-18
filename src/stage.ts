@@ -9,7 +9,13 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRM, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
-import { atTime, expressionAt, unavailableExpression, type ExpressionSupport } from './motion';
+import {
+  atTime,
+  expressionAt,
+  expressionOverlap,
+  unavailableExpression,
+  type ExpressionSupport,
+} from './motion';
 import type { Body } from './glb';
 import { conflict, type Motion, type Suggestion, type Preset } from './project';
 
@@ -64,9 +70,40 @@ function contributes(vrm: VRM, preset: keyof Weights, weights: Weights) {
   }
 }
 
+// A VRM may declare no override and still move the same eyelid or lip
+// vertices twice. Compare offsets on the same primitive, not preset names.
+function smileMoves(vrm: VRM, target: 'blink' | 'aa') {
+  const binds = (key: keyof Weights) =>
+    (vrm.expressionManager?.getExpression(key)?.binds ?? []).filter(
+      (bind): bind is VRMExpressionMorphTargetBind =>
+        bind instanceof VRMExpressionMorphTargetBind && bind.weight > 0,
+    );
+  const smile = binds('happy');
+  for (const part of binds(target)) {
+    for (const mesh of part.primitives) {
+      const offsets = mesh.geometry.morphAttributes.position;
+      const a = offsets?.[part.index];
+      if (!a) continue;
+      for (const joy of smile) {
+        const b = offsets[joy.index];
+        if (!b || !joy.primitives.includes(mesh)) continue;
+        for (let i = 0; i < a.count; i++) {
+          // VRM offsets are in metres. Ignore numerical noise below 0.1 mm.
+          if (
+            Math.hypot(a.getX(i), a.getY(i), a.getZ(i)) * part.weight > 0.0001 &&
+            Math.hypot(b.getX(i), b.getY(i), b.getZ(i)) * joy.weight > 0.0001
+          )
+            return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 // A preset can move vertices alone and disappear entirely in a mix.
 // Probe the actual contribution in the authored holds before auto-approval.
-export function expressionReview(vrm: VRM, body: Body, motion: Motion) {
+function expressionIssue(vrm: VRM, body: Body, motion: Motion) {
   if (!motion.expressions?.length) return '';
   const issue = unavailableExpression(body, motion, expressionSupport(vrm));
   if (issue) return issue;
@@ -86,6 +123,12 @@ export function expressionReview(vrm: VRM, body: Body, motion: Motion) {
   }
   return '';
 }
+
+export function expressionReview(vrm: VRM, body: Body, motion: Motion) {
+  return (
+    expressionIssue(vrm, body, motion) + expressionOverlap(body, motion, (target) => smileMoves(vrm, target))
+  );
+}
 export function reviewChanges(
   vrm: VRM,
   body: Body,
@@ -94,7 +137,7 @@ export function reviewChanges(
   selected: number[],
   overlay: Overlay,
 ) {
-  const missing = expressionReview(vrm, body, motion);
+  const missing = expressionIssue(vrm, body, motion);
   const lean =
     selected.map((i) => candidate.changes[i]).find((op) => op.kind === 'lean')?.value ?? motion.lean;
   return candidate.changes.map((op) => {
@@ -121,8 +164,10 @@ export function reviewChanges(
         const weights = mix(frame, overlay);
         if (!contributes(vrm, 'blink', weights))
           return '当前预览看不到这次眨眼。请核对力度、笑容和口型，或减轻笑容后再对照。';
-        if (frame.happy && body.preset?.happy?.overrideBlink === 'blend')
+        if (!weights.happy || !contributes(vrm, 'happy', weights)) continue;
+        if (body.preset?.happy?.overrideBlink === 'blend')
           return '笑容在这次眨眼期间会减弱闭眼效果，请确认重叠区间或开启补偿。';
+        if (smileMoves(vrm, 'blink')) return '笑容也会牵动眼皮。请检查这次眨眼，或在闭眼时减弱笑容。';
       }
     }
     return null;

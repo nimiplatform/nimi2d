@@ -179,7 +179,7 @@ export function unavailableExpression(body: Body, m: Motion, support?: Expressio
   }
   return '';
 }
-export function expressionOverlap(body: Body, m: Motion) {
+export function expressionOverlap(body: Body, m: Motion, smileMoves: (target: 'blink' | 'aa') => boolean) {
   const messages = new Set<string>();
   for (const e of m.expressions ?? []) {
     const label = e.preset === 'happy' ? '笑容' : '张口';
@@ -188,21 +188,21 @@ export function expressionOverlap(body: Body, m: Motion) {
     const { overrideBlink, overrideMouth } = body.preset?.happy ?? {};
     const overlap = (start: number, end: number) => start < expressionEnd(e) && end > e.start;
     const blocked: string[] = [];
-    if (
-      (e.protect || (overrideBlink && overrideBlink !== 'none')) &&
-      m.blinks.some((b) => overlap(b.start, endOf(b)))
-    )
-      blocked.push('眨眼');
-    if (
-      (e.protect || (overrideMouth && overrideMouth !== 'none')) &&
-      m.expressions?.some((o) => o.preset === 'aa' && overlap(o.start, expressionEnd(o)))
-    )
-      blocked.push('张口');
+    const shared: string[] = [];
+    const check = (label: string, target: 'blink' | 'aa', override?: string) => {
+      if (e.protect || (override && override !== 'none')) blocked.push(label);
+      else if (smileMoves(target)) shared.push(label);
+    };
+    if (m.blinks.some((b) => overlap(b.start, endOf(b)))) check('眨眼', 'blink', overrideBlink);
+    if (m.expressions?.some((o) => o.preset === 'aa' && overlap(o.start, expressionEnd(o))))
+      check('张口', 'aa', overrideMouth);
+    if (shared.length)
+      messages.add(e.start + ' ms 开始的笑容会改变' + shared.join('和') + '的形状。重叠时可减弱笑容。');
     if (!blocked.length) continue;
     messages.add(
       e.start +
         ' ms 的笑容' +
-        (e.protect ? '已按要求减弱，优先保留' : '会减弱或遮住') +
+        (e.protect ? '已在重叠时减弱，保留' : '会减弱或遮住') +
         blocked.join('和') +
         '。',
     );

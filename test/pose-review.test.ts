@@ -10,7 +10,7 @@ import {
   VRMLookAtQuaternionProxy,
 } from '@pixiv/three-vrm-animation';
 import { inspectBody, parseGLB, sha256 } from '../src/glb';
-import { atTime, exportMotion, expressionAt, expressionOverlap } from '../src/motion';
+import { atTime, exportMotion, expressionAt } from '../src/motion';
 import {
   createProject,
   makeSuggestion,
@@ -23,7 +23,7 @@ import {
   removeExpression,
   type Motion,
 } from '../src/project';
-import { loadModel, poseModel, reviewChanges, expressionSupport } from '../src/stage';
+import { loadModel, poseModel, reviewChanges, expressionSupport, expressionReview } from '../src/stage';
 
 // Node has no browser image decoder. Keep the VRM and all its geometry intact for skeletal and morph checks.
 async function loadGeometry(bytes: Uint8Array<ArrayBuffer>) {
@@ -137,7 +137,8 @@ test('initial review measures reachable head pose and actual eyelid contribution
   const shown = submit([hold], protectedSmile);
   assert.equal(shown.result.current.motion.blinks[1].hold, 140);
   assert.deepEqual(read(), before);
-  assert.equal(poseModel(vrm, body, hidden.proposed, 2340, 1, 0.4, false).blinkMorph, 0);
+  const unprotected = poseModel(vrm, body, hidden.proposed, 2340, 1, 0.4, false);
+  assert.equal(unprotected.blinkMorph, body.preset!.happy.overrideBlink === 'blend' ? 0 : 1);
   assert.equal(poseModel(vrm, body, shown.proposed, 2340, 1, 0.4, true).blinkMorph, 1);
 });
 
@@ -228,10 +229,40 @@ test(
     };
     const [weak, full] = [await trial(mixed), await trial(protectedMotion)];
     assert.ok(weak[0].delta > 0 && weak[1].delta > 0 && weak[2].delta > 0);
-    assert.ok(full[1].delta > weak[1].delta && full[2].delta > weak[2].delta);
+    // The Twist model reduces both weights; additive rigs keep the same
+    // weights and instead move some of the same vertices a second time.
+    for (const [i, rule] of [
+      [1, body.preset!.happy.overrideMouth],
+      [2, body.preset!.happy.overrideBlink],
+    ] as const) {
+      if (rule === 'blend') assert.ok(full[i].delta > weak[i].delta);
+      else assert.equal(full[i].delta, weak[i].delta);
+    }
     assert.ok(Math.abs(full[2].amount - 1) < 1e-6);
     assert.equal(full[0].amount, 0);
-    assert.match(expressionOverlap(body, mixed), /眨眼和张口/);
+    const face = (take: Motion, preset: 'blink' | 'aa') => {
+      poseModel(model, body, take, 2300, 0, 0, false);
+      const points: Vector3[] = [];
+      for (const bind of manager.getExpression(preset)!.binds) {
+        if (!(bind instanceof VRMExpressionMorphTargetBind)) continue;
+        for (const mesh of bind.primitives) {
+          const attr = mesh.geometry.morphAttributes.position[bind.index];
+          for (let i = 0; i < attr.count; i++) {
+            if (Math.hypot(attr.getX(i), attr.getY(i), attr.getZ(i)) > 0.0001)
+              points.push(mesh.getVertexPosition(i, new Vector3()));
+          }
+        }
+      }
+      return points;
+    };
+    for (const target of ['blink', 'aa'] as const) {
+      const withoutSmile = face(removeExpression(mixed, smile.id), target);
+      const unprotected = face(mixed, target);
+      const corrected = face(protectedMotion, target);
+      assert.ok(unprotected.some((v, i) => v.distanceTo(withoutSmile[i]) > 0.0001));
+      assert.ok(corrected.every((v, i) => v.distanceTo(withoutSmile[i]) < 0.000001));
+    }
+    assert.match(expressionReview(model, body, mixed), /眨眼和张口/);
     const prompt = createProject('mixed', hash, mixed);
     const change = makeSuggestion(prompt, 'AI', 'hold', [{ kind: 'hold', id: m.blinks[1].id, value: 200 }]);
     assert.match(
@@ -246,10 +277,13 @@ test(
     const hiddenMouth = makeSuggestion(createProject('covered', hash, covered), 'AI', 'lean', [
       { kind: 'lean', value: 5 },
     ]);
-    assert.match(
-      reviewChanges(model, body, covered, hiddenMouth, [0], { happy: 0, aa: 0, relaxSmile: false })[0]!,
-      /张口/,
-    );
+    const leanWarning = reviewChanges(model, body, covered, hiddenMouth, [0], {
+      happy: 0,
+      aa: 0,
+      relaxSmile: false,
+    })[0];
+    if (body.preset!.happy.overrideMouth === 'blend') assert.match(leanWarning!, /张口/);
+    else assert.equal(leanWarning, null, 'an additive smile must not block an independent lean');
     const badSmile = manager.getExpression('happy')!;
     for (const bind of [...badSmile.binds]) badSmile.deleteBind(bind);
     const badMouth = manager
@@ -326,7 +360,9 @@ test(
   'author protection attenuates a smile even with no VRM override, without changing unprotected clips',
   { skip: !sample },
   async () => {
-    const body = inspectBody(new Uint8Array(readFileSync(sample!)));
+    const bytes = new Uint8Array(readFileSync(sample!)),
+      body = inspectBody(bytes);
+    const model = await loadGeometry(bytes);
     const smile = { ...makeExpression('happy', 100), preset: 'happy' as const, weight: 0.8, hold: 3000 };
     const mouth = { ...makeExpression('aa', 350), preset: 'aa' as const, enter: 150, hold: 200 };
     const m = createProject('additive', 'b'.repeat(64)).current.motion;
@@ -343,7 +379,7 @@ test(
           assert.equal(safe.aa, original.aa);
           assert.equal(safe.happy, smile.weight * (1 - original.blink) * (1 - original.aa));
         }
-        assert.match(expressionOverlap(body, protectedMotion), /眨眼和张口/);
+        assert.match(expressionReview(model, body, protectedMotion), /眨眼和张口/);
       }
     }
   },
