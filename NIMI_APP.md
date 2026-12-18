@@ -7,13 +7,13 @@ Continue a recent project or start with a VRM character, layered artwork or a si
 Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and blink morphs. Play the motion. Select a blink or expression on the timeline to edit its timing or intensity. Drag the clip to move it, or use the ＋ on a track to add one at the playhead.
 
 - Gaze compensation keeps the character looking at the target as you change the lean. Locking the eye curves can shift the gaze. Use **并排** for side-by-side comparison with the original or a previous edit.
-- A smile can move the lips or hide a blink. Enable compensation on that smile clip. Overlays in **试演** stay in the preview. Players that take over mouth movement during speech return to the current frame when speech ends.
+- A smile can move the lips or hide a blink. To preserve a blink or jaw movement, select the smile clip and enable **眨眼或张口时减弱笑容**. The exported animation includes this adjustment even when the model declares no override. Overlays in **试演** stay in the preview. Players that take over mouth movement during speech return to the current frame when speech ends.
 - Motion edits save automatically on this device. Under **导出**, choose VRMA for playback with the exact original VRM. The editable JSON includes changes, prompts and suggestions. Keep the VRM and select both files together under **打开工程** to continue editing elsewhere. **更换角色并另存** adapts a motion to another body in a new project.
 - Importing blinks from a VRMA replaces the blink track alone, with millisecond precision and LINEAR interpolation.
 
 ## Animate artwork
 
-Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers.
+Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.
 
 - Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
 - Use **图层** for binding, pivots and stacking order. Select a region or sample a color to protect skin in a shared layer. Under **重绘**, open layered artwork of the same aspect ratio to replace one layer or add a missing part in front of or behind it. Preview the change before applying. Keep the source for vector edits because the project stores the accepted pixels.
