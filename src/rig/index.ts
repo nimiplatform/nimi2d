@@ -2450,7 +2450,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     void run(async () => {
       const target = candidate;
       if (!candidate || !(await allowReplace()) || target !== candidate) return;
+      const position =
+        reviewing === candidate.figure
+          ? { focus: select('focus').value, at: timeline.valueAsNumber }
+          : undefined;
       display(candidate, true);
+      if (position) {
+        select('focus').value = position.focus;
+        stage!.focus(position.focus);
+        seek(position.at);
+      }
       job('已打开候选「' + candidate.doc.name + '」，请核对后保存。', candidate.doc.id);
       candidate = undefined;
       button('redrawAi').hidden = button('adopt').hidden = true;

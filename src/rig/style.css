@@ -427,7 +427,7 @@
   background: #151619;
   border-radius: 8px;
 }
-.rig-workspace #rig-filmViews button { padding: 6px 12px; white-space: nowrap; }
+.rig-workspace #rig-filmViews button { flex: none; padding: 6px 12px; white-space: nowrap; }
 .rig-workspace .viewport .frame {
   position: absolute;
   border: 1px dashed var(--accent);
@@ -591,7 +591,7 @@
     background: var(--panel);
     padding: 10px 16px 10px 0;
   }
-  .view-tools label, .legend, .take .marks, #rig-curves, #rig-cursor {display: none;}
+  .view-tools label, .legend, .take .marks, #rig-curves, #rig-cursor { display: none; }
   .playbar {
     grid-area: 2 / 1;
     display: flex;
@@ -599,11 +599,19 @@
     gap: 14px;
     padding: 10px 16px;
   }
-  .playbar .row {gap: 6px;}
-  .playbar #rig-play {min-width: 3.5em;}
-  .timecode {white-space: nowrap; color: var(--muted);}
-  .take {flex: 1; margin: 0; min-width: 0;}
-  #rig-time {width: 100%; height: 28px; display:block; position:static; opacity:1; margin: 0; accent-color:var(--accent);}
+  .playbar .row { gap: 6px; }
+  .playbar #rig-play { min-width: 3.5em; }
+  .timecode { white-space: nowrap; color: var(--muted); }
+  .take { flex: 1; margin: 0; min-width: 0; }
+  #rig-time {
+    width: 100%;
+    height: 28px;
+    display: block;
+    position: static;
+    opacity: 1;
+    margin: 0;
+    accent-color: var(--accent);
+  }
 }
 .rig-workspace .intro {
   display: grid;
