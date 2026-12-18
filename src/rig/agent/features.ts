@@ -321,16 +321,40 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
     return last - top;
   });
   const support = depth.map((d, i) => ((depth[i - 1] ?? 0) + 2 * d + (depth[i + 1] ?? 0)) / 4);
-  const inset = Math.max(1, Math.round((end - start) * 0.16));
-  let mid = start + inset;
-  for (let x = mid + 1; x <= end - inset; x++) if (support[x] > support[mid]) mid = x;
-  const peak = support[mid];
-  if (peak < Math.max(1.5, 0.24 * h)) throw new Error(missingEye);
-  let left = mid,
-    right = mid;
-  while (left > start + 1 && support[left - 1] >= peak * 0.5) left--;
-  while (right < end - 1 && support[right + 1] >= peak * 0.5) right++;
-  if (right - left < 1 || right - left > (end - start) * 0.65) throw new Error(missingEye);
+  let left: number, right: number, peak: number;
+  if (hint) {
+    // On a narrow opening the automatic peak can spread along the entire
+    // lash. Use the indicated span and require pigment extending below the
+    // surrounding rim inside the selection. A solid lash alone cannot pass.
+    left = Math.max(start + 1, hint.x - c.x);
+    right = Math.min(end - 1, hint.x + hint.w - c.x - 1);
+    if (hint.x < c.x || hint.x + hint.w > c.x + w || right <= left) throw new Error(missingEye);
+    const flanks = depth
+      .slice(start, left)
+      .concat(depth.slice(right + 1, end + 1))
+      .sort((a, b) => a - b);
+    const rim = flanks[flanks.length >> 1];
+    let visible = 0;
+    peak = 0;
+    for (let x = left; x <= right; x++) {
+      const top = c.y + path[x];
+      const first = Math.max(top + rim + 1, hint.y);
+      const last = Math.min(top + depth[x], hint.y + hint.h - 1);
+      if (last >= first) visible++;
+      peak = Math.max(peak, support[x]);
+    }
+    if (visible * 2 < right - left + 1) throw new Error(missingEye);
+  } else {
+    const inset = Math.max(1, Math.round((end - start) * 0.16));
+    let mid = start + inset;
+    for (let x = mid + 1; x <= end - inset; x++) if (support[x] > support[mid]) mid = x;
+    peak = support[mid];
+    if (peak < Math.max(1.5, 0.24 * h)) throw new Error(missingEye);
+    left = right = mid;
+    while (left > start + 1 && support[left - 1] >= peak * 0.5) left--;
+    while (right < end - 1 && support[right + 1] >= peak * 0.5) right++;
+    if (right - left < 1 || right - left > (end - start) * 0.65) throw new Error(missingEye);
+  }
 
   // The selected eye box includes both corners and the bottom rim.
   // Preserve the entire aperture below the lid, including flank whites.
@@ -356,7 +380,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
   }
   if (bright < 0 || dark < 0 || c.luma[bright] - c.luma[dark] < range * 0.65) throw new Error(missingEye);
 
-  const glint = markGlint(c, irisMask, left, right, path, inner);
+  const glint = hint ? -1 : markGlint(c, irisMask, left, right, path, inner);
   const thickness = Math.max(1, Math.round(h * 0.12));
   for (let x = start; x <= end; x++) {
     const top = path[x],

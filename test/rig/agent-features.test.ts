@@ -137,6 +137,47 @@ test('a local iris selection reuses real ink, respects the opening and cannot ge
   }
 });
 
+test('a specified iris separates a narrow eye even when the lash and iris form one dark band', () => {
+  const hint = { x: 20, y: 14, w: 12, h: 8 };
+  const draw = (pupil: boolean, lit: boolean) =>
+    raster(60, 40, (x, y) => {
+      const u = x - box.x,
+        v = y - box.y;
+      const top = 4 + Math.floor(2 * ((u - 20) / 17) ** 2);
+      if (u < 2 || u > 39 || v < top || v > 15) return skin;
+      if (v <= top + 6) return [18, 10, 15, 255];
+      if (!pupil || u < 15 || u >= 27 || v >= 15) return [201, 212, 235, 255];
+      return lit && u === 18 && v === 12 ? glint : gaze;
+    });
+  const skin = [185, 152, 145, 255];
+  for (const lit of [false, true]) {
+    const source = draw(true, lit);
+    assert.throws(() => eyeLayers(source, box, 'R'), /眼/);
+    const layers = eyeLayers(source, box, 'R', hint);
+    assert.deepEqual(
+      layers.map((p) => classify(p.name)),
+      lit ? ['white', 'iris', 'light', 'lash', 'blink'] : ['white', 'iris', 'lash', 'blink'],
+    );
+    const painted = new Map<number, number[]>();
+    for (const layer of layers.slice(0, -1)) scan(layer, (x, y, rgba) => painted.set(y * 60 + x, rgba));
+    for (const [p, rgba] of painted) {
+      assert.deepEqual(rgba, [
+        ...source.getContext('2d')!.getImageData(p % 60, Math.floor(p / 60), 1, 1).data,
+      ]);
+    }
+    assert.deepEqual(painted.get((box.y + 12) * 60 + box.x + 18), lit ? glint : gaze);
+    assert.deepEqual(painted.get((box.y + 5) * 60 + box.x + 20), [18, 10, 15, 255]);
+    assert.throws(() => eyeLayers(source, box, 'R', { ...hint, x: 9 }), /眼/);
+    assert.throws(() => eyeLayers(source, box, 'R', { ...hint, y: 11 }), /眼/);
+    assert.throws(() => eyeLayers(source, box, 'R', { ...hint, x: 3 }), /眼/);
+  }
+  assert.throws(() => eyeLayers(draw(false, false), box, 'R', hint), /眼/);
+  for (const thickness of [0, 1, 7, 8]) {
+    const stroke = raster(60, 40, (_x, y) => (y >= 12 && y < 12 + thickness ? [12, 12, 12, 255] : skin));
+    assert.throws(() => eyeLayers(stroke, box, 'R', hint), /眼/);
+  }
+});
+
 test('a dark unlit iris keeps the useful layers without inventing a catchlight', () => {
   const layers = eyeLayers(eye(20, false), box, 'R');
   assert.deepEqual(
