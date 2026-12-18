@@ -35,7 +35,7 @@ import {
   type Receipt,
   type Limits,
 } from './agent/record';
-import { settleDrawingFailure } from './agent/artwork';
+import { afterDrawing, settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
@@ -2206,7 +2206,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
     }
     const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
-    const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
+    const decisions = seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0);
+    const remaining = seed
+      ? plan.maxDrawings
+      : Math.min(plan.maxDrawings - (prior?.drawings ?? 0), Math.max(0, decisions - afterDrawing.patch));
     const summary = el('choice');
     summary.replaceChildren();
     const note = (text: string, warn = false) => {
@@ -2226,12 +2229,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (seed === 'eyes') note('只为闭眼的原稿补画睁眼特写。另存候选，眼形和瞳色由你确认。');
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
     else if (seed) note('检查结果另存为新候选，原记录不变。');
-    limit(
-      '看图和修正',
-      seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0),
-      verified.director.provider,
-    );
+    limit('看图和修正', decisions, verified.director.provider);
     if (remaining > 0) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
+    else if (prior?.painting && !seed) note('将按上次请求找回绘图，不重新提交。');
     else note('沿用已有分层，不重新绘图。');
     note(
       '看图模型会收到原画、要求和试放画面。' +

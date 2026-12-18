@@ -71,6 +71,10 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
 export type PaintPlan = { base: string; covers: string[]; instruction: string };
 export type EyePlan = { eyes: ClosedEyeMarks };
 
+// After the drawing decision, a new plate needs assignment and a face
+// cut, an opening needs the cut, and all edits need inspection and finish.
+export const afterDrawing = { png: 4, eyes: 3, svg: 2, patch: 2 };
+
 function fitCanvas(input: HTMLCanvasElement, w: number, h: number, mask = false) {
   if (input.width === w && input.height === h) return input;
   if (Math.abs(input.width * h - input.height * w) > Math.max(w, h))
@@ -111,6 +115,8 @@ export async function draw(
     } else {
       if (current.drawings >= current.maxDrawings)
         throw new Error('已用完本次绘图次数。请使用现有分层修正，或交给作者检查。');
+      if (current.maxCalls - current.calls < afterDrawing[taskPlan && 'eyes' in taskPlan ? 'eyes' : format])
+        throw new Error('剩余步骤不足以复核这次绘图，未提交新请求。');
       let mask: Blob | undefined;
       let instruction: string;
       let portrait: Blob | undefined;

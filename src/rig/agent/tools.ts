@@ -19,7 +19,7 @@ import { compareReference, reviewFigure, type ExposedArea } from '../visibility'
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
-import { regionView, mapBytes } from './artwork';
+import { regionView, mapBytes, afterDrawing } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
@@ -57,6 +57,7 @@ const reason = str({
 
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
+  const remaining = r.maxCalls - r.calls;
   if (r.partition) {
     if (name === 'assign_regions') return true;
     if (name === 'inspect_ink')
@@ -67,12 +68,16 @@ export function available(job: Production, name: string, choice?: Choice) {
       !r.painting &&
       r.failedDrawing !== 'png' &&
       r.drawings < r.maxDrawings &&
-      r.maxCalls - r.calls >= 5 &&
+      remaining > afterDrawing.png &&
       !!choice?.formats.includes('png')
     );
   }
   if (name === 'assign_regions' || name === 'inspect_ink') return false;
-  if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
+  if (r.candidate && remaining === 1) return name === 'finish_take';
+  if (remaining === 2 && r.candidate?.fitted && !r.needsFace && !job.unbound.length) {
+    const inspect = r.checked === r.candidate.number ? 'view_motion' : 'check_face';
+    return name === inspect || name === 'finish_take';
+  }
   if (name === 'paint_open_eyes')
     return (
       !!r.needsFace &&
@@ -83,7 +88,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       !!choice?.mask &&
       !r.painting &&
       r.failedDrawing !== 'patch' &&
-      r.maxCalls - r.calls >= 4 &&
+      remaining > afterDrawing.eyes &&
       r.drawings < r.maxDrawings
     );
   if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && r.maxCalls - r.calls >= 3;
@@ -103,6 +108,7 @@ export function available(job: Production, name: string, choice?: Choice) {
     );
   if (name === 'restore_hidden')
     return (
+      remaining > afterDrawing.patch &&
       !!choice?.mask &&
       !!r.candidate?.fitted &&
       !r.needsFace &&
@@ -117,6 +123,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
     return (
+      remaining > afterDrawing[format] &&
       !r.painting &&
       (!r.candidate?.fitted || r.needsFace || r.candidate.number === r.checked) &&
       r.drawings < r.maxDrawings &&
@@ -452,9 +459,13 @@ export function productionTools(
                 : job.unbound.length
                   ? 'Use adjust_parts for unresolved layers. A support that stays in the scene can be stationary. Hand-held items should follow their carrier: ' +
                     job.unbound.join(',')
-                  : !faceReviewed
-                    ? 'Check the author request, make necessary edits then call check_face.'
-                    : 'Compare the contacts with the original. Fix visible problems or name them for review. Finish only if sound.'),
+                  : r.maxCalls - r.calls === 2
+                    ? faceReviewed
+                      ? 'The final take has been inspected. Finish now or inspect one remaining concern without editing.'
+                      : 'Use check_face on this version now. Preserve the last decision for finish_take.'
+                    : !faceReviewed
+                      ? 'Check the author request, make necessary edits then call check_face.'
+                      : 'Compare the contacts with the original. Fix visible problems or name them for review. Finish only if sound.'),
     };
     return {
       isError: result.error,

@@ -519,6 +519,17 @@ test('an edge cleanup cannot write a layer without seeing the current preview', 
   assert.equal(available(job, 'refine_edges'), false);
 });
 
+test('a submitted drawing can still be retrieved with no budget for new work', async () => {
+  const { job, choice, reopen, submits, lookups, svg } = await session();
+  const run = (target: Production) => draw(target, 12, source, choice, plan, target.scope.signal, noop);
+  await assert.rejects(run(job), /lost response/);
+  await job.update({ calls: job.current.maxCalls - 1 });
+  const recovered = await reopen();
+  assert.deepEqual(await run(recovered), { id: submits[0], bytes: svg });
+  assert.deepEqual(lookups, [submits[0]]);
+  assert.equal(submits.length, 1);
+});
+
 test('the tool set follows fitting, binding, a new edit and the last remaining decision', async () => {
   const { job, choice } = await session();
   const work = await candidate();
@@ -708,6 +719,54 @@ test('a new eye study starts from the saved cut without resolving or replaying a
     .tools();
   const paint = tools.find((t) => t.tool.name === 'paint_open_eyes')!.tool;
   assert.deepEqual(Object.keys(paint.parameters.properties).sort(), ['viewerLeft', 'viewerRight']);
+});
+
+test('leave a decision to inspect the last repaired take before finishing, including after a artist-approved drawing', async () => {
+  const { job, choice, submits } = await session();
+  const enabled: Choice = {
+    ...choice,
+    formats: ['png', 'svg'],
+    mask: { role: 'reference', baseLimit: 1e6, limit: 1e6 },
+  };
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.unbound = [];
+  await job.update({ calls: job.current.maxCalls - 3, checked: job.current.candidate!.number });
+  assert.ok(available(job, 'restore_hidden', enabled));
+  assert.equal(available(job, 'separate_ink', enabled), false);
+  await job.update({ calls: job.current.maxCalls - 2 });
+  for (const name of [
+    'restore_hidden',
+    'draw_layers',
+    'direct_motion',
+    'adjust_parts',
+    'split_part',
+    'patch_layer',
+  ])
+    assert.equal(available(job, name, enabled), false, name);
+  assert.ok(available(job, 'finish_take', enabled));
+  assert.ok(available(job, 'view_motion', enabled));
+  // A legitimate last repair invalidates the previous inspection.
+  await job.checkpoint(work, true);
+  assert.ok(available(job, 'check_face', enabled));
+  assert.equal(available(job, 'view_motion', enabled), false);
+  assert.ok(available(job, 'finish_take', enabled));
+  await job.update({ calls: job.current.maxCalls - 1, restoreOnly: true });
+  assert.equal(available(job, 'check_face', enabled), false);
+  assert.ok(available(job, 'finish_take', enabled));
+  await assert.rejects(
+    draw(
+      job,
+      7,
+      source,
+      enabled,
+      { base: 'p1', covers: ['p2'], instruction: '不要提交这次补画' },
+      job.scope.signal,
+      noop,
+    ),
+    /复核/,
+  );
+  assert.deepEqual(submits, []);
 });
 
 test('hidden paint requires a fitted target, a mask-capable slot and a matching saved take', async () => {
