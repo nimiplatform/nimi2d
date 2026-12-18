@@ -275,7 +275,7 @@ export function productionTools(
   const portrait = async (marks?: Partial<Marks>) => {
     const view = await portraitPreview(job, await current(), source, marks);
     job.faceInView = true;
-    show?.(view.sample, job.current.opening ? '睁眼试稿' : '眼口选区');
+    show?.(...view.display);
     return view;
   };
   const summary = async (

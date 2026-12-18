@@ -142,7 +142,12 @@ function faceBounds(figure: Figure, view: Stage['view']) {
   return { x: Math.max(0, Math.min(1 - w, cx - w / 2)), y: Math.max(0, Math.min(1 - h, cy - h / 2)), w, h };
 }
 
-export type Preview = (frame: Uint8Array<ArrayBuffer>, name?: string, details?: HTMLCanvasElement) => void;
+export type Preview = (
+  frame: Uint8Array<ArrayBuffer>,
+  name?: string,
+  details?: HTMLCanvasElement,
+  detailName?: string,
+) => void;
 
 export const playback = (motion: Motion) =>
   motion.closedAtRest ? eyeTimes(motion) : [0, 807, 890, 1460, 2220, 3200];
@@ -296,7 +301,7 @@ export async function filmstrip(
   return encode(combined);
 }
 
-async function encode(sheet: HTMLCanvasElement) {
+export async function encode(sheet: HTMLCanvasElement) {
   const png = await new Promise<Blob>((resolve, reject) =>
     sheet.toBlob((file) => (file ? resolve(file) : reject(new Error('无法生成对照图'))), 'image/png'),
   );

@@ -1,5 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { checkCoverAtRest } from '../eye-cover';
+import { encode } from './frames';
 import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import {
   center,
@@ -72,14 +73,24 @@ export function lastMarks(newestFirst: readonly Pick<EntryRecord, 'model'>[]): M
     }
 }
 
-export async function faceDetail(work: Active, source: HTMLCanvasElement, marks?: Partial<Marks>) {
-  const crop = portraitView(work, source, marks);
-  const blob = await new Promise<Blob | null>((done) => crop.toBlob(done, 'image/png'));
-  if (!blob) throw new Error('无法生成面部特写。');
-  const sample = new Uint8Array(await blob.arrayBuffer());
+export async function faceDetail(
+  work: Active,
+  source: HTMLCanvasElement,
+  marks?: Partial<Marks>,
+  original?: HTMLCanvasElement,
+) {
+  const image = portraitCrop(work, source);
+  const guide = canvas(image.width, image.height);
+  guide.getContext('2d')!.drawImage(image, 0, 0);
+  markPortrait(guide, work, marks);
+  // Show the author clean paint at the same scale on both sides. The
+  // coordinate guide stays available as a separate view for close inspection.
+  const visible = original ? faceComparison(portraitCrop(work, original), image) : image;
+  const [sample, frame] = await Promise.all([encode(guide), encode(visible)]);
   const { w, h } = faceWindow(faceOf(work), work.page.w, work.page.h);
   return {
     sample,
+    display: [frame, original ? '睁眼对照' : '面部特写', guide, '眼口选区'] as const,
     text: {
       faceSizePx: [w, h],
       previousBoxes: marks,
@@ -444,11 +455,30 @@ export async function openEyeEdits(
   return [...edits, { kind: 'motion', motion: { ...work.figure.structure.motion, closedAtRest: true } }];
 }
 
-export function portraitView(work: Active, source: HTMLCanvasElement, marks?: Partial<Marks>) {
+function portraitCrop(work: Active, source: HTMLCanvasElement) {
   const { crop: b, plate } = portraitInput(work, source);
   const ratio = 800 / Math.max(b.w, b.h);
   const image = canvas(Math.max(1, Math.round(ratio * b.w)), Math.max(1, Math.round(ratio * b.h)));
   image.getContext('2d')!.drawImage(plate, b.x, b.y, b.w, b.h, 0, 0, image.width, image.height);
+  return image;
+}
+
+function faceComparison(before: HTMLCanvasElement, after: HTMLCanvasElement) {
+  const { width, height } = before;
+  const sheet = canvas(width * 2 + 12, height + 48);
+  const ctx = sheet.getContext('2d')!;
+  ctx.fillStyle = '#e7ecea';
+  ctx.textAlign = 'center';
+  ctx.font = '500 24px system-ui';
+  for (const [index, picture] of [before, after].entries()) {
+    const x = index * (width + 12);
+    ctx.drawImage(picture, x, 0);
+    ctx.fillText(index ? '睁眼试稿' : '原画', x + width / 2, height + 34);
+  }
+  return sheet;
+}
+
+function markPortrait(image: HTMLCanvasElement, work: Active, marks?: Partial<Marks>) {
   const ctx = image.getContext('2d')!;
   const { width: w, height: h } = image;
   // Give the model an actual coordinate scale. A prior proposal is
@@ -505,7 +535,6 @@ export function portraitView(work: Active, source: HTMLCanvasElement, marks?: Pa
       (h * (bottom - top)) / 1000,
     );
   }
-  return image;
 }
 
 // Continue nearby colour under the mobile eye and lip surfaces. The mask

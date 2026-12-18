@@ -109,7 +109,7 @@ export async function portraitPreview(
     return view;
   }
   const { eyes } = job.current.opening;
-  const view = await faceDetail(work, await readOpening(job, work, source), marks ?? eyes);
+  const view = await faceDetail(work, await readOpening(job, work, source), marks ?? eyes, source);
   view.text.focus =
     'Open-eye proposal. If it preserves this face, use mark_features on the visible lids, irises and original lips. ' +
     (eyes.covered ? 'Copy covered and the hidden box unchanged. Do not mark a hidden iris. ' : '') +

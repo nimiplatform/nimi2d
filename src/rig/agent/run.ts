@@ -195,7 +195,7 @@ export async function produce(job: Production, config: Choices, { signal, pause,
           : undefined;
       if (detail) {
         job.faceInView = true;
-        show?.(detail.sample, state.opening ? '睁眼试稿' : '眼口选区');
+        show?.(...detail.display);
       }
       const hints = regions?.details ?? detail?.text;
       const visual =

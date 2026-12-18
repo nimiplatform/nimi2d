@@ -235,7 +235,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('motionView').onclick = () => showFrames('motionView');
   button('frames').onclick = () => showFrames('frames');
   button('zoomParts').onclick = () => showFrames('zoomParts');
-  function showFilm(frame: Uint8Array<ArrayBuffer>, name = '试放画面', details?: HTMLCanvasElement) {
+  function showFilm(
+    frame: Uint8Array<ArrayBuffer>,
+    name = '试放画面',
+    details?: HTMLCanvasElement,
+    detailName?: string,
+  ) {
     if (lifetime.signal.aborted || current || !reference) return;
     button('frames').hidden = false;
     button('frames').textContent = reviewing && name === '试放画面' ? '关键帧' : name;
@@ -251,6 +256,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
               ? 'zoomParts'
               : 'frames';
     button('zoomParts').hidden = !details;
+    button('zoomParts').textContent = detailName ?? '局部对照';
+    el('detailsView').setAttribute('aria-label', detailName ?? '同一位置的原画、静止与动作对照');
     el('detailsView').replaceChildren(...(details ? [details] : []));
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = URL.createObjectURL(new Blob([frame], { type: 'image/png' }));
@@ -2300,7 +2307,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('intro').hidden = true;
     }
     el('preview').hidden = !current;
-    if (selection) showFilm(selection.sample, record.current.opening ? '睁眼试稿' : '眼口选区');
+    if (selection) showFilm(...selection.display);
     input('compare').disabled = false;
     input('compare').parentElement!.hidden = false;
     const r = record.current;

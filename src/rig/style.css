@@ -783,7 +783,7 @@
 }
 .rig-workspace #rig-send[hidden] + #rig-cancelQuote,
 .rig-workspace #rig-generate:has(#rig-send:not([hidden])) > :is(#rig-usage, #rig-adopt, #rig-sceneNote, #rig-steps, #rig-takes, #rig-choosePNG, .models, #rig-useRegions, #rig-paired, #rig-raw, details),
-.rig-workspace #rig-generate:has(#rig-making:not([hidden])) > :is(#rig-makingTitle, #rig-choosePNG, .models, #rig-allowance, #rig-autoChoice, #rig-choice, #rig-intent, #rig-verify) {
+.rig-workspace #rig-generate:has(#rig-making:not([hidden])) > :is(#rig-makingTitle, #rig-choosePNG, .models, #rig-allowance, #rig-autoChoice, #rig-choice, #rig-intent, #rig-verify, #rig-takes, details:has(#rig-history)) {
   display: none;
 }
 .rig-workspace #rig-choice {
