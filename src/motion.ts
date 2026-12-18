@@ -60,8 +60,9 @@ function blockWindow(t: number, start: number, end: number) {
   return clamp(Math.max(start - t, t - end) / blockFade, 0, 1);
 }
 
-// VRM applies smile overrides after reading the preset weights. Reduce the
-// smile on the authored curve so any standard VRMA player sees the same mix.
+// Author protection applies even to additive VRMs. A smile and a blink may
+// move the same eyelid vertices without declaring an override. A blocking
+// preset needs a full fade before the protected stroke starts.
 export function expressionAt(body: Body, m: Motion, t: number) {
   const blink = blinkAt(m, t);
   const mouth = m.expressions?.find((e) => e.preset === 'aa' && e.start <= t && t <= expressionEnd(e));
@@ -71,12 +72,13 @@ export function expressionAt(body: Body, m: Motion, t: number) {
   let happy = requested;
   if (smile?.preset === 'happy' && smile.protect && happy) {
     const { overrideBlink, overrideMouth } = body.preset?.happy ?? {};
-    if (overrideBlink === 'blend') happy *= 1 - blink;
-    if (overrideMouth === 'blend') happy *= 1 - aa;
-    if (overrideBlink === 'block') for (const b of m.blinks) happy *= blockWindow(t, b.start, endOf(b));
-    if (overrideMouth === 'block')
+    if (overrideBlink === 'block') {
+      for (const b of m.blinks) happy *= blockWindow(t, b.start, endOf(b));
+    } else happy *= 1 - blink;
+    if (overrideMouth === 'block') {
       for (const e of m.expressions ?? [])
         if (e.preset === 'aa') happy *= blockWindow(t, e.start, expressionEnd(e));
+    } else happy *= 1 - aa;
   }
   return { blink, happy, aa, requested };
 }
@@ -161,11 +163,13 @@ export function expressionOverlap(body: Body, m: Motion) {
     const { overrideBlink, overrideMouth } = body.preset?.happy ?? {};
     const overlap = (start: number, end: number) => start < expressionEnd(e) && end > e.start;
     const blocked: string[] = [];
-    if (overrideBlink && overrideBlink !== 'none' && m.blinks.some((b) => overlap(b.start, endOf(b))))
+    if (
+      (e.protect || (overrideBlink && overrideBlink !== 'none')) &&
+      m.blinks.some((b) => overlap(b.start, endOf(b)))
+    )
       blocked.push('眨眼');
     if (
-      overrideMouth &&
-      overrideMouth !== 'none' &&
+      (e.protect || (overrideMouth && overrideMouth !== 'none')) &&
       m.expressions?.some((o) => o.preset === 'aa' && overlap(o.start, expressionEnd(o)))
     )
       blocked.push('张口');
@@ -173,7 +177,7 @@ export function expressionOverlap(body: Body, m: Motion) {
     messages.add(
       e.start +
         ' ms 的笑容' +
-        (e.protect ? '已在重叠时减弱，优先保留' : '会减弱或遮住') +
+        (e.protect ? '已按要求减弱，优先保留' : '会减弱或遮住') +
         blocked.join('和') +
         '。',
     );

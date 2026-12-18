@@ -321,3 +321,30 @@ test(
     }
   },
 );
+
+test(
+  'author protection attenuates a smile even with no VRM override, without changing unprotected clips',
+  { skip: !sample },
+  async () => {
+    const body = inspectBody(new Uint8Array(readFileSync(sample!)));
+    const smile = { ...makeExpression('happy', 100), preset: 'happy' as const, weight: 0.8, hold: 3000 };
+    const mouth = { ...makeExpression('aa', 350), preset: 'aa' as const, enter: 150, hold: 200 };
+    const m = createProject('additive', 'b'.repeat(64)).current.motion;
+    for (const declaration of ['none', undefined, 'blend']) {
+      body.preset!.happy.overrideBlink = body.preset!.happy.overrideMouth = declaration;
+      for (const weight of [0.01, 0.25, 0.75, 1]) {
+        const mixed = withExpression(withExpression(m, smile), { ...mouth, weight });
+        const protectedMotion = withExpression(mixed, { ...smile, protect: true });
+        for (const t of [300, 425, 485, 560, 655, 800, 1200]) {
+          const original = expressionAt(body, mixed, t),
+            safe = expressionAt(body, protectedMotion, t);
+          assert.equal(original.happy, smile.weight);
+          assert.equal(safe.blink, original.blink);
+          assert.equal(safe.aa, original.aa);
+          assert.equal(safe.happy, smile.weight * (1 - original.blink) * (1 - original.aa));
+        }
+        assert.match(expressionOverlap(body, protectedMotion), /眨眼和张口/);
+      }
+    }
+  },
+);
