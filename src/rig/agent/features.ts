@@ -452,7 +452,9 @@ function smileEdge(c: Region, x: number, bottom: number) {
   return seam;
 }
 
-const missingGap = '无法找到上牙下方的口腔暗线，请在牙齿下缘与下唇之间标一点。';
+const missingGap = '无法找到上牙下方的口腔暗线，请核对嘴角与牙齿范围。原画没有露齿时请省略口腔标记。';
+const missingSupport =
+  '无法找到下唇移动所需的完整脸部区域。请检查脸部边界、缺失笔触和遮挡，移动口腔标记无法补齐分区。';
 
 function lipColumns(c: Region) {
   return Array.from({ length: c.end - c.start + 1 }, (_, i) => {
@@ -515,16 +517,42 @@ function smilePath(c: Region, point: Point, gap: number) {
     },
     missingGap,
   );
-  return { path, bottom: Math.max(...bounds.map((b) => b.bottom)) };
+  return { path, bounds };
 }
 
-function smileLayers(c: Region, point: Point, face: Layer, gap: number): Piece[] {
-  const { path, bottom } = smilePath(c, point, gap);
+type Smile = {
+  point: Point;
+  face: Layer;
+  recover?: (area: Box, missing: Point[]) => Layer;
+};
+
+function smileLayers(c: Region, smile: Smile, gap: number): Piece[] {
+  const { path, bounds } = smilePath(c, smile.point, gap);
   const x = c.x + c.start,
     w = path.length,
     y = c.y + Math.min(...path) + 1;
-  const shoulder = c.y + bottom + 1 + gap;
-  const { owns, base } = mouthSupport(face);
+  // Keep the original upper outline as well as the moving edge. The two
+  // may be separated by just one or two pixels of visible enamel.
+  const starts = bounds.map(({ top }) => c.y + top);
+  // A global baseline demands skin below the chin on a turned face.
+  // Each strip needs its own lower lip, travel and non-folding taper.
+  const ends = bounds.map(({ bottom }, i) => {
+    const { reach, taper } = jawColumn(i, w, gap);
+    return c.y + 1 + Math.max(path[i] + gap, bottom + reach + taper);
+  });
+  const end = Math.max(...ends);
+  let face = smile.face;
+  let support = mouthSupport(face);
+  if (smile.recover) {
+    const missing: Point[] = [];
+    for (const [i, start] of starts.entries())
+      for (let row = start; row < ends[i]; row++) if (!support.owns(x + i, row)) missing.push([x + i, row]);
+    if (missing.length) {
+      face = smile.recover({ x: c.x, y: c.y, w: c.w, h: end - c.y }, missing);
+      support = mouthSupport(face);
+    }
+  }
+  const { owns, base } = support;
   const samples = path.map((v, i) => v * c.w + c.start + i).sort((a, b) => c.luma[a] - c.luma[b]);
   const pigment = 4 * samples[Math.floor(samples.length / 5)];
   const cavity = c.data.subarray(pigment, pigment + 4);
@@ -541,13 +569,13 @@ function smileLayers(c: Region, point: Point, face: Layer, gap: number): Piece[]
       },
     };
   }
-  const lower = piece('mouth_closed', shoulder - y + 2 * gap);
+  const lower = piece('mouth_closed', end - y);
   const inside = piece('mouth_open', c.y + Math.max(...path) + 1 + gap - y);
   for (const [i, v] of path.entries()) {
     const top = c.y + v + 1;
-    const { taper } = jawColumn(i, w, gap);
-    for (let row = top; row < shoulder + taper; row++) {
-      if (!owns(x + i, row)) throw new Error('无法找到下唇移动所需的完整脸部区域，请检查遮挡和分区。');
+    for (let row = starts[i]; row < ends[i]; row++) {
+      if (!owns(x + i, row)) throw new Error(missingSupport);
+      if (row < top) continue;
       const from = 4 * (x + i - face.x + (row - face.y) * base.width),
         to = 4 * (i + (row - y) * w);
       lower.data.set(base.data.subarray(from, from + 4), to);
@@ -562,15 +590,11 @@ function smileLayers(c: Region, point: Point, face: Layer, gap: number): Piece[]
   return [lower.finish(), inside.finish()];
 }
 
-export function mouthLayers(
-  source: HTMLCanvasElement,
-  box: Box,
-  smile?: { point: Point; face: Layer },
-): Piece[] {
+export function mouthLayers(source: HTMLCanvasElement, box: Box, smile?: Smile): Piece[] {
   const c = read(source, box, false);
   const { w, path, start, end, at, range, low, data } = c;
   const gap = jawDepth(end - start + 1);
-  if (smile) return smileLayers(c, smile.point, smile.face, gap);
+  if (smile) return smileLayers(c, smile, gap);
   const line = path
     .map((y, x) => y * w + x)
     .slice(start, end + 1)

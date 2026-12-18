@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classify, editSchema, neutral, poseMesh, structure, type Layer, type Redraw } from '../../src/rig/rig';
+import {
+  classify,
+  editSchema,
+  neutral,
+  poseMesh,
+  structure,
+  type Layer,
+  type Redraw,
+} from '../../src/rig/rig';
 import { bakeSurface, buildFigure } from '../../src/rig/stage';
 import { rasterize } from '../../src/rig/seam';
-import { refillFace } from '../../src/rig/agent/portrait';
+import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
+import type { Active } from '../../src/rig/project';
 import { eyeLayers, irisLayers, mouthLayers } from '../../src/rig/agent/features';
 
 // This node-only canvas boundary copies actual pixels. Check the complete
@@ -215,6 +224,52 @@ test('the opening separates the original lip strokes around the real seam withou
 });
 
 const smile = { x: 4, y: 6, w: 72, h: 32 };
+
+test('a lifted corner needs less coverage than the chin, while the entire moving lip still needs support', () => {
+  const face = smilingFace();
+  const rgba = (x: number, y: number) => [...face.texture.getContext('2d')!.getImageData(x, y, 1, 1).data];
+  const clipped = {
+    ...face,
+    texture: raster(face.w, face.h, (x, y) => (x >= 72 && y >= 35 ? [0, 0, 0, 0] : rgba(x, y))),
+  };
+  const [lip] = mouthLayers(face.texture, smile, { point: [40, 23], face: clipped });
+  const rows = [0, 0];
+  scan(lip, (x, y) => {
+    if (x === 40 || x === 73) rows[Number(x === 73)] = Math.max(rows[Number(x === 73)], y);
+  });
+  assert.ok(rows[0] > 40 && rows[1] > 0 && rows[1] < 35);
+  const missing = {
+    ...face,
+    texture: raster(face.w, face.h, (x, y) => (x === 73 && y === rows[1] ? [0, 0, 0, 0] : rgba(x, y))),
+  };
+  assert.throws(() => mouthLayers(face.texture, smile, { point: [40, 23], face: missing }), /分区/);
+});
+
+test('a marked jaw restores only enclosed translucent ink with a matching source and no author colour change', () => {
+  const original = smilingFace();
+  const rgba = (x: number, y: number) => [
+    ...original.texture.getContext('2d')!.getImageData(x, y, 1, 1).data,
+  ];
+  const paint = (color: number[]) =>
+    raster(original.w, original.h, (x, y) => (x === 40 && y === 25 ? color : rgba(x, y)));
+  const face = { ...original, texture: paint([54, 43, 35, 12]) };
+  const work = {
+    doc: { kind: 'psd', generated: true },
+    page: { w: face.w, h: face.h, layers: [face] },
+  } as Active;
+  const restored = restoreLipInk(work, original.texture, face, smile, [[40, 25]]);
+  const read = (layer: Layer) => layer.texture.getContext('2d')!.getImageData(0, 0, layer.w, layer.h).data;
+  assert.deepEqual(read(restored), read(original));
+  assert.equal(read(face)[4 * (25 * face.w + 40) + 3], 12);
+  const parts = mouthLayers(original.texture, smile, { point: [40, 23], face: restored });
+  assert.throws(() => refillFace(face, face, [], parts, restored, paint([0, 0, 0, 12])), /笔触/);
+  const wrong = raster(face.w, face.h, (x, y) => (x === 41 && y === 25 ? [12, 23, 34, 255] : rgba(x, y)));
+  assert.throws(() => restoreLipInk(work, wrong, face, smile, [[40, 25]]), /核实/);
+  assert.throws(
+    () => restoreLipInk(work, original.texture, { ...face, texture: paint([0, 0, 0, 0]) }, smile, [[40, 25]]),
+    /核实/,
+  );
+});
 
 function smilingFace(visible = true, gap = false): Layer {
   const texture = raster(96, 86, (x, y) => {

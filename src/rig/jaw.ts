@@ -11,7 +11,8 @@ export function jawColumn(x: number, width: number, gap: number) {
   const offset = (i: number) => (i === 0 || i === width ? 0 : gap * Math.sin((Math.PI * i) / width));
   const left = offset(x),
     right = offset(x + 1);
-  return { left, right, taper: Math.ceil(2 * Math.max(left, right)) };
+  const travel = Math.max(left, right);
+  return { left, right, reach: Math.ceil(travel), taper: Math.ceil(2 * travel) };
 }
 
 export function mouthSupport(face: Layer) {
@@ -98,7 +99,7 @@ function pad(part: Part, face: Part) {
 // The stored flag selects the deformation, not its shape or ownership.
 // Rebuild both from the actual alpha cuts, including on archive reopen.
 export function articulateJaw(lips: Part, mouth: Part, face: Part) {
-  const { x, w, y, h } = lips.layer;
+  const { x, w, y } = lips.layer;
   if (w < 6 || mouth.layer.x !== x || mouth.layer.w !== w || y !== mouth.layer.y) throw new Error(mismatch);
   const lower = band(lips),
     cavity = band(mouth),
@@ -106,13 +107,23 @@ export function articulateJaw(lips: Part, mouth: Part, face: Part) {
   const [start, end] = cavity.range(0),
     gap = end - start;
   if (gap !== jawDepth(w)) throw new Error(mismatch);
-  const shoulder = y + h - 2 * gap;
+  // The skin strip may end higher beside a raised mouth corner. Derive
+  // the start of its taper from the actual ink in each column.
+  let previous: number | undefined;
   for (let i = 0; i < w; i++) {
     const [top, bottom] = lower.range(i),
       [a, b] = cavity.range(i);
-    const { left, right, taper } = jawColumn(i, w, gap);
-    if (a !== top || b !== top + gap || top >= shoulder || bottom !== shoulder + taper)
+    const { left, right, reach, taper } = jawColumn(i, w, gap);
+    const shoulder = bottom - taper;
+    if (
+      a !== top ||
+      b !== top + gap ||
+      b > bottom ||
+      shoulder - top < reach ||
+      (previous !== undefined && Math.abs(top - previous) > 1)
+    )
       throw new Error(mismatch);
+    previous = top;
     for (let v = top; v < bottom; v++) if (!owns(x + i, v)) throw new Error(mismatch);
     cavity.column(i, [a, b], top, left, right);
     lower.column(i, [top, shoulder, bottom], top, left, right);

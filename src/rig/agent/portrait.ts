@@ -268,7 +268,14 @@ export function behindFeatures(layer: Layer, features: Piece[]) {
 
 // Restore the original before filling a corrected selection. Pixels changed
 // since the previous fill are local edits, not part of the old selection.
-export function refillFace(layer: Layer, original: Layer, previous: Piece[], parts: Piece[]) {
+export function refillFace(
+  layer: Layer,
+  original: Layer,
+  previous: Piece[],
+  parts: Piece[],
+  repaired = original,
+  displayed = layer.texture,
+) {
   const jaw = parts.find((p) => p.jaw && classify(p.name) === 'lips');
   if (!previous.length && !jaw) return behindFeatures(layer, parts);
   if (
@@ -277,10 +284,15 @@ export function refillFace(layer: Layer, original: Layer, previous: Piece[], par
     layer.texture.height !== original.texture.height
   )
     throw new SelectionProblem('脸部轮廓已经改变，请先检查眼口与原画的位置。');
-  const prior = pixels(previous.length ? behindFeatures(original, previous).texture : original.texture).data;
+  const prior = pixels(
+    previous.length
+      ? behindFeatures(previous.some((p) => p.jaw) ? repaired : original, previous).texture
+      : original.texture,
+  ).data;
   const actual = pixels(layer.texture).data;
+  const painted = displayed === layer.texture ? actual : pixels(displayed).data;
   const clean = pixels(original.texture).data;
-  const next = behindFeatures(original, parts);
+  const next = behindFeatures(repaired, parts);
   const corrected = pixels(next.texture);
   const diff = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
     a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3];
@@ -290,11 +302,14 @@ export function refillFace(layer: Layer, original: Layer, previous: Piece[], par
       if (!lower[i + 3]) continue;
       const x = jaw.x + ((i / 4) % jaw.w) - layer.x,
         y = jaw.y + Math.floor(i / 4 / jaw.w) - layer.y;
-      if (diff(prior, actual, 4 * (x + layer.texture.width * y)))
+      const k = 4 * (x + layer.texture.width * y);
+      if (diff(prior, actual, k) || diff(actual, painted, k))
         throw new SelectionProblem('下颌移动区域与已有脸部笔触重叠，请保留原稿或由作者确认。');
     }
   }
   for (let i = 0; i < actual.length; i += 4) {
+    if (jaw && diff(actual, painted, i) && diff(corrected.data, prior, i))
+      throw new SelectionProblem('露齿选区与已调整的脸部颜色重叠，请作者检查。');
     if (!diff(prior, actual, i)) continue;
     if (diff(corrected.data, clean, i) && diff(corrected.data, actual, i))
       throw new SelectionProblem('新选区与已修改的脸部笔触重叠，请缩小选区或交给作者检查。');
@@ -305,6 +320,72 @@ export function refillFace(layer: Layer, original: Layer, previous: Piece[], par
 }
 
 type Irises = Pick<Marks, 'viewerLeftIris' | 'viewerRightIris'>;
+
+// A source separation may have treated an interior stroke as feathered
+// backdrop. A marked jaw can recover the stroke from the archived original
+// only inside an exact, opaque ring on this face. No hole or second owner.
+export function restoreLipInk(
+  work: Active,
+  source: HTMLCanvasElement,
+  face: Layer,
+  area: Box,
+  points: Point[],
+): Layer {
+  const unavailable = new SelectionProblem(
+    '下唇的部分笔触无法从原画核实，请检查脸部的分区和遮挡。仅移动口腔标记无法修复。',
+  );
+  if (
+    !work.doc.generated ||
+    work.doc.kind !== 'psd' ||
+    source.width !== work.page.w ||
+    source.height !== work.page.h
+  )
+    throw unavailable;
+  const { x, y, w, h } = face;
+  const image = pixels(face.texture);
+  const reference = source.getContext('2d')!.getImageData(x, y, w, h).data;
+  const mask = canvas(area.w, area.h),
+    ctx = mask.getContext('2d')!;
+  for (const layer of work.page.layers) {
+    if (layer.id === face.id) continue;
+    const op = work.figure.structure.redraws.get(layer.id);
+    if (op?.fromSelection && (op.settings.role === 'lips' || op.settings.role === 'mouth')) continue;
+    ctx.drawImage(layer.texture, layer.x - area.x, layer.y - area.y, layer.w, layer.h);
+  }
+  const other = pixels(mask).data;
+  const ink = image.data;
+  const restored = new Set<number>();
+  function visit(u: number, v: number) {
+    if (u < x || u >= x + w || v < y || v >= y + h) throw unavailable;
+    const i = 4 * (u - x + (v - y) * w);
+    if (restored.has(i)) return;
+    if (!ink[i + 3] || reference[i + 3] !== 255) throw unavailable;
+    if (ink[i + 3] === 255) {
+      if (ink[i] !== reference[i] || ink[i + 1] !== reference[i + 1] || ink[i + 2] !== reference[i + 2])
+        throw unavailable;
+      return;
+    }
+    if (
+      u < area.x ||
+      v < area.y ||
+      u >= area.x + area.w ||
+      v >= area.y + area.h ||
+      other[4 * (u - area.x + (v - area.y) * area.w) + 3]
+    )
+      throw unavailable;
+    restored.add(i);
+  }
+  for (const [u, v] of points) visit(u, v);
+  for (const i of restored) {
+    const u = x + ((i / 4) % w),
+      v = y + Math.floor(i / 4 / w);
+    for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) visit(u + j, v + k);
+  }
+  for (const i of restored) ink.set(reference.subarray(i, i + 4), i);
+  const texture = canvas(w, h);
+  texture.getContext('2d')!.putImageData(image, 0, 0);
+  return { ...face, texture };
+}
 
 export async function featureEdits(
   work: Active,
@@ -359,9 +440,14 @@ export async function featureEdits(
       missing.push(name + (hint ? 'Iris 需要圈出眼孔内的完整虹膜，不含眼角或眼白。' : ' ' + error.message));
     }
   }
+  let repaired = original;
   if (lip) {
     try {
-      parts.push(...mouthLayers(plate, lip, gap ? { point: gap, face: original } : undefined));
+      const recover = (area: Box, points: Point[]) => {
+        repaired = restoreLipInk(work, source, original, area, points);
+        return repaired;
+      };
+      parts.push(...mouthLayers(plate, lip, gap ? { point: gap, face: original, recover } : undefined));
     } catch (error) {
       if (!(error instanceof Error && /^无法找到/.test(error.message))) throw error;
       missing.push('mouth ' + error.message);
@@ -381,7 +467,8 @@ export async function featureEdits(
           ...previous.filter((p) => !['mouth', 'lips'].includes(classify(p.name))),
           ...parts.filter((p) => p.jaw),
         ];
-    const base = refillFace(layer, original, previous, next);
+    const displayed = work.figure.parts.find((p) => p.layer.id === layer.id)?.map;
+    const base = refillFace(layer, original, previous, next, repaired, displayed);
     edits.push(await makeRedraw(base, layer, binding.get(layer.id)!, true, true));
   }
   let anchor = layer.id;
