@@ -86,6 +86,66 @@ test('a gradual paper variation is measured outside the guide, while a wrong gui
   assert.throws(() => resolveMap(shifted.map, data, original), /轮廓/);
 });
 
+test('a cropped figure with shaded corners is admitted only with a matching silhouette', () => {
+  const { map, ink } = strips();
+  const data = ink.slice();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (y >= 40 && x >= 8 && x < 56) {
+        data.set(ink.slice(4 * at(x, 39), 4 * at(x, 39) + 4), 4 * at(x, y));
+        map.data.copyWithin(4 * at(x, y), 4 * at(x, 39), 4 * at(x, 39) + 4);
+      } else if (!ink[4 * at(x, y) + 3]) {
+        const shadow = x === 0 || x === width - 1 ? (y === 0 || y === height - 1 ? 7 : 0) : 0;
+        data.set([206 - shadow, 196 - shadow, 180 - shadow, 255], 4 * at(x, y));
+      }
+    }
+  }
+  const art = { width, height, data };
+  const recovered = resolveMap(map, data, art);
+  assert.equal(recovered.overlap, 1);
+  assert.deepEqual(
+    recovered.boxes.map((b) => b.visible),
+    [640, 640, 640],
+  );
+  assert.throws(() => resolveMap(strips(undefined, 16).map, data, art), /背景|轮廓/);
+});
+
+test('a unique diagonal stroke retains its own pigment and translucent edge without moving other labels', () => {
+  const { map, ink } = strips();
+  const pixels = [255, 200, 145, 128].map((alpha, i) => [at(56 + i, 7 - i), alpha]);
+  pixels.push([at(60, 4), 71], [at(61, 4), 1]);
+  const before = mapLabels(map, ink, black, [red, green, blue]).labels;
+  for (const [i, alpha] of pixels) ink.set([31, 78, 117, alpha], i * 4);
+  const original = ink.slice();
+  const claimed = mapLabels(map, ink, black, [red, green, blue]);
+  for (const [i] of pixels) before[i] = 3;
+  assert.deepEqual(claimed.labels, before);
+  assert.deepEqual(claimed.ink, original);
+  map.data.set(rgba(red), 4 * at(57, 6));
+  const conflict = mapLabels(map, ink, black, [red, green, blue]);
+  assert.ok(pixels.every(([i]) => !conflict.labels[i]));
+});
+
+test('a soft bridge, competing corners and a broad orphan cannot take ownership', () => {
+  const { map, ink } = strips();
+  const paint = (x: number, y: number, a: number) => ink.set([31, 78, 117, a], 4 * at(x, y));
+  const labels = () => mapLabels(map, ink, black, [red, green, blue]).labels;
+  paint(24, 8, 0);
+  paint(24, 7, 255); // Touching both the red and green interiors diagonally.
+  assert.equal(labels()[at(24, 7)], 0);
+  paint(25, 8, 0);
+  paint(26, 8, 0);
+  paint(26, 7, 255);
+  paint(25, 7, 71);
+  for (let y = 5; y < 8; y++) for (let x = 56; x < 59; x++) paint(x, y, 255);
+  for (let x = 56; x < 64; x++) paint(x, 22, 127);
+  paint(64, 22, 255);
+  const result = labels();
+  assert.deepEqual(Array.from(result.slice(at(24, 7), at(27, 7))), [1, 0, 2]);
+  assert.equal(result[at(56, 7)], 0);
+  assert.equal(result[at(64, 22)], 0);
+});
+
 test('the plan needs a face and body and provides distinct labels even at the maximum size', () => {
   const parts = Array.from({ length: 16 }, (_, i) => ({
     label: 'part ' + i,
@@ -216,7 +276,7 @@ test('each printed number falls inside its own region, even around a cutout', ()
       },
     }),
   } as unknown as HTMLCanvasElement;
-  const { indices } = numberedMap({ image, ink, map, ...layout });
+  const { indices } = numberedMap({ image, map, ...layout });
   assert.equal(printed.size, 3);
   for (const { region, colour } of indices) {
     const p = printed.get(region)!;

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
+import { createNimiLocalAppAIConsumptionClient } from '@nimiplatform/sdk/app';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { draw, settleDrawingFailure } from '../../src/rig/agent/artwork';
@@ -13,6 +14,9 @@ import {
   type ArtworkJob,
   describe,
   recover,
+  requestKind,
+  requestPath,
+  requests,
   result,
   storeResult,
   submit,
@@ -29,11 +33,18 @@ function scenario() {
     client: {
       storage: {
         assets: {
-          async write({ relativePath, body, expectedSha256 }: {
-            relativePath: string; body: Uint8Array<ArrayBuffer>; expectedSha256?: string;
+          async write({
+            relativePath,
+            body,
+            expectedSha256,
+          }: {
+            relativePath: string;
+            body: Uint8Array<ArrayBuffer>;
+            expectedSha256?: string;
           }) {
             const prior = files.get(relativePath);
-            if ((prior && 'sha256:' + await sha256(prior)) !== expectedSha256) throw new Error('concurrent edit');
+            if ((prior && 'sha256:' + (await sha256(prior))) !== expectedSha256)
+              throw new Error('concurrent edit');
             files.set(relativePath, body);
             writes.push('saved');
             return { sha256: 'sha256:' + (await sha256(body)) };
@@ -49,7 +60,7 @@ function scenario() {
             return {
               assets: [...files.keys()]
                 .filter((f) => f.startsWith(prefix))
-                .map((relativePath) => ({ relativePath })),
+                .map((relativePath) => ({ relativePath, updatedAt: '2026-12-18T11:00:00Z' })),
             };
           },
         },
@@ -67,7 +78,8 @@ function scenario() {
                 inputRoles: [
                   {
                     role: 'reference',
-                    carrierMode: 'artifact',
+                    carrierMode: 'artifact_only',
+                    minItems: 0,
                     mediaKind: 'image',
                     maxItems: 1,
                     acceptedMimeTypes: ['image/png'],
@@ -114,6 +126,279 @@ function scenario() {
   } as unknown as NimiAppScope;
   return { scope, writes, files, image, change: () => (revision = '21') };
 }
+
+const pngBlob = (data: string) => new Blob([Buffer.from(data, 'base64')], { type: 'image/png' });
+// A 2 × 1 RGB painting and an opaque black / white mask, with different bytes.
+const pngPixel = pngBlob(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGN4aGNjs+UXAAp/A0Rh5yZBAAAAAElFTkSuQmCC',
+);
+const maskPixel = pngBlob(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNgYGD4//8/AAYBAv4CsjmuAAAAAElFTkSuQmCC',
+);
+const dimensions = { w: 2, h: 1 };
+
+const inputRole = (role: string) => ({
+  role,
+  mediaKind: 'image',
+  carrierMode: 'artifact_only',
+  minItems: 0,
+  maxItems: 1,
+  acceptedMimeTypes: ['image/png'],
+  maxItemBytes: 1024,
+});
+
+function patchSession(roles = [inputRole('reference'), inputRole('mask')]) {
+  const sample = scenario();
+  Object.assign(sample.image, {
+    supportedOutputFormats: ['png', 'svg'],
+    supportedSizes: ['1K'],
+    supportedAspectRatios: ['2:3', '16:9'],
+  });
+  const { scope } = sample;
+  const read = scope.client.aiConfig.get;
+  Object.assign(scope.client.aiConfig, {
+    async get() {
+      const config = await read({ slotId: 'illustrate' });
+      Object.assign(config.effectiveSelections[0].capabilityProfile!, { inputRoles: roles });
+      return config;
+    },
+  });
+  return { ...sample, roles };
+}
+
+for (const base of ['source', 'reference'] as const) {
+  test(
+    'masked PNG uses the public SDK, keeps the ' +
+      base +
+      ' role and recovers under the original painting identity',
+    async () => {
+      const { scope, writes, files } = patchSession([inputRole(base), inputRole('mask')]);
+      const uploads: Buffer[] = [];
+      const requestsSent: unknown[] = [];
+      let id = '';
+      const client = createNimiLocalAppAIConsumptionClient({
+        artifacts: {
+          async uploadStream(mimeType: string, chunks: AsyncIterable<Uint8Array>) {
+            const bytes = [];
+            for await (const chunk of chunks) bytes.push(chunk);
+            const body = Buffer.concat(bytes);
+            uploads.push(body);
+            return { artifactId: 'owned-' + uploads.length, sizeBytes: body.length, mimeType };
+          },
+        },
+        scenarioJobs: {
+          async submit(spec: unknown, opts: unknown) {
+            requestsSent.push({ spec, opts });
+            throw new Error('lost receipt');
+          },
+        },
+      } as unknown as Parameters<typeof createNimiLocalAppAIConsumptionClient>[0]);
+      const { ai } = scope.client;
+      Object.assign(ai.artifacts, { uploadStream: client.artifacts.uploadStream });
+      Object.assign(ai.scenarioJobs, { submit: client.scenarioJobs.submit });
+      const choice = await describe(scope);
+      assert.equal(choice.mask?.role, base);
+      await assert.rejects(
+        submit(
+          scope,
+          choice,
+          pngPixel,
+          '补画',
+          scope.signal,
+          async (r) => {
+            id = r.id;
+            assert.equal(r.mask, 'owned-2');
+            assert.ok(files.has(requestPath(id, 'patch')));
+            assert.equal(requestsSent.length, 0);
+          },
+          'png',
+          dimensions,
+          maskPixel,
+        ),
+        /lost receipt/,
+      );
+      assert.deepEqual(uploads, [
+        Buffer.from(await pngPixel.arrayBuffer()),
+        Buffer.from(await maskPixel.arrayBuffer()),
+      ]);
+      assert.deepEqual(requestsSent, [
+        {
+          spec: {
+            type: 'image-generate',
+            prompt: '补画',
+            negativePrompt: '',
+            n: 1,
+            size: '1K',
+            aspectRatio: '16:9',
+            quality: '',
+            style: '',
+            outputFormat: 'png',
+            inputs: [
+              { role: base, mediaKind: 'image', ref: { artifactId: 'owned-1' } },
+              { role: 'mask', mediaKind: 'image', ref: { artifactId: 'owned-2' } },
+            ],
+          },
+          opts: { clientSubmissionId: id, selection: { slotId: 'illustrate', expectedRevision: '20' } },
+        },
+      ]);
+      const path = requestPath(id, 'patch');
+      assert.equal(path, 'rig/patches/' + id + '.json');
+      assert.equal(requestKind(path), 'patch');
+      assert.equal(requestKind(requestPath(id, 'png')), 'png');
+      assert.equal(requestKind(requestPath(id)), 'svg');
+      const saved = await recover(scope, path, 'patch');
+      assert.equal(saved.r.mask, 'owned-2');
+      assert.equal(saved.job?.jobId, id);
+      await assert.rejects(recover(scope, path, 'png'), /身份/);
+      const mapPath = requestPath(id, 'png');
+      files.set(mapPath, files.get(path)!);
+      await assert.rejects(recover(scope, mapPath), /身份/);
+      files.delete(mapPath);
+      await assert.rejects(
+        result(scope, saved.job!, scope.signal, () => {}, 'patch'),
+        /PNG/,
+      );
+      const bytes = new Uint8Array(await pngPixel.arrayBuffer());
+      Object.assign(ai.artifacts, {
+        read: async (key: string) => {
+          assert.equal(key, 'paint');
+          return { bytes, mimeType: 'image/png', sizeBytes: bytes.length };
+        },
+      });
+      const primary = { artifactRole: 'primary', mimeType: 'image/png', artifactId: 'paint' };
+      const body = await result(
+        scope,
+        { ...saved.job!, artifacts: [...saved.job!.artifacts, primary] } as ArtworkJob,
+        scope.signal,
+        () => {},
+        'patch',
+      );
+      await storeResult(scope, id, body, 'patch');
+      assert.deepEqual((await recover(scope, path, 'patch')).bytes, bytes);
+      assert.deepEqual(
+        (await requests(scope)).map((f) => f.relativePath),
+        [path],
+      );
+      assert.equal(writes.filter((s) => s === 'lookup').length, 1);
+      assert.equal(requestsSent.length, 1);
+    },
+  );
+}
+
+test('only a single admitted PNG base and mask can be submitted together', async () => {
+  const base = inputRole('source'),
+    ref = inputRole('reference'),
+    mask = inputRole('mask');
+  for (const roles of [
+    [base],
+    [base, { ...mask, carrierMode: 'https_url_only' }],
+    [base, { ...mask, mediaKind: 'audio' }],
+    [base, { ...mask, maxItems: 0 }],
+    [base, { ...mask, acceptedMimeTypes: ['image/jpeg'] }],
+    [base, { ...mask, minItems: 2 }],
+    [base, mask, { ...ref, minItems: 1 }, { ...inputRole('control'), minItems: 1 }],
+  ]) {
+    const { scope, writes } = patchSession(roles);
+    const choice = await describe(scope);
+    assert.equal(choice.mask, undefined);
+    await assert.rejects(
+      submit(scope, choice, pngPixel, '补画', scope.signal, () => {}, 'png', dimensions, maskPixel),
+      /蒙版/,
+    );
+    assert.deepEqual(writes, []);
+  }
+  const { scope } = patchSession([base, mask, ref]);
+  const choice = await describe(scope);
+  assert.equal(choice.mask?.role, 'source');
+  assert.equal(choice.role, 'reference');
+});
+
+test('failed preflight and cancellation cannot start a paid edit or submit one image alone', async () => {
+  const { scope, image, roles, writes } = patchSession();
+  const check = async (format: 'png' | 'svg', blob: Blob, canvas = dimensions) => {
+    const choice = await describe(scope);
+    await assert.rejects(
+      submit(scope, choice, pngPixel, '补画', scope.signal, () => {}, format, canvas, blob),
+      /蒙版|PNG|尺寸|上限/,
+    );
+  };
+  await check('svg', maskPixel);
+  await check('png', new Blob(['broken'], { type: 'image/png' }));
+  await check('png', new Blob([maskPixel], { type: 'image/jpeg' }));
+  await check('png', maskPixel, { w: 1, h: 2 });
+  await check(
+    'png',
+    pngBlob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'),
+  );
+  roles[1].maxItemBytes = 1;
+  await check('png', maskPixel);
+  roles[1].maxItemBytes = 1024;
+  roles[0].maxItemBytes = 1;
+  await check('png', maskPixel);
+  roles[0].maxItemBytes = 1024;
+  Object.assign(image, { maxTotalInputBytes: pngPixel.size + maskPixel.size - 1 });
+  await check('png', maskPixel);
+  Object.assign(image, { maxTotalInputBytes: pngPixel.size + maskPixel.size });
+  assert.equal(writes.length, 0);
+  const cancel = new AbortController();
+  Object.assign(scope.client.ai.artifacts, {
+    uploadStream: async () => {
+      writes.push('one');
+      cancel.abort();
+      return { artifactId: 'base' };
+    },
+  });
+  await assert.rejects(
+    submit(
+      scope,
+      await describe(scope),
+      pngPixel,
+      '补画',
+      cancel.signal,
+      () => {},
+      'png',
+      dimensions,
+      maskPixel,
+    ),
+    { name: 'AbortError' },
+  );
+  assert.deepEqual(writes, ['one']);
+});
+
+test('masked work binds the checked model and persists both inputs before a late cancel', async () => {
+  const { scope, roles, image, change, writes, files } = patchSession();
+  Object.assign(image, { maxN: 0 });
+  assert.equal((await describe(scope)).mask, undefined);
+  Object.assign(image, { maxN: 1 });
+  Object.assign(roles[1], { carrierMode: 'artifact_or_https_url' });
+  const stale = await describe(scope);
+  change();
+  await assert.rejects(
+    submit(scope, stale, pngPixel, '补画', scope.signal, () => {}, 'png', dimensions, maskPixel),
+    /重新核对/,
+  );
+  assert.equal(writes.length, 0);
+  const cancel = new AbortController();
+  await assert.rejects(
+    submit(
+      scope,
+      await describe(scope),
+      pngPixel,
+      '补画',
+      cancel.signal,
+      (r) => {
+        assert.equal(requestKind([...files.keys()][0]), 'patch');
+        assert.ok(r.mask);
+        cancel.abort();
+      },
+      'png',
+      dimensions,
+      maskPixel,
+    ),
+    { name: 'AbortError' },
+  );
+  assert.deepEqual(writes, ['upload', 'upload', 'saved']);
+});
 
 test('drawing approval pins the model and restricts the accepted artifact format', async () => {
   const { scope, writes, image, change } = scenario();
@@ -284,12 +569,29 @@ test('reports actual stages and intermediate progress without inventing a percen
     progressPercent: percent,
     progressCurrentStep: step,
     progressTotalSteps: total,
-    reasonCode: '', reasonDetail: '', traceId: 'test', createdAt: null, updatedAt: null,
-    artifacts: status === 'completed' ? [{
-      artifactId: 'vector', mimeType: 'image/svg+xml', artifactRole: 'primary',
-      bytes: new Uint8Array(), sizeBytes: 6, sha256: '', width: 0, height: 0,
-      sampleRateHz: 0, channels: 0, durationMs: 0,
-    }] : [],
+    reasonCode: '',
+    reasonDetail: '',
+    traceId: 'test',
+    createdAt: null,
+    updatedAt: null,
+    artifacts:
+      status === 'completed'
+        ? [
+            {
+              artifactId: 'vector',
+              mimeType: 'image/svg+xml',
+              artifactRole: 'primary',
+              bytes: new Uint8Array(),
+              sizeBytes: 6,
+              sha256: '',
+              width: 0,
+              height: 0,
+              sampleRateHz: 0,
+              channels: 0,
+              durationMs: 0,
+            },
+          ]
+        : [],
   });
   Object.assign(scope.client.ai.scenarioJobs, {
     async subscribe(id: string) {
@@ -404,9 +706,17 @@ test('a closed or mismatched stream cannot reuse a different receipt or submit a
 async function production() {
   const { scope, writes } = scenario();
   const choice = await describe(scope);
-  const job = await Production.start(scope, new File(['source'], 'role.png'), '保持神态', {
-    director: { provider: 'test', revision: '1' }, illustrator: choice,
-  }, { maxCalls: 5, maxDrawings: 2 }, () => {});
+  const job = await Production.start(
+    scope,
+    new File(['source'], 'role.png'),
+    '保持神态',
+    {
+      director: { provider: 'test', revision: '1' },
+      illustrator: choice,
+    },
+    { maxCalls: 5, maxDrawings: 2 },
+    () => {},
+  );
   const candidate = { number: 1, fitted: true, digest: 'sha256:' + 'a'.repeat(64) };
   await job.update({ candidate, checked: 1, calls: 2 });
   const reopen = () => Production.read(scope, job.current.id, () => {});
@@ -416,8 +726,11 @@ async function production() {
 }
 
 const failed = {
-  jobId: 'first', status: 'failed', reasonCode: 'ai-provider-unavailable',
-  submissionOutcome: 'unknown', reasonDetail: 'private provider details',
+  jobId: 'first',
+  status: 'failed',
+  reasonCode: 'ai-provider-unavailable',
+  submissionOutcome: 'unknown',
+  reasonDetail: 'private provider details',
 } as ArtworkJob;
 
 test('a confirmed service failure ends the active tool and preserves its budget and prior take', async () => {
@@ -427,13 +740,29 @@ test('a confirmed service failure ends the active tool and preserves its budget 
       writes.push('submit');
       return { job: { status: 'queued', jobId: failed.jobId } };
     },
-    async subscribe() { return { cancel: async () => {} }; },
-    async get() { return { job: failed }; },
+    async subscribe() {
+      return { cancel: async () => {} };
+    },
+    async get() {
+      return { job: failed };
+    },
   });
-  const tool = productionTools(job, page, choice, scope.signal, () => {}, () => false)
-    .snapshot().tools().find((t) => t.tool.name === 'draw_layers')!.tool;
-  const outcome = await tool.execute({ reason: '分层', plan: '保持原有构图和眼神，补全遮挡区域的手臂、袖口和衣领。' },
-    { taskId: 17 } as ToolExecutionApi, BACKGROUND_CONTEXT);
+  const tool = productionTools(
+    job,
+    page,
+    choice,
+    scope.signal,
+    () => {},
+    () => false,
+  )
+    .snapshot()
+    .tools()
+    .find((t) => t.tool.name === 'draw_layers')!.tool;
+  const outcome = await tool.execute(
+    { reason: '分层', plan: '保持原有构图和眼神，补全遮挡区域的手臂、袖口和衣领。' },
+    { taskId: 17 } as ToolExecutionApi,
+    BACKGROUND_CONTEXT,
+  );
   assert.equal(outcome.control?.terminate, true);
   assert.ok(outcome.isError);
   const { current } = await reopen();
@@ -453,7 +782,8 @@ test('lost acknowledgement, pending work, damaged download and unconfirmed cance
   const { job, scope, paint, writes, reopen } = await production();
   await assert.rejects(paint(job), /receipt lost/);
   const pending = job.current.painting!;
-  const issueFor = (j: ArtworkJob) => result(scope, j, scope.signal, () => {}).catch((error: unknown) => error);
+  const issueFor = (j: ArtworkJob) =>
+    result(scope, j, scope.signal, () => {}).catch((error: unknown) => error);
   for (const j of [
     { ...failed, status: 'timeout', reasonCode: 'ai-provider-timeout' },
     { ...failed, interruption: { cause: 'runtime-restart', resubmitDisposition: 'outcome-uncertain' } },
@@ -490,8 +820,10 @@ test('recovering the original failed request keeps a format rejection distinct f
       },
     });
     const active = await reopen();
-    await assert.rejects(paint(active), (e) =>
-      e instanceof ArtworkIssue && e.terminal === 'failed' && e.invalidOutput === invalid);
+    await assert.rejects(
+      paint(active),
+      (e) => e instanceof ArtworkIssue && e.terminal === 'failed' && e.invalidOutput === invalid,
+    );
     const { current } = await reopen();
     assert.deepEqual(seen, [id]);
     assert.equal(current.painting, undefined);
@@ -507,12 +839,22 @@ test('stop settles only the exact job on a confirmed cancellation and never star
   const { job, scope, paint, writes, reopen, candidate } = await production();
   await assert.rejects(paint(job), /receipt lost/);
   const pending = job.current.painting!;
-  const stop = () => cancelArtwork(scope, pending.request, undefined,
-    (issue) => settleDrawingFailure(job, pending.request, issue));
-  for (const [jobId, stopOutcome] of [['other', 'confirmed'], ['first', 'unconfirmed'], ['first', 'confirmed']]) {
+  const stop = () =>
+    cancelArtwork(scope, pending.request, undefined, (issue) =>
+      settleDrawingFailure(job, pending.request, issue),
+    );
+  for (const [jobId, stopOutcome] of [
+    ['other', 'confirmed'],
+    ['first', 'unconfirmed'],
+    ['first', 'confirmed'],
+  ]) {
     Object.assign(scope.client.ai.scenarioJobs, {
-      async lookupSubmission() { return { job: { jobId: 'first', status: 'running' } }; },
-      async cancel() { return { job: { jobId, status: 'canceled', stopOutcome } }; },
+      async lookupSubmission() {
+        return { job: { jobId: 'first', status: 'running' } };
+      },
+      async cancel() {
+        return { job: { jobId, status: 'canceled', stopOutcome } };
+      },
     });
     const message = await stop();
     const { current } = await reopen();

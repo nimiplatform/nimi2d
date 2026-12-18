@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { armResponse } from '../../src/rig/agent/frames';
+import { armResponse, motionBounds } from '../../src/rig/agent/frames';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
 import {
   type Binding,
@@ -158,4 +158,24 @@ test('a glove on a coat cannot pass an independent arm test by retaining an arm 
     ]),
   );
   assert.equal(armResponse(rigid).left, 0);
+});
+
+test('one fixed crop follows the union of authored poses on a wide page without panning or clipping', () => {
+  const wide = { ...page, w: 630, h: 180, layers: page.layers.map((l) => ({ ...l, x: l.x + 381 })) };
+  const f = buildFigure(wide, structure(wide, [...base, ...links]));
+  const times = [0, 730, 1460, 2270, 3200];
+  const poses = times.map((t) => sample(f.structure.motion, t));
+  const view = { x: -0.1, y: -0.1, span: 1.2 };
+  const crop = motionBounds(f, poses, view, false);
+  assert.ok(crop.w < 0.5);
+  assert.ok(crop.x > 0.5);
+  for (const { layer, mesh, joint } of f.parts)
+    for (const state of poses) {
+      const points = poseMesh(mesh, layer, joint, state, f.structure.motion.leftCorrection);
+      for (let i = 0; i < points.length; i += 2) {
+        const x = (points[i] / wide.w - view.x) / view.span;
+        const y = (points[i + 1] / wide.h - view.y) / view.span;
+        assert.ok(x >= crop.x && x <= crop.x + crop.w && y >= crop.y && y <= crop.y + crop.h);
+      }
+    }
 });

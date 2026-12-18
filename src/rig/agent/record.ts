@@ -27,11 +27,29 @@ const receipt = z.strictObject({
   missingUsage: count.optional(),
   maxCalls: z.int().min(1),
   maxDrawings: count,
+  restoreOnly: z.literal(true).optional(),
   status: z.enum(['working', 'paused', 'review', 'ready']),
   submission: count.optional(),
   waiting: z.boolean(),
-  painting: z.strictObject({ task: count, request: z.uuid(), map: planSchema.optional() }).optional(),
-  failedDrawing: z.enum(['png', 'svg']).optional(),
+  painting: z
+    .strictObject({
+      task: count,
+      request: z.uuid(),
+      map: planSchema.optional(),
+      patch: z
+        .strictObject({
+          base: z.string().regex(/^p\d+$/),
+          covers: z
+            .array(z.string().regex(/^p\d+$/))
+            .min(1)
+            .max(128),
+          target: digest,
+        })
+        .optional(),
+    })
+    .refine((r) => !(r.patch && r.map))
+    .optional(),
+  failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
   partition: z.uuid().optional(),
   needsFace: z.boolean().optional(),
   // A successfully imported SVG remains available for local alignment or
@@ -45,15 +63,24 @@ const receipt = z.strictObject({
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export type Change = (r: Receipt) => void;
-export type ReviewSource = 'candidate' | { partition: string };
-export const reviewLimit = { maxCalls: 6, maxDrawings: 0 };
+export type ReviewSource = 'candidate' | 'occlusion' | { partition: string };
+export const reviewLimit = (source: ReviewSource) => ({
+  maxCalls: 6,
+  maxDrawings: source === 'occlusion' ? 1 : 0,
+});
 
-export async function listProductions(scope: NimiAppScope) {
+export async function* listProductions(scope: NimiAppScope) {
   const list = await new Archive(scope.client.storage.assets).list(index);
-  return list.flatMap((a) => {
+  // The App Host limits simultaneous asset streams. Read one receipt
+  // at a time and leave room for the active project and its cover.
+  for (const a of list) {
+    scope.signal.throwIfAborted();
     const id = z.uuid().safeParse(a.relativePath.slice(index.length, -5));
-    return id.success && a.relativePath === receiptPath(id.data) ? [id.data] : [];
-  });
+    if (!id.success || a.relativePath !== receiptPath(id.data)) continue;
+    const record = await Production.read(scope, id.data, () => {}).catch(() => undefined);
+    scope.signal.throwIfAborted();
+    yield { id: id.data, record: record?.current };
+  }
 }
 
 // One production has a private original, immutable draft revisions and a
@@ -94,6 +121,7 @@ export class Production {
     },
     limits: Limits,
     onChange: Change,
+    seed?: { partition: string } | { take: Active; guide?: string; needsFace?: boolean; restoreOnly?: true },
   ) {
     const id = crypto.randomUUID();
     const archive = new Archive(scope.client.storage.assets);
@@ -132,7 +160,12 @@ export class Production {
       },
       onChange,
     );
-    await job.update({});
+    // Publish a review only after both its immutable seed and its limits
+    // are stored. An interrupted copy must not look like a new drawing job.
+    if (seed && 'take' in seed) {
+      const { take, ...mode } = seed;
+      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, mode);
+    } else await job.update(seed ?? {});
     return job;
   }
   static async read(scope: NimiAppScope, id: string, onChange: Change) {
@@ -148,25 +181,26 @@ export class Production {
     const r = this.current;
     const [original, take] = await Promise.all([
       this.source(),
-      source === 'candidate' ? this.draft() : undefined,
+      typeof source === 'string' ? this.draft() : undefined,
     ]);
-    if (source === 'candidate' && (!r.candidate?.fitted || !take))
+    if (typeof source === 'string' && (!r.candidate?.fitted || !take))
       throw new Error('没有已贴合原画的候选可供检查。');
-    const job = await Production.start(
+    return Production.start(
       this.scope,
       new File([original], r.name + '.png', { type: 'image/png' }),
       r.intent,
       choice,
-      reviewLimit,
+      reviewLimit(source),
       onChange,
+      typeof source === 'string'
+        ? {
+            take: take!,
+            guide: r.guide,
+            needsFace: r.needsFace,
+            ...(source === 'occlusion' ? { restoreOnly: true as const } : {}),
+          }
+        : source,
     );
-    if (source !== 'candidate') await job.update({ partition: source.partition });
-    else if (take)
-      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, {
-        guide: r.guide,
-        needsFace: r.needsFace,
-      });
-    return job;
   }
   async source() {
     const entry = await this.archive.read(base(this.current.id) + 'source.png');

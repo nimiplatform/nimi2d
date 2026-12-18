@@ -117,7 +117,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       for (const k of kinds) k.setAttribute('aria-pressed', String(k === b));
       show();
     };
-  const visible = new IntersectionObserver((items) => {
+  const visible = new IntersectionObserver(async (items) => {
     for (const item of items) {
       if (!item.isIntersecting || !item.target.isConnected) continue;
       visible.unobserve(item.target);
@@ -125,7 +125,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       if (!entry?.cover || !entry.key) continue;
       const cover = covers.get(entry.key) ?? entry.cover();
       covers.set(entry.key, cover);
-      void cover
+      await cover
         .then((url) => {
           if (!item.target.isConnected || scope.signal.aborted) return;
           const image = new Image();
@@ -186,33 +186,33 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
   async function list() {
     const request = ++round;
     const [docs, illustrations] = await Promise.all([archive.list(), shelf.list(assets, scope.signal)]);
-    const entries: Entry[] = await Promise.all(
-      docs.map(async (a): Promise<Entry> => {
-        const base = { path: a.relativePath, kind: 'motion' as const, updated: a.updatedAt };
-        try {
-          const { project: p } = await archive.open(a.relativePath);
-          const m = p.current.motion;
-          return {
-            ...base,
-            name: projectTitle(p.name),
-            revision: p.revision,
-            motion: m,
-            key: p.bodySha256,
-            cover: () => portrait(assets, p.bodySha256).then(preview),
-            detail: [
-              m.duration / 1000 + ' 秒',
-              m.blinks.length + ' 次眨眼',
-              m.lean + '° 前倾',
-              p.candidates.length ? p.candidates.length + ' 个建议' : '',
-            ]
-              .filter(Boolean)
-              .join(' · '),
-          };
-        } catch {
-          return { ...base, name: '工程无法读取', detail: '请检查动作存档' };
-        }
-      }),
-    );
+    const entries: Entry[] = [];
+    for (const a of docs) {
+      if (request !== round || scope.signal.aborted) return;
+      const base = { path: a.relativePath, kind: 'motion' as const, updated: a.updatedAt };
+      try {
+        const { project: p } = await archive.open(a.relativePath);
+        const m = p.current.motion;
+        entries.push({
+          ...base,
+          name: projectTitle(p.name),
+          revision: p.revision,
+          motion: m,
+          key: p.bodySha256,
+          cover: () => portrait(assets, p.bodySha256).then(preview),
+          detail: [
+            m.duration / 1000 + ' 秒',
+            m.blinks.length + ' 次眨眼',
+            m.lean + '° 前倾',
+            p.candidates.length ? p.candidates.length + ' 个建议' : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        });
+      } catch {
+        entries.push({ ...base, name: '工程无法读取', detail: '请检查动作存档' });
+      }
+    }
     for (const item of illustrations) {
       const entry: Entry = {
         path: item.relativePath,

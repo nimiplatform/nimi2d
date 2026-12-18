@@ -1,13 +1,75 @@
 type Pixels = { width: number; height: number; data: Uint8ClampedArray };
+type Guide = Uint8ClampedArray | { regions: Uint8Array };
 
 // Paint on a flat matte often includes a few levels of colour noise.
 // Only a consistent perimeter can identify the background.
 const tolerance = 8;
 
-export function subjectPixels(
-  { width, height, data }: Pixels,
-  guide?: Uint8ClampedArray | { regions: Uint8Array },
-): Uint8ClampedArray<ArrayBuffer> | null {
+// Fit a gently varying sheet from the original pixels outside the guide.
+// Verify the fit on the perimeter and separately across the interior. A
+// split backdrop or a guide that cuts through the figure cannot supply it.
+function paperPlane({ width, height, data }: Pixels, outside: number[], present: (p: number) => boolean) {
+  const n = outside.length;
+  let x = 0,
+    y = 0;
+  for (const p of outside) {
+    x += p % width;
+    y += Math.floor(p / width);
+  }
+  x /= n;
+  y /= n;
+  let xx = 0,
+    xy = 0,
+    yy = 0;
+  const offset = [0, 0, 0],
+    dx = [0, 0, 0],
+    dy = [0, 0, 0];
+  for (const p of outside) {
+    const u = (p % width) - x,
+      v = Math.floor(p / width) - y;
+    xx += u * u;
+    xy += u * v;
+    yy += v * v;
+    for (let c = 0; c < 3; c++) {
+      const value = data[4 * p + c];
+      offset[c] += value;
+      dx[c] += value * u;
+      dy[c] += value * v;
+    }
+  }
+  const det = xx * yy - xy * xy;
+  if (det <= 0) return;
+  for (let c = 0; c < 3; c++) {
+    offset[c] /= n;
+    const u = dx[c],
+      v = dy[c];
+    dx[c] = (u * yy - v * xy) / det;
+    dy[c] = (v * xx - u * xy) / det;
+  }
+  const paper = (p: number, c: number) =>
+    Math.min(255, Math.max(0, offset[c] + dx[c] * ((p % width) - x) + dy[c] * (Math.floor(p / width) - y)));
+  const agrees = (p: number) =>
+    offset.every((_, c) => Math.abs(data[4 * p + c] - paper(p, c)) <= tolerance / 2);
+  if (outside.filter(agrees).length < n * 0.9) return;
+  let samples = 0,
+    matched = 0;
+  const stepX = Math.ceil(width / 64),
+    stepY = Math.ceil(height / 64);
+  for (let v = stepY; v < height - 1; v += stepY)
+    for (let u = stepX; u < width - 1; u += stepX) {
+      const p = v * width + u;
+      if (present(p)) continue;
+      samples++;
+      if (agrees(p)) matched++;
+    }
+  if (samples && matched >= samples * 0.9) return paper;
+}
+
+export function subjectPixels(source: Pixels, guide?: Guide): Uint8ClampedArray<ArrayBuffer> | null {
+  return extractSubject(source, guide)?.ink ?? null;
+}
+
+export function extractSubject({ width, height, data }: Pixels, guide?: Guide) {
   const count = width * height;
   if (
     !Number.isInteger(width) ||
@@ -26,7 +88,7 @@ export function subjectPixels(
     if (data[i] >= 16) visible++;
   }
   if (visible < count / 200) return null;
-  if (least < 255) return least < most ? new Uint8ClampedArray(data) : null;
+  if (least < 255) return least < most ? { ink: new Uint8ClampedArray(data), strong: () => true } : null;
   if (width < 3 || height < 3) return null;
 
   const edge: number[] = [];
@@ -37,7 +99,7 @@ export function subjectPixels(
       ? guide
       : undefined;
   const present = (p: number) =>
-    coverage && ('regions' in coverage ? coverage.regions[p] !== 0 : coverage[4 * p + 3] >= 128);
+    !!coverage && ('regions' in coverage ? coverage.regions[p] !== 0 : coverage[4 * p + 3] >= 128);
   const outside = coverage ? edge.filter((p) => !present(p)) : [];
   const reference = outside.length > edge.length / 2 ? outside : edge;
   const median = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1];
@@ -50,12 +112,14 @@ export function subjectPixels(
     const spread = median(reference.map((p) => Math.abs(data[p * 4 + c] - value)));
     return spread <= tolerance ? 2 * spread : 0;
   });
+  let plane: ReturnType<typeof paperPlane>;
+  const background = (p: number, c: number) => (plane ? plane(p, c) : matte[c]);
   const contrast = (i: number, rgba = data) =>
     Math.max(
       0,
-      Math.abs(rgba[i] - matte[0]) - noise[0],
-      Math.abs(rgba[i + 1] - matte[1]) - noise[1],
-      Math.abs(rgba[i + 2] - matte[2]) - noise[2],
+      Math.abs(rgba[i] - background(i >> 2, 0)) - noise[0],
+      Math.abs(rgba[i + 1] - background(i >> 2, 1)) - noise[1],
+      Math.abs(rgba[i + 2] - background(i >> 2, 2)) - noise[2],
     );
   const plain = (p: number) => contrast(p * 4) <= tolerance / 2;
   const seeds = edge.filter(plain).length;
@@ -64,14 +128,18 @@ export function subjectPixels(
     // of the perimeter. Require the same matte across the picture and
     // exclude only strokes that continue into the drawing from the edge.
     const diagonal = (plain(0) && plain(count - 1)) || (plain(width - 1) && plain(count - width));
-    if (!diagonal || seeds <= edge.length / 2) return null;
     const depth = Math.ceil(Math.min(width, height) / 64);
     const cropped = edge.filter((p) => {
       const step = p < width ? width : p >= count - width ? -width : p % width ? -1 : 1;
       for (let k = 0; k <= depth; k++) if (contrast((p + k * step) * 4) < 3 * tolerance) return false;
       return true;
     }).length;
-    if (seeds < (edge.length - cropped) * 0.9) return null;
+    if (!diagonal || seeds <= edge.length / 2 || seeds < (edge.length - cropped) * 0.9) {
+      if (outside.length <= edge.length / 2) return null;
+      plane = paperPlane({ width, height, data }, outside, present);
+      if (!plane) return null;
+      noise.fill(0);
+    }
   }
 
   // Four-connected fill preserves enclosed light fabric and eye highlights,
@@ -113,6 +181,7 @@ export function subjectPixels(
       if (result[i] || filled) union++;
       if (result[i] && filled) overlap++;
     }
+    if (plane && overlap <= union * 0.7) return null;
     if (overlap > union * 0.7) {
       const seen = new Uint8Array(count);
       const alignmentRadius = Math.min(5, Math.ceil(Math.min(width, height) / 320));
@@ -185,6 +254,7 @@ export function subjectPixels(
 
     // Estimate coverage only when the edge colour lies between the matte
     // and a stronger nearby stroke. Undo the matte before blending elsewhere.
+    const paper = plane ? matte.map((_, c) => background(p, c)) : matte;
     let alpha = 1;
     for (let row = Math.max(0, y - 2); row <= Math.min(height - 1, y + 2); row++) {
       for (let col = Math.max(0, x - 2); col <= Math.min(width - 1, x + 2); col++) {
@@ -192,18 +262,18 @@ export function subjectPixels(
         const strength = contrast(j);
         if (strength * alpha <= d) continue;
         const ratio = d / strength;
-        if (matte.every((bg, c) => Math.abs(data[i + c] - bg - ratio * (data[j + c] - bg)) <= tolerance))
+        if (paper.every((bg, c) => Math.abs(data[i + c] - bg - ratio * (data[j + c] - bg)) <= tolerance))
           alpha = ratio;
       }
     }
     if (alpha === 1) continue;
     // Keep the recovered RGB in gamut on tinted backgrounds.
     for (let c = 0; c < 3; c++) {
-      const delta = data[i + c] - matte[c];
-      if (delta) alpha = Math.max(alpha, delta / (delta > 0 ? 255 - matte[c] : -matte[c]));
+      const delta = data[i + c] - paper[c];
+      if (delta) alpha = Math.max(alpha, delta / (delta > 0 ? 255 - paper[c] : -paper[c]));
     }
-    for (let c = 0; c < 3; c++) result[i + c] = matte[c] + (data[i + c] - matte[c]) / alpha;
+    for (let c = 0; c < 3; c++) result[i + c] = paper[c] + (data[i + c] - paper[c]) / alpha;
     result[i + 3] = alpha * 255;
   }
-  return ink >= count / 200 ? result : null;
+  return ink >= count / 200 ? { ink: result, strong: (p: number) => contrast(4 * p) >= 3 * tolerance } : null;
 }

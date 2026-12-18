@@ -78,9 +78,9 @@ function isolate(figure: Figure, ids: Set<string>): Figure {
   return { ...figure, parts };
 }
 
-// Keep both shoulders and the moving wrists in one fixed view. Long sleeves
-// can hang to the feet, so the arms determine the bottom when available.
-function chestBounds(figure: Figure, poses: Pose[], view: Stage['view']) {
+// Fit the union of the poses once. A wide/off-centre author page should
+// not shrink a character or cause the inspection camera to pan per frame.
+export function motionBounds(figure: Figure, poses: Pose[], view: Stage['view'], chest: boolean) {
   const { page, parts, structure } = figure;
   let left = Infinity,
     top = Infinity,
@@ -88,7 +88,7 @@ function chestBounds(figure: Figure, poses: Pose[], view: Stage['view']) {
     bottom = -Infinity,
     wrist = -Infinity;
   for (const { joint, layer, mesh } of parts) {
-    if (!['body', 'collar', 'arm', 'sleeve'].includes(joint.role)) continue;
+    if (chest && !['body', 'collar', 'arm', 'sleeve'].includes(joint.role)) continue;
     for (const pose of poses) {
       const xy = poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection);
       for (let i = 0; i < xy.length; i += 2) {
@@ -101,7 +101,7 @@ function chestBounds(figure: Figure, poses: Pose[], view: Stage['view']) {
     }
   }
   if (!(right > left && bottom > top)) throw new Error('没有可查看的肩袖或躯干图层');
-  if (wrist > top) bottom = wrist;
+  if (chest && wrist > top) bottom = wrist;
   const margin = Math.max(right - left, bottom - top) * 0.05;
   return {
     x: ((left - margin) / page.w - view.x) / view.span,
@@ -182,11 +182,9 @@ export async function filmstrip(
     };
     const crop = bounds
       ? region()
-      : focus === 'chest'
-        ? chestBounds(figure, poses, stage.view)
-        : focus === 'face'
-          ? faceBounds(figure, stage.view)
-          : { x: 0, y: 0, w: 1, h: 1 };
+      : focus === 'face'
+        ? faceBounds(figure, stage.view)
+        : motionBounds(figure, poses, stage.view, focus === 'chest');
     const w = crop.w * surface.width,
       h = crop.h * surface.height;
     const scale = Math.min((width - 8) / w, (height - 4) / h);

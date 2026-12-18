@@ -1,7 +1,8 @@
-import { canvas, parseSVG } from '../artwork';
+import { canvas, decodeCanvas, parseSVG } from '../artwork';
 import { start } from '../document';
 import * as drawing from '../illustrate';
-import { matchArtwork, prepare, type Active } from '../project';
+import { matchArtwork, prepare, revise, type Active } from '../project';
+import { hiddenMask, applyHiddenPaint } from './hidden-paint';
 import type { Production } from './record';
 import { maskBrief, readMap, numberedMap, type Plan } from './partition';
 
@@ -39,11 +40,20 @@ export function pngPreview(source: HTMLCanvasElement) {
 // only their own request. Keep the last draft and the charged attempt count.
 export async function settleDrawingFailure(job: Production, requestId: string, error: unknown) {
   const pending = job.current.painting;
-  if (!pending || pending.request !== requestId || !(error instanceof drawing.ArtworkIssue) || !error.terminal)
+  if (
+    !pending ||
+    pending.request !== requestId ||
+    !(error instanceof drawing.ArtworkIssue) ||
+    !error.terminal
+  )
     return false;
-  const format = pending.map ? 'png' : 'svg';
+  const format = pending.patch ? 'patch' : pending.map ? 'png' : 'svg';
   const label = error.invalidOutput
-    ? (pending.map ? '绘图服务未返回有效分区图' : '绘图服务未返回有效分层稿')
+    ? pending.patch
+      ? '绘图服务未返回有效补画'
+      : pending.map
+        ? '绘图服务未返回有效分区图'
+        : '绘图服务未返回有效分层稿'
     : error.message;
   await job.update({
     painting: undefined,
@@ -54,12 +64,25 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
   return true;
 }
 
+export type PaintPlan = { base: string; covers: string[]; instruction: string };
+
+function fitCanvas(input: HTMLCanvasElement, w: number, h: number, mask = false) {
+  if (input.width === w && input.height === h) return input;
+  if (Math.abs(input.width * h - input.height * w) > Math.max(w, h))
+    throw new Error('补画改变了画幅，未写入候选。');
+  const target = canvas(w, h),
+    ctx = target.getContext('2d')!;
+  ctx.imageSmoothingEnabled = !mask;
+  ctx.drawImage(input, 0, 0, w, h);
+  return target;
+}
+
 export async function draw(
   job: Production,
   task: number,
   source: HTMLCanvasElement,
   choice: drawing.Choice,
-  plan: string | Plan,
+  plan: string | Plan | PaintPlan,
   signal: AbortSignal,
   progress: (status: string) => void,
 ) {
@@ -67,8 +90,9 @@ export async function draw(
   const { w, h } = dimensions(source);
   const pending = current.painting;
   if (pending && task !== pending.task) throw new Error('上一份分层仍待核对。请先找回原请求。');
-  const map = pending ? pending.map : typeof plan === 'string' ? undefined : plan;
-  const format = map ? 'png' : 'svg';
+  const map = pending ? pending.map : Array.isArray(plan) ? plan : undefined;
+  const taskPlan = !pending && typeof plan === 'object' && !Array.isArray(plan) ? plan : undefined;
+  const format = taskPlan || pending?.patch ? 'patch' : map ? 'png' : 'svg';
   let id: string | undefined, bytes: Uint8Array<ArrayBuffer>;
   try {
     if (pending) {
@@ -80,19 +104,38 @@ export async function draw(
     } else {
       if (current.drawings >= current.maxDrawings)
         throw new Error('已用完本次绘图次数。请使用现有分层修正，或交给作者检查。');
+      let mask: Blob | undefined;
+      let instruction: string;
+      let patch: NonNullable<Production['current']['painting']>['patch'];
+      if (taskPlan) {
+        const draft = requireDraft(await job.draft());
+        if (!choice.mask || !current.candidate?.fitted || current.needsFace)
+          throw new Error('当前图层或模型不支持局部补画。');
+        const { base, covers } = taskPlan;
+        const selected = fitCanvas(hiddenMask(draft, base, covers), source.width, source.height, true);
+        mask = await new Promise<Blob>((resolve, reject) =>
+          selected.toBlob((b) => (b ? resolve(b) : reject(new Error('无法生成补画选区。'))), 'image/png'),
+        );
+        patch = { base, covers, target: current.candidate.digest };
+        instruction =
+          'Restore only the underlying surface inside the white selection. Remove the occluding parts there. Continue the strokes, material, lighting and contours of the surrounding painting at identical scale. Preserve everything outside the selection. ' +
+          taskPlan.instruction;
+      } else
+        instruction = typeof plan === 'string' ? drawingBrief(w, h, plan, current.intent) : maskBrief(map!);
       const result = await drawing.submit(
         scope,
         choice,
         await job.source(),
-        typeof plan === 'string' ? drawingBrief(w, h, plan, current.intent) : maskBrief(plan),
+        instruction,
         signal,
         (r) =>
           job.update({
-            painting: { task, request: r.id, ...(map ? { map } : {}) },
+            painting: { task, request: r.id, ...(map ? { map } : {}), ...(patch ? { patch } : {}) },
             drawings: current.drawings + 1,
           }),
-        format,
-        { w, h },
+        format === 'patch' ? 'png' : format,
+        mask ? { w: source.width, h: source.height } : { w, h },
+        mask,
       );
       id = result.request.id;
       bytes = await drawing.result(scope, result.job, signal, progress, format);
@@ -118,8 +161,28 @@ export async function completeDrawing(
   if (!pending || pending.request !== receipt.id) throw new Error('绘图请求与当前制作不符。');
   const steps = (label: string) => [...job.current.steps, { task: pending.task, label, time: Date.now() }];
   const parts = pending.map;
+  const patch = pending.patch;
+  if (patch && patch.target !== job.current.candidate?.digest)
+    throw new Error('补画对应的候选已经改变，未覆盖新稿。');
   let take;
   try {
+    if (patch) {
+      const work = requireDraft(await job.draft());
+      const picture = await decodeCanvas(new Blob([receipt.bytes], { type: 'image/png' }));
+      const layer = await applyHiddenPaint(
+        work,
+        patch.base,
+        patch.covers,
+        fitCanvas(picture, work.page.w, work.page.h),
+      );
+      const next = await revise(work, [layer]);
+      await job.checkpoint(next, true, {
+        painting: undefined,
+        failedDrawing: undefined,
+        steps: steps(label),
+      });
+      return next;
+    }
     if (parts) {
       await readMap(source, receipt.bytes);
       await job.update({
@@ -135,8 +198,10 @@ export async function completeDrawing(
     if (job.halted) throw new Error(job.halted);
     await job.update({
       painting: undefined,
-      failedDrawing: parts ? 'png' : 'svg',
-      steps: steps(parts ? '分区图无法对应原画' : '分层稿无法导入'),
+      failedDrawing: patch ? 'patch' : parts ? 'png' : 'svg',
+      steps: steps(
+        patch ? '没有可合入的遮挡补画，保留上个候选。' : parts ? '分区图无法对应原画' : '分层稿无法导入',
+      ),
     });
     return;
   }

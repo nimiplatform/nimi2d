@@ -5,7 +5,7 @@ import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
-import { Production } from '../../src/rig/agent/record';
+import { listProductions, Production } from '../../src/rig/agent/record';
 import { available, faceTimes, productionTools } from '../../src/rig/agent/tools';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { describe, type Choice } from '../../src/rig/illustrate';
@@ -360,4 +360,116 @@ test('face checks capture different poses on either side of a short or long clos
     assert.ok(turned.blink === 0 && turned.turn !== 0);
     assert.deepEqual(end, start);
   }
+});
+
+test('a long production history stays readable under a single open stream and isolates a damaged receipt', async () => {
+  const { job, choice, files } = await session();
+  const { scope } = job;
+  for (let n = 1; n < 24; n++)
+    await Production.start(
+      scope,
+      new File(['keep'], '新稿' + n + '.png'),
+      '',
+      { director: { provider: '视觉', revision: '1' }, illustrator: choice },
+      { maxCalls: 6, maxDrawings: 1 },
+      noop,
+    );
+  const receipt = [...files.keys()].find((p) => p.endsWith(job.current.id + '.json'))!;
+  files.set(receipt, Uint8Array.of(1));
+  const assets = scope.client.storage.assets;
+  const read = assets.read.bind(assets);
+  let opened = 0,
+    peak = 0;
+  Object.assign(assets, {
+    read: async (input: Parameters<typeof read>[0]) => {
+      peak = Math.max(peak, ++opened);
+      const current = await read(input);
+      return {
+        ...current,
+        body: (async function* () {
+          try {
+            yield* current.body;
+          } finally {
+            opened--;
+          }
+        })(),
+      };
+    },
+  });
+  const entries = [];
+  for await (const item of listProductions(scope)) entries.push(item);
+  assert.equal(peak, 1);
+  assert.equal(opened, 0);
+  assert.equal(entries.length, 24);
+  assert.equal(entries.filter((x) => x.record).length, 23);
+  assert.equal(entries.find((x) => x.id === job.current.id)!.record, undefined);
+});
+
+test('hidden paint requires a fitted target, a mask-capable slot and a matching saved take', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const enabled: Choice = {
+    ...choice,
+    formats: ['png'],
+    mask: { role: 'reference', baseLimit: 1e6, limit: 1e6 },
+  };
+  const work = await candidate();
+  assert.equal(available(job, 'restore_hidden', enabled), false);
+  await job.checkpoint(work, true);
+  assert.equal(available(job, 'restore_hidden', choice), false);
+  job.unbound = [];
+  assert.equal(available(job, 'restore_hidden', enabled), true);
+  const request = crypto.randomUUID();
+  const patch = { base: 'p0', covers: ['p1'], target: job.current.candidate!.digest };
+  await job.update({ painting: { task: 86, request, patch }, drawings: 1 });
+  const recovered = await reopen();
+  assert.equal(available(recovered, 'restore_hidden', enabled), false);
+  assert.deepEqual(recovered.current.painting?.patch, patch);
+  // Even a valid recovery must never write into a different draft.
+  await recovered.checkpoint(
+    { ...work, doc: edit(work.doc, { kind: 'motion', motion: { ...defaultMotion, gaze: 0.4 } }) },
+    true,
+  );
+  const before = recovered.current.candidate;
+  await assert.rejects(
+    completeDrawing(recovered, source, { id: request, bytes: new Uint8Array() }),
+    /候选已经改变/,
+  );
+  assert.deepEqual((await reopen()).current.candidate, before);
+  assert.equal(submits.length, 0);
+});
+
+test('restoration is a separate candidate with one masked edit, never a new redesign', async () => {
+  const { job, reopen, choice, submits } = await session();
+  const take = await candidate();
+  await job.checkpoint(take, true);
+  job.draft = async () => take;
+  const start = (await reopen()).current;
+  const updates: unknown[] = [];
+  const review = await job.reviewFrom(
+    'occlusion',
+    { director: { provider: '视觉', revision: '1' }, illustrator: choice },
+    (r) => updates.push(r),
+  );
+  const slot: Choice = { ...choice, formats: ['png'], mask: { role: 'source', baseLimit: 1e6, limit: 1e6 } };
+  assert.equal(updates.length, 1);
+  assert.equal(review.current.restoreOnly, true);
+  assert.equal(review.current.maxDrawings, 1);
+  assert.ok(review.current.candidate?.fitted);
+  assert.notEqual(start.candidate?.digest, review.current.candidate?.digest);
+  assert.deepEqual((await reopen()).current, start);
+  review.unbound = [];
+  for (const op of [
+    'separate_ink',
+    'draw_layers',
+    'direct_motion',
+    'adjust_parts',
+    'patch_layer',
+    'split_part',
+  ])
+    assert.equal(available(review, op, slot), false);
+  assert.ok(available(review, 'view_motion', slot));
+  assert.ok(available(review, 'restore_hidden', slot));
+  await review.update({ drawings: 1 });
+  assert.equal(available(review, 'restore_hidden', slot), false);
+  assert.equal(submits.length, 0);
 });

@@ -47,6 +47,22 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (r.partition) return name === 'assign_regions';
   if (name === 'assign_regions') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
+  if (r.restoreOnly && name !== 'restore_hidden')
+    return (
+      name === 'view_motion' ||
+      name === 'finish_take' ||
+      (name === 'check_face' && r.checked !== r.candidate?.number)
+    );
+  if (name === 'restore_hidden')
+    return (
+      !!choice?.mask &&
+      !!r.candidate?.fitted &&
+      !r.needsFace &&
+      !r.painting &&
+      r.drawings < r.maxDrawings &&
+      r.failedDrawing !== 'patch' &&
+      !job.unbound.length
+    );
   if (name === 'complete_underlap' && !job.repairable) return false;
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
@@ -672,6 +688,50 @@ export function productionTools(
         save(await patch(await current(), part(await current(), id), path, color, mode)),
       ),
   });
+  const restore = defineTool({
+    name: 'restore_hidden',
+    replay: 'safe',
+    description:
+      'One paid masked drawing. Reconstruct an underlying surface beneath named foreground layers when a turn reveals smears or missing detail. Supply the single base layer and only its actual front occluders. Can repaint only hidden opaque overlap inside the base. Not for gaps outside its extent, bad binding, loose edges or visible brushwork. Inspect the returned turn before proceeding.',
+    parameters: obj({
+      base: id,
+      covers: arr(id, { minItems: 1, maxItems: 12 }),
+      instruction: str({
+        minLength: 10,
+        maxLength: 640,
+        description:
+          'Describe the underlying part, texture and colour to continue, and which foreground objects to remove from this underpainting.',
+      }),
+      reason,
+    }),
+    execute: ({ base, covers, instruction, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        if (job.current.steps.some((s) => s.task === api.taskId)) return summary('all');
+        const draft = await current();
+        const ids = new Set(covers);
+        if (ids.size !== covers.length || ids.has(base))
+          throw new ToolProblem('Choose distinct front layers and one different underlying layer.');
+        const order = draft.figure.structure.order;
+        if (order.indexOf(base) < 0 || covers.some((c) => order.indexOf(c) <= order.indexOf(base)))
+          throw new ToolProblem('Use IDs of layers in front of this surface.');
+        const paid = await draw(
+          job,
+          api.taskId,
+          source,
+          illustrator,
+          { base, covers, instruction },
+          signal,
+          () => progress('正在补画遮挡处… ' + reason),
+        );
+        const result = await completeDrawing(job, source, paid, reason);
+        if (!result)
+          throw new ToolProblem(
+            'The masked edit was unusable. The prior candidate remains unchanged. Check the other parts.',
+          );
+        take = result;
+        return summary('all');
+      }),
+  });
   const fill = defineTool({
     name: 'complete_underlap',
     description:
@@ -739,6 +799,7 @@ export function productionTools(
         adjust,
         split,
         paint,
+        restore,
         fill,
         finish,
       ],

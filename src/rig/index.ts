@@ -1168,7 +1168,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (!jobAbort) {
         production = undefined;
         previousRun = '';
-        el('usage').hidden = el('steps').hidden = button('resume').hidden = button('newReview').hidden = true;
+        el('usage').hidden =
+          el('steps').hidden =
+          button('resume').hidden =
+          button('underpaint').hidden =
+          button('newReview').hidden =
+            true;
         el<HTMLTextAreaElement>('intent').readOnly = false;
         el('allowance').hidden = false;
       }
@@ -1273,7 +1278,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let historyVersion = 0;
   const history = select('history');
   const requestOption = (path: string, created: Date) =>
-    new Option((path.startsWith('rig/maps/') ? '分区图 · ' : 'SVG · ') + created.toLocaleString(), path);
+    new Option(
+      { png: '分区图', svg: 'SVG', patch: '遮挡补画' }[ai.requestKind(path)] +
+        ' · ' +
+        created.toLocaleString(),
+      path,
+    );
   async function listHistory() {
     const version = ++historyVersion;
     const requests = await ai.requests(await scope());
@@ -1402,7 +1412,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     candidate: Active | undefined,
     jobAbort: AbortController | undefined,
     raw: Uint8Array<ArrayBuffer> | undefined;
-  let rawFormat: ai.Format = 'svg';
+  let rawFormat: ai.RequestKind = 'svg';
   let completedFor: string | undefined;
   function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
@@ -1498,7 +1508,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('allowance').hidden = false;
     el<HTMLTextAreaElement>('intent').readOnly = false;
     button('verify').hidden = false;
-    el('usage').hidden = el('steps').hidden = button('resume').hidden = button('newReview').hidden = true;
+    el('usage').hidden =
+      el('steps').hidden =
+      button('resume').hidden =
+      button('underpaint').hidden =
+      button('newReview').hidden =
+        true;
     button('chooseGuide').disabled = false;
     if (candidate || raw) {
       button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
@@ -1599,22 +1614,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   async function listTakes() {
     const s = await scope();
-    const ids = await listProductions(s);
-    if (lifetime.signal.aborted || jobAbort) return;
-    const options = await Promise.all(
-      ids.map(async (id) => {
-        const record = await Production.read(s, id, () => {}).catch(() => null);
-        const option = new Option(
-          record
-            ? record.current.name + ' · ' + new Date(record.current.created).toLocaleString()
-            : '未能读取这份制作记录',
-          id,
-        );
-        option.disabled = !record;
-        option.id = id;
-        return option;
-      }),
-    );
+    const options: HTMLOptionElement[] = [];
+    for await (const { id, record } of listProductions(s)) {
+      if (lifetime.signal.aborted || jobAbort) return;
+      const option = new Option(
+        record ? record.name + ' · ' + new Date(record.created).toLocaleString() : '未能读取这份制作记录',
+        id,
+      );
+      option.disabled = !record;
+      option.id = id;
+      options.push(option);
+    }
     if (lifetime.signal.aborted || jobAbort) return;
     runs.replaceChildren(...options);
     if (!options.length) runs.add(new Option('暂无制作记录', ''));
@@ -1647,11 +1657,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     select('budget').disabled = runs.disabled = running;
     el<HTMLTextAreaElement>('intent').disabled = running;
     button('send').hidden = true;
-    if (running) button('useRegions').hidden = button('newReview').hidden = true;
+    if (running)
+      button('underpaint').hidden = button('useRegions').hidden = button('newReview').hidden = true;
     button('resume').hidden = true;
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
+    button('underpaint').hidden =
+      !r.candidate?.fitted ||
+      !!r.painting ||
+      !!r.partition ||
+      !!r.needsFace ||
+      !!r.waiting ||
+      r.id !== runs.value;
     button('newReview').hidden = !r.candidate?.fitted || !!r.painting || !r.waiting || r.id !== runs.value;
     const resume = button('resume');
     resume.hidden =
@@ -1711,15 +1729,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     inspect('generate');
     if (jobAbort) return;
     studio.classList.add('generating');
-    el<HTMLDetailsElement>('takes').open = true;
     await listTakes();
+    if (lifetime.signal.aborted || jobAbort) return;
+    el<HTMLDetailsElement>('takes').open = true;
     if (runs.value) await restoreProduction();
     else job('还没有保存的制作记录。选择一张原画即可开始。');
     el('takes').scrollIntoView({ block: 'nearest' });
   };
   button('retrieve').onclick = () => void run(restoreProduction);
   runs.onchange = () => {
-    button('resume').hidden = button('newReview').hidden = button('useRegions').hidden = true;
+    button('underpaint').hidden =
+      button('resume').hidden =
+      button('newReview').hidden =
+      button('useRegions').hidden =
+        true;
     invalidate();
   };
   el<HTMLDetailsElement>('takes').ontoggle = () => {
@@ -1760,21 +1783,40 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       prior && prior.status !== 'working' && prior.calls >= prior.maxCalls
         ? { maxCalls: prior.calls + 6, maxDrawings: prior.drawings }
         : undefined;
-    const plan = seed ? reviewLimit : (extension ?? prior ?? limits());
+    if (seed === 'occlusion' && !verified.illustrator.mask) {
+      choice = undefined;
+      throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
+    }
+    const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
     const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
     el('choice').textContent =
-      (seed
-        ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') + '这次检查另存为新候选，原记录不会改变。'
-        : '') +
+      (seed === 'occlusion'
+        ? '只补画被遮住的部分。另存候选，保留当前动作、绑定和原稿。'
+        : seed
+          ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') +
+            '这次检查另存为新候选，原记录不会改变。'
+          : '') +
       verified.director.provider +
       ' 会查看原画、要求和动作画面，最多再调用 ' +
       (seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0)) +
       ' 次。' +
       (remaining > 0
-        ? verified.illustrator.provider + ' 会收到原画和绘图要求，最多再绘图 ' + remaining + ' 次。'
+        ? verified.illustrator.provider +
+          (verified.illustrator.mask
+            ? ' 会收到原画、绘图要求和补画选区，最多再绘图 '
+            : ' 会收到原画和绘图要求，最多再绘图 ') +
+          remaining +
+          ' 次。'
         : '沿用已有分层，不重新绘图。') +
       '请仅提交获准的素材。按服务实际用量计费，金额未知，停止后仍可能计费。';
-    button('send').textContent = seed ? '同意并开始检查' : prior ? '同意并继续制作' : '同意并开始制作';
+    button('send').textContent =
+      seed === 'occlusion'
+        ? '同意检查，最多补画一次'
+        : seed
+          ? '同意并开始检查'
+          : prior
+            ? '同意并继续制作'
+            : '同意并开始制作';
     button('send').disabled = button('send').hidden = false;
     button('verify').hidden = true;
     job('');
@@ -1783,6 +1825,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('verify').onclick = () => void run(() => verify(false));
   button('resume').onclick = () => void run(() => verify(true));
   button('newReview').onclick = () => void run(() => verify(true, 'candidate'));
+  button('underpaint').onclick = () => void run(() => verify(true, 'occlusion'));
   async function make() {
     if (jobAbort || !choice) return;
     const authorized = choice;
@@ -1889,14 +1932,21 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('stop').onclick = () => controller.abort();
       try {
         const s = await scope();
-        const fmt = path.startsWith('rig/maps/') ? 'png' : 'svg';
+        const fmt = ai.requestKind(path);
         const result = await ai.recover(s, path, fmt);
         requestId = result.r.id;
         raw = result.bytes ?? (await ai.result(s, result.job!, signal, job, fmt));
         rawFormat = fmt;
         if (!result.bytes) await ai.storeResult(s, result.r.id, raw, fmt);
         button('raw').hidden = false;
-        button('raw').textContent = fmt === 'png' ? '下载分区图 PNG' : '下载 AI 原稿文本';
+        button('useRegions').hidden = true;
+        button('raw').textContent =
+          fmt === 'png' ? '下载分区图 PNG' : fmt === 'patch' ? '下载补画参考图' : '下载 AI 原稿文本';
+        if (fmt === 'patch') {
+          if (!current && reference) showFilm(raw, '补画参考');
+          job('已找回补画参考图。继续原制作任务时，只会将选区内的补画合入对应候选。');
+          return;
+        }
         if (fmt === 'png') {
           if (!current && reference) {
             showFilm(raw, '分区图');
@@ -1938,7 +1988,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       }
     });
   button('raw').onclick = () => {
-    if (raw) download(raw, rawFormat === 'png' ? 'parts.png' : 'artwork.svg.txt');
+    if (raw)
+      download(
+        raw,
+        rawFormat === 'png' ? 'parts.png' : rawFormat === 'patch' ? 'underpaint.png' : 'artwork.svg.txt',
+      );
   };
   button('adopt').onclick = () =>
     void run(async () => {

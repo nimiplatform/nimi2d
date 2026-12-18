@@ -180,13 +180,14 @@ export const layout = `
       <button id="retrieve">查看已保存进度</button>
       <button id="resume" hidden>继续制作</button>
       <button id="newReview" hidden>重新检查候选 · 不重绘</button>
+      <button id="underpaint" hidden>检查并补画遮挡处</button>
     </details>
     <section id="paired" hidden>
       <button id="chooseGuide">选择分层 SVG</button>
       <input hidden id="guide" type="file" accept=".svg,.svg.txt" aria-label="同构图的分层 SVG" />
       <p>已有同构图的分层稿？用它提取原画细节，文件留在本机。</p>
     </section>
-    <details><summary>找回分区图与分层稿</summary>
+    <details><summary>找回绘图结果</summary>
     <select id="history" aria-label="原请求"><option value="">选择原请求</option></select>
     <button id="find">按原请求查找</button></details>
     <button id="raw" hidden>下载 AI 原稿文本</button>

@@ -2,7 +2,7 @@ import { writePsd } from 'ag-psd';
 import { regionTexture } from '../occlusion';
 import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
-import { subjectPixels } from '../foreground';
+import { extractSubject } from '../foreground';
 import { edit, start } from '../document';
 import { prepare } from '../project';
 import type { Layer } from '../rig';
@@ -127,6 +127,61 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
 
 export type Assignment = Plan[number] & { region: number };
 
+// After four-connected ownership is settled, a fine diagonal stroke can
+// remain unclaimed. Require a single solid neighbour's identity across
+// the entire stroke. A substantial unlabelled interior needs review.
+function reclaimStrokes(
+  width: number,
+  labels: Uint8Array,
+  raw: Uint8Array,
+  ink: Uint8ClampedArray,
+  strong: (p: number) => boolean,
+  queue: Uint32Array,
+) {
+  const seen = new Uint8Array(labels.length);
+  const sides = [-1, 1, -width, width];
+  const around = [...sides, -width - 1, -width + 1, width - 1, width + 1];
+  const solid = (p: number) => ink[4 * p + 3] >= 128;
+  // A soft edge may follow recovered ink. It cannot claim a solid pixel.
+  for (const core of [true, false]) {
+    const steps = core ? around : sides;
+    for (let start = 0; start < labels.length; start++) {
+      if (labels[start] || seen[start] || !ink[4 * start + 3] || solid(start) !== core) continue;
+      let owner = 0,
+        conflict = false,
+        evidence = !core,
+        end = 1;
+      seen[start] = 1;
+      queue[0] = start;
+      for (let j = 0; j < end; j++) {
+        const i = queue[j];
+        const adjacent = (p: number) =>
+          p >= 0 && p < labels.length && Math.abs((p % width) - (i % width)) <= 1;
+        if (core && strong(i)) {
+          evidence = true;
+          if (sides.every((step) => adjacent(i + step) && solid(i + step) && strong(i + step)))
+            conflict = true;
+        }
+        for (const step of steps) {
+          const p = i + step;
+          if (!adjacent(p) || !ink[4 * p + 3] || (core && !solid(p))) continue;
+          if (labels[p]) {
+            if (owner && owner !== labels[p]) conflict = true;
+            owner = labels[p];
+          } else if (!seen[p] && solid(p) === core) {
+            seen[p] = 1;
+            queue[end++] = p;
+          }
+        }
+      }
+      if (!owner || conflict || !evidence) continue;
+      const stroke = queue.subarray(0, end);
+      if (stroke.some((i) => raw[i] && raw[i] !== owner)) continue;
+      for (const i of stroke) labels[i] = owner;
+    }
+  }
+}
+
 export function mapLabels(
   map: Ink,
   outline: Uint8ClampedArray<ArrayBuffer>,
@@ -158,8 +213,11 @@ export function mapLabels(
       }
     raw[i] = best;
   }
-  const ink = original ? subjectPixels(original, { regions: raw }) : outline;
-  if (!ink) throw new Error('无法核对原画和分区图中的背景。');
+  const subject = original
+    ? extractSubject(original, { regions: raw })
+    : { ink: outline, strong: () => true };
+  if (!subject) throw new Error('无法核对原画和分区图中的背景。');
+  const { ink, strong } = subject;
   for (let i = 0; i < raw.length; i++) {
     const visible = ink[i * 4 + 3] >= 128;
     if (visible || raw[i]) union++;
@@ -203,6 +261,7 @@ export function mapLabels(
       if (p < labels.length - w) visit(p + w, v);
     }
   }
+  reclaimStrokes(w, labels, raw, ink, strong, queue);
   const boxes = palette.map(() => ({ left: w, top: h, right: 0, bottom: 0, visible: 0 }));
   let missed = 0;
   for (let i = 0; i < labels.length; i++) {

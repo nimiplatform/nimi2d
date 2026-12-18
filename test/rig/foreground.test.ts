@@ -84,6 +84,50 @@ test('a split background or a strip confined to the border is not a cropped subj
   }
 });
 
+test('a guided sloping matte retains cropped paint, soft coverage and enclosed fabric', () => {
+  const art = sheet(160, [0, 0, 0, 255], 100);
+  const guide = sheet(art.width, [0, 0, 0, 0], art.height);
+  const regions = new Uint8Array(art.width * art.height);
+  const paint = [32, 44, 72, 255];
+  for (let y = 0; y < art.height; y++) {
+    for (let x = 0; x < art.width; x++) {
+      const paper = [146 + 0.5 * x, 162 + 0.6 * y, 132 + 0.25 * x + 0.45 * y, 255];
+      art.paint(x, y, paper);
+      if (x < 34 || x > 126 || y < 18) continue;
+      // Both openings match the local gradient. Only the first is paper.
+      if (x >= 55 && x < 75 && y >= 38 && y < 58) continue;
+      const fabric = x >= 88 && x < 108 && y >= 38 && y < 58;
+      const colour = fabric ? paper : paint;
+      regions[y * art.width + x] = 1;
+      guide.paint(x, y, colour);
+      art.paint(x, y, x === 34 ? colour.map((v, k) => (v + paper[k]) / 2) : colour);
+    }
+  }
+  const original = art.data.slice();
+  assert.equal(subjectPixels(art), null);
+  for (const guidance of [{ regions }, guide.data]) {
+    const out = subjectPixels(art, guidance);
+    assert.ok(out);
+    assert.equal(art.read(out, 5, 95)[3], 0);
+    assert.equal(art.read(out, 151, 9)[3], 0);
+    assert.equal(art.read(out, 65, 48)[3], 0);
+    assert.deepEqual(art.read(out, 98, 48), art.read(original, 98, 48));
+    assert.deepEqual(art.read(out, 78, 99), paint);
+    const edge = art.read(out, 34, 76);
+    assert.ok(Math.abs(edge[3] - 128) < 3);
+    assert.ok(edge.slice(0, 3).every((v, i) => Math.abs(v - paint[i]) <= 3));
+  }
+  assert.deepEqual(art.data, original);
+  assert.equal(subjectPixels(art, { regions: new Uint8Array(regions.length) }), null);
+  for (let y = 0; y < art.height; y++) {
+    for (let x = 0; x < art.width; x++) {
+      if (!regions[y * art.width + x])
+        art.paint(x, y, x < art.width / 2 ? [120, 190, 220, 255] : [210, 145, 100, 255]);
+    }
+  }
+  assert.equal(subjectPixels(art, { regions }), null);
+});
+
 test('two soft edge samples recover coverage and do not carry the matte into another scene', () => {
   for (const [background, foreground] of [
     [

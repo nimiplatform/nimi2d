@@ -54,7 +54,7 @@ function failureMessage(error: unknown) {
           Number.isInteger(d.upstreamStatus) && d.upstreamStatus! >= 400 && d.upstreamStatus! <= 599
             ? '（HTTP ' + d.upstreamStatus + '）'
             : '';
-        return '模型服务拒绝了这一步' + http + '。' + part + '。上个候选已保留。';
+        return '模型服务拒绝了这一步' + http + '。' + part + '。本步未执行。';
       }
       if (d?.layer === 'custody_or_input') return '图片或制作记录未通过校验，请检查输入。';
       return '制作请求未通过输入校验，本步没有修改工程。';
