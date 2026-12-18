@@ -5,7 +5,7 @@ import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
-import { listProductions, Production } from '../../src/rig/agent/record';
+import { canReviewMap, correctionLimit, listProductions, Production } from '../../src/rig/agent/record';
 import { available, faceTimes, productionTools } from '../../src/rig/agent/tools';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { describe, type Choice } from '../../src/rig/illustrate';
@@ -249,6 +249,9 @@ test('one correction is one revision, including after saving and reopening while
 test('saved artwork can be inspected on a separate budget without reopening the old request or buying a drawing', async () => {
   const { job, reopen, submits, choice } = await session();
   await job.update({ waiting: true, calls: 1, status: 'paused' });
+  assert.ok(canReviewMap((await reopen()).current));
+  assert.equal(correctionLimit(job.current), undefined);
+  assert.equal(canReviewMap({ ...job.current, painting: { task: 3, request: crypto.randomUUID() } }), false);
   const partition = crypto.randomUUID();
   const revision = await job.reviewFrom(
     { partition },
@@ -268,6 +271,26 @@ test('saved artwork can be inspected on a separate budget without reopening the 
   assert.ok(!available(revision, 'draw_layers'));
   assert.ok(!available(revision, 'separate_ink'));
   assert.deepEqual((await reopen()).current, job.current);
+  assert.equal(submits.length, 0);
+});
+
+test('a review with only delivery left can authorize corrections without buying another drawing', async () => {
+  const { job, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  await job.update({ status: 'review', calls: 15, maxCalls: 16, drawings: 1, maxDrawings: 3 });
+  const pending = (await reopen()).current;
+  assert.equal(available(job, 'adjust_parts'), false);
+  assert.equal(available(job, 'finish_take'), true);
+  const extension = correctionLimit(pending);
+  assert.deepEqual(extension, { maxCalls: 21, maxDrawings: 1 });
+  for (const status of ['working', 'ready', 'paused'] as const)
+    assert.equal(correctionLimit({ ...pending, status }), undefined);
+  assert.equal(correctionLimit({ ...pending, calls: 14 }), undefined);
+  assert.deepEqual((await reopen()).current, pending);
+  await job.update({ ...extension, status: 'paused' });
+  assert.ok(available(job, 'adjust_parts'));
+  assert.equal(available(job, 'draw_layers'), false);
+  assert.equal(available(job, 'separate_ink'), false);
   assert.equal(submits.length, 0);
 });
 

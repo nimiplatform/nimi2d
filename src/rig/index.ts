@@ -25,6 +25,8 @@ import {
 import * as ai from './illustrate';
 import {
   Production,
+  canReviewMap,
+  correctionLimit,
   listProductions,
   reviewLimit,
   type ReviewSource,
@@ -1676,7 +1678,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       r.status === 'ready' ||
       r.waiting ||
       (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
-    resume.textContent = r.calls >= r.maxCalls ? '再检查和修正 6 步 · 不重绘' : '继续制作';
+    resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
   }
   async function restoreProduction() {
     if (!runs.value || jobAbort) return;
@@ -1779,10 +1781,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     reviewSource = seed;
     choice = verified;
     previousRun = prior?.id ?? '';
-    extension =
-      prior && prior.status !== 'working' && prior.calls >= prior.maxCalls
-        ? { maxCalls: prior.calls + 6, maxDrawings: prior.drawings }
-        : undefined;
+    extension = prior && !seed ? correctionLimit(prior) : undefined;
     if (seed === 'occlusion' && !verified.illustrator.mask) {
       choice = undefined;
       throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
@@ -1951,12 +1950,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           if (!current && reference) {
             showFilm(raw, '分区图');
             const draft = production;
-            if (
-              draft &&
-              ['paused', 'review'].includes(draft.current.status) &&
-              !draft.current.waiting &&
-              !draft.current.painting
-            ) {
+            if (draft && canReviewMap(draft.current)) {
               button('useRegions').hidden = false;
               button('useRegions').onclick = () =>
                 void run(async () => {

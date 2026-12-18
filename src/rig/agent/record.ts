@@ -69,6 +69,22 @@ export const reviewLimit = (source: ReviewSource) => ({
   maxDrawings: source === 'occlusion' ? 1 : 0,
 });
 
+// When the last decision is reserved for delivery, a take already returned
+// for review cannot be corrected with that decision alone. Ask for a new
+// allowance explicitly. A paused run can still use its final decision.
+export function correctionLimit(r: Receipt): Limits | undefined {
+  if (r.status === 'working' || r.status === 'ready' || r.waiting || r.painting) return;
+  const remaining = r.maxCalls - r.calls;
+  if (remaining > 0 && !(r.status === 'review' && r.candidate && remaining === 1)) return;
+  return { maxCalls: r.calls + 6, maxDrawings: r.drawings };
+}
+
+// The map is an already delivered asset. Starting a separate review never
+// resolves or resubmits a text request with a missing receipt.
+export function canReviewMap(r: Receipt) {
+  return !r.painting && (r.status === 'paused' || r.status === 'review' || r.waiting);
+}
+
 export async function* listProductions(scope: NimiAppScope) {
   const list = await new Archive(scope.client.storage.assets).list(index);
   // The App Host limits simultaneous asset streams. Read one receipt
