@@ -497,7 +497,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const trackHint = get('trackHint');
   const defaultHint = trackHint.textContent;
   const readOnly = document.createElement('legend');
-  readOnly.textContent = '对照数值 · 只读';
   get('controls').prepend(readOnly);
   const seePose = action('查看姿态', () => seek(posturePreviewTime(viewed ?? displayed())));
   seePose.id = 'seePose';
@@ -511,12 +510,12 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('split').checked = true;
     select('compare').selectedIndex = -1;
     show(motion, '头眼配合');
-    // Pause during reopening so the difference stays visible for review.
+    // Show the whole blink, then leave both gazes visible for comparison.
     const holdsPose = (b: Blink) => b.start >= motion.enter && endOf(b) <= motion.duration - motion.leave;
     const blink = motion.blinks.find((b) => b.id === selected && holdsPose(b)) ?? motion.blinks.find(holdsPose);
     if (blink) {
       seek(Math.max(0, blink.start - 2 * blink.close));
-      play(Math.round(endOf(blink) - blink.open / 2));
+      play(endOf(blink));
     } else {
       seek(0);
       play(posturePreviewTime(motion));
@@ -632,6 +631,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     pause();
     position++;
     get<HTMLFieldSetElement>('controls').disabled = !!m;
+    readOnly.textContent = m ? '对照数值 · 只读' : '';
     readOnly.hidden = !m;
     button('insert').disabled = !!m;
     button('addHappy').disabled = !!m || !session.support.happy;
