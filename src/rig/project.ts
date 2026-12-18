@@ -15,6 +15,25 @@ export type Active = Work & {
   digest?: string;
   saved?: number;
 };
+
+// The eye study inserts the painted aperture and restores the source pose
+// in one revision. Changing the resting pose later doesn't change the ink.
+export function paintedEye(work: Active, layer: string) {
+  return work.doc.past.some(
+    (edit) =>
+      edit.kind === 'group' &&
+      edit.changes.some((op) => op.kind === 'motion' && op.motion.closedAtRest) &&
+      edit.changes.some((op) => op.kind === 'redraw' && op.fromSelection && op.layer === layer),
+  );
+}
+
+export function sourceReview(work: Active) {
+  const notes = [...(work.doc.referenceReview ?? [])];
+  if (work.figure.parts.some(({ joint, layer }) => joint.role === 'white' && paintedEye(work, layer.id)))
+    notes.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
+  return notes;
+}
+
 export function buildRevision(original: Figure, changes: Edit[], textures: Textures) {
   const controls = structure(original.page, changes, original.structure);
   return buildFigure(redrawPage(original.page, controls, textures), controls, original.basis);

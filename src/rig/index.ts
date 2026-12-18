@@ -48,7 +48,7 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
-import { prepare, matchArtwork, buildRevision, revise, type Active } from './project';
+import { prepare, matchArtwork, buildRevision, revise, sourceReview, type Active } from './project';
 import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
@@ -1248,8 +1248,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     );
   }
   function showChecks(work: Active) {
-    const { figure, doc } = work;
-    const review = [...new Set([...(doc.referenceReview ?? []), ...reviewFigure(figure)])];
+    const { figure } = work;
+    const review = [...new Set([...sourceReview(work), ...reviewFigure(figure)])];
     const { issues } = figure;
     el('info').textContent =
       figure.parts.length +
@@ -1287,7 +1287,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const { motion } = current.figure.structure;
     showChecks(current);
     const closed = input('closedAtRest');
-    el('restEyes').hidden = ![-1, 1].every((side) =>
+    const covered = current.figure.parts.find((p) => p.joint.role === 'face')?.joint.coveredEye;
+    const visibleEyes = covered ? [covered.side === 'left' ? -1 : 1] : [-1, 1];
+    el('restEyes').hidden = !visibleEyes.every((side) =>
       ['white', 'blink'].every((role) =>
         current!.figure.parts.some((p) => p.joint.role === role && p.joint.dir === side),
       ),

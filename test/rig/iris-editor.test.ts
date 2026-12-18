@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { irisSource } from '../../src/rig/iris-editor';
+import { sourceReview } from '../../src/rig/project';
 import type { Active } from '../../src/rig/project';
 
 test('reopened iris calibration uses the approved opening, excluding later edits and the other eye', () => {
@@ -51,9 +52,11 @@ test('reopened iris calibration uses the approved opening, excluding later edits
   });
   try {
     const selected = work.figure.parts[1];
+    assert.match(sourceReview(work).join(' '), /眼形和瞳色/);
     irisSource(work, selected);
     assert.deepEqual([...line], [1, 5, 3, 4, 2, 1]);
     motion.closedAtRest = false;
+    assert.match(sourceReview(work).join(' '), /眼形和瞳色/);
     irisSource(work, selected);
     assert.deepEqual([...line], [1, 5, 3, 4, 2, 1]);
     textures.delete('pupil');
@@ -63,6 +66,7 @@ test('reopened iris calibration uses the approved opening, excluding later edits
     motion.closedAtRest = true;
     const created = work.doc.past[0];
     if (created.kind === 'group') created.changes.pop();
+    assert.deepEqual(sourceReview(work), []);
     irisSource(work, selected);
     assert.deepEqual([...line], original);
   } finally {

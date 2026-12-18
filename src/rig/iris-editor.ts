@@ -1,7 +1,7 @@
 import { faceOf, faceWindow, featureEdits, SelectionProblem } from './agent/portrait';
 import { canvas } from './artwork';
 import { irisPreview, reviewIrises, type IrisReview } from './iris-review';
-import { revise, type Active } from './project';
+import { paintedEye, revise, type Active } from './project';
 import { operations, type Box, type Point } from './rig';
 import type { Figure } from './stage';
 
@@ -23,15 +23,7 @@ export function irisSource(work: Active, eye: Figure['parts'][number]) {
   const { w, h } = work.page;
   const source = canvas(w, h);
   const g = source.getContext('2d')!;
-  // The source is determined by how this eye was drawn, not by the
-  // currently selected resting pose, which the artist can change.
-  const opened = work.doc.past.some(
-    (edit) =>
-      edit.kind === 'group' &&
-      edit.changes.some((op) => op.kind === 'motion' && op.motion.closedAtRest) &&
-      edit.changes.some((op) => op.kind === 'redraw' && op.fromSelection && op.layer === eye.layer.id),
-  );
-  if (!opened) {
+  if (!paintedEye(work, eye.layer.id)) {
     g.drawImage(original.texture, original.x, original.y, original.w, original.h);
     return source;
   }

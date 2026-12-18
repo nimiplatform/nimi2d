@@ -11,7 +11,7 @@ import { sourceStroke } from './source-stroke';
 import { cutPart, CutIssue } from '../cut';
 import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
-import { type Active, revise, prepare } from '../project';
+import { type Active, revise, prepare, sourceReview } from '../project';
 import { makeRedraw } from '../redraw';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
@@ -233,7 +233,7 @@ export function plots(figure: Active['figure']) {
 export function issues(work: Active, source: HTMLCanvasElement, fitted: boolean, exposed?: ExposedArea[]) {
   const findings = [
     ...work.figure.issues,
-    ...(work.doc.referenceReview ?? []),
+    ...sourceReview(work),
     ...reviewFigure(work.figure, exposed),
     ...compareReference(work.figure, source),
   ];
@@ -241,7 +241,6 @@ export function issues(work: Active, source: HTMLCanvasElement, fitted: boolean,
   const arms = armResponse(work.figure);
   if (arms.left === 0) findings.push('左臂内收不能带动网格，请检查跟随关系。');
   if (arms.right === 0) findings.push('右臂内收不能带动网格，请检查跟随关系。');
-  if (work.figure.structure.motion.closedAtRest) findings.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
   if (work.figure.missedMasks.size) findings.push('调色没有命中目标，请检查材质。');
   return [...new Set(findings)];
 }
