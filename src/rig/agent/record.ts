@@ -94,6 +94,12 @@ const receipt = z.strictObject({
 });
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
+export const productionBudgets = [
+  { maxCalls: 6, maxDrawings: 1 },
+  { maxCalls: 10, maxDrawings: 2 },
+  { maxCalls: 16, maxDrawings: 3 },
+  { maxCalls: 24, maxDrawings: 3 },
+] as const;
 export type Change = (r: Receipt) => void;
 export type ReviewSource = 'candidate' | 'occlusion' | 'eyes' | { partition: string };
 export const reviewLimit = (source: ReviewSource) => ({

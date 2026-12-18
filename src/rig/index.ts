@@ -32,6 +32,7 @@ import {
   canReviewMap,
   correctionLimit,
   listProductions,
+  productionBudgets,
   reviewLimit,
   type ReviewSource,
   type Receipt,
@@ -1845,10 +1846,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('carry').onclick = () => {
     try {
-      if (current) {
-        download(pack(current), current.doc.name + '.nrig');
-        status('请在系统窗口选择 NRIG 的保存位置。取消不会另存文件。');
-      }
+      if (current) download(pack(current), current.doc.name + '.nrig');
     } catch (e) {
       fail(e);
     }
@@ -1857,11 +1855,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     void run(async () => {
       if (!current || trial) return;
       const w = current;
-      status('正在烘焙网格和动作…');
+      status('正在准备动画…');
       const glb = await exportGLB(w.figure, { cropToPage });
       lifetime.signal.throwIfAborted();
       download(new Uint8Array(glb), w.doc.name + (cropToPage ? ' · 原画幅.glb' : '.glb'));
-      status('请在系统窗口保存 GLB 动画。保留 NRIG 工程以继续编辑。');
+      status('');
     });
   }
   button('deliver').onclick = () => deliver(false);
@@ -2121,10 +2119,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     runs.value = r.id;
   }
-  const limits = () => {
-    const maxCalls = +select('budget').value;
-    return { maxCalls, maxDrawings: maxCalls === 6 ? 1 : maxCalls === 10 ? 2 : 3 };
-  };
+  const budget = select('budget');
+  for (const { maxCalls, maxDrawings } of productionBudgets) {
+    const label = maxCalls + ' 步 · ' + maxDrawings + ' 次绘图';
+    budget.add(new Option(label, String(maxCalls), maxCalls === 10, maxCalls === 10));
+  }
+  function limits() {
+    const plan = productionBudgets[budget.selectedIndex];
+    if (!plan) throw new Error('请先选择制作的用量上限。');
+    return plan;
+  }
   async function listTakes() {
     const s = await scope();
     const options: HTMLOptionElement[] = [];
@@ -2188,7 +2192,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     for (const k of ['choosePNG', 'find', 'verify', 'retrieve']) button(k).disabled = running;
     button('pauseJob').hidden = button('stop').hidden = !running;
     button('pauseJob').disabled = button('stop').disabled = false;
-    select('budget').disabled = runs.disabled = running;
+    budget.disabled = runs.disabled = running;
     el<HTMLTextAreaElement>('intent').disabled = running;
     button('send').hidden = true;
     if (running)
@@ -2321,7 +2325,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   el<HTMLDetailsElement>('takes').ontoggle = () => {
     if (el<HTMLDetailsElement>('takes').open && !runs.options.length) void listTakes().catch(fail);
   };
-  select('budget').onchange = invalidate;
+  budget.onchange = invalidate;
   el('intent').oninput = invalidate;
   async function verify(continuing: boolean, seed?: ReviewSource) {
     invalidate();

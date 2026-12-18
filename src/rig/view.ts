@@ -186,7 +186,7 @@ export const layout = `
     <div class="models"><span>看图和修正</span><nimi-model-pill slot-id="director"></nimi-model-pill>
     <span>画分层稿</span><nimi-model-pill slot-id="illustrate"></nimi-model-pill></div>
     <div class="row" id="allowance"><label for="rig-budget">用量上限</label>
-      <select id="budget" aria-label="用量上限"><option value="6">6 步 · 1 次绘图</option><option value="10" selected>10 步 · 2 次绘图</option><option value="16">16 步 · 3 次绘图</option></select>
+      <select id="budget" aria-label="用量上限"></select>
     </div>
     <label id="autoChoice"><input id="auto" type="checkbox" /> 初次制作通过检查后自动保存并展示</label>
     <p id="generationMode" hidden></p>

@@ -1129,6 +1129,7 @@ export function productionTools(
         take: job.current.candidate!.number,
         layer: id,
         applied: false,
+        exportBlockers: { before: base.figure.issues, proposed: proposed.figure.issues },
         rest,
         motionChanges: motion,
         ms,

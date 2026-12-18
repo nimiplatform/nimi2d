@@ -10,6 +10,7 @@ import {
   canReviewMap,
   correctionLimit,
   listProductions,
+  productionBudgets,
   Production,
 } from '../../src/rig/agent/record';
 import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
@@ -477,6 +478,21 @@ test('a later iris preview cannot silently include a jaw edit in the same approv
   assert.equal(available(job, 'keep_patch'), false);
   assert.deepEqual((await reopen()).current.candidate, base);
   assert.deepEqual(submits, []);
+});
+
+test('a longer review budget never buys another drawing or runs past its last decision', async () => {
+  const { job, reopen } = await session();
+  const plan = productionBudgets.find((p) => p.maxCalls === 24)!;
+  await job.update({ ...plan, calls: 16, drawings: 3 });
+  const resumed = await reopen();
+  assert.equal(available(resumed, 'separate_ink'), false);
+  for (let step = 17; step <= 24; step++) {
+    await resumed.reserveDecision(resumed.scope.signal);
+    assert.equal(resumed.current.calls, step);
+    await resumed.update({ waiting: false });
+  }
+  await assert.rejects(resumed.reserveDecision(resumed.scope.signal), /次数已用完/);
+  assert.equal((await reopen()).current.drawings, 3);
 });
 
 test('original ink and user-supplied paint cannot be mixed in a source repair', async () => {
