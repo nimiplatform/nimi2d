@@ -7,7 +7,7 @@ import { completeDrawing, dimensions, draw, pngPreview, regionView } from './art
 import { openJournal } from './journal';
 import { createDirector, describeDirector } from './model';
 import { available, image, issues, plots, productionTools } from './tools';
-import { filmstrip } from './frames';
+import { filmstrip, playback, reviewMotion, type Preview } from './frames';
 import { inspectSeams } from './seams';
 import { inspectUnderlap } from './underlap';
 import { lastMarks, faceDetail } from './portrait';
@@ -25,7 +25,8 @@ For region segmentation choose the actual moving pieces in back-to-front order. 
 Preserve independent arm controls. armControlTravelPx measures the mesh response to bending, not the visible amplitude of this take. Do not tie whole sleeves and hands to a single torso. For two different moving parts trapped on one layer, inspect the isolated layer with view_motion then use split_part, preserving the original canvas coordinates and giving the separated piece its actual role. For an occluder choose its parent and enough paint underneath.
 Inspect the most visible seam risks, comparing the neutral and turned frames. A gap exposes the background, slip means two formerly neighbouring paint regions have separated, fold indicates visible inverted geometry. Natural openings are possible, so look before deciding. Use view_motion with the seam number when a full image is too small.
 Identify lost parts, colour and texture changes, gaps during a turn, ghost outlines on the face, joints and cuffs. Unbound parts are marked "fixed": choose the correct semantic role for each from visual evidence using adjust_parts. Resolve alignment first; on an unfitted candidate use fit_source for correctable placement or use another drawing budget for redesigned masks. Do not try motion adjustments as a fix for structural problems. Use view_motion to inspect seams and isolated parts. Pay close attention to identity, foreground occlusion, and repair only the regions you can identify. If moving the arm or a held prop exposes stretched stripes, a copy of the foreground, or a smooth patch where material is missing beneath it, use restore_hidden on the affected lower layer under those specific cover IDs. Describe the missing surface. This uses one drawing. Do not replace the whole design just to repair one obscured region. For repairableGaps, complete_underlap can reconstruct covered interiors using the layer’s own paint. Exposed bounds describe the actual defect at a given time. Use adjust_parts for local geometry and binding, patch_layer for missing or stray ink and direct_motion for timing and expression. Do not flatten, disable, hide or reduce movements merely to pass checks. Use fit_source to correct a global alignment error. Request another drawing only for structural problems, using the observed failures to guide it. Correct problems and render the changed take again. Never claim that a rejection is success.
-Before delivery inspect the latest facial motion using check_face. This automatically shows six required transition frames. Do not repeat an inspection or minor control changes without resolving an observed problem. If an objective check fails, fix the issue and look again using the available local tools before finishing. Preserve the particular identity and details in the illustration. Be precise and honest in Chinese. If further corrections are impossible or the budget is nearly used up, finish_take with verdict review and specify remaining defects. Reserve one model step for finish_take. Only use ready for a faithful, functioning take after checking both the original and the actual rendered frames. No tool changes a partner's official appearance.`;
+The first assembled take and check_face include numbered details below the six frames. They follow the seams array then the matte array. Compare each original (left), rest (centre) and moving view (right). A separating arm may legitimately reveal empty space. Look for torn edges, doubled outlines, or paint the colour of the original background. For matte, enclosed means inside the silhouette and uncovered means a patch became visible after movement. These are leads, not proof. Preserve transparent materials, flat decoration and genuine openings. Use restBounds on layers[0] to locate confirmed stray ink, never erase the entire box. If uncertain, return review with a specific visible concern.
+Before delivery use check_face on the latest take. Inspect the six face frames AND the details. Do not repeat an inspection or minor control changes without resolving an observed problem. If an objective check fails, fix the issue and look again using the available local tools before finishing. Preserve the particular identity and details in the illustration. Be precise and honest in Chinese. If further corrections are impossible or the budget is nearly used up, finish_take with verdict review and specify remaining defects. Reserve one model step for finish_take. Only use ready for a faithful, functioning take after checking both the original and the actual rendered frames. No tool changes a partner's official appearance.`;
 
 async function readMarks(storage: Storage) {
   const [root] = (await storage.scanConversations({ order: 'ascending' }, 1, undefined, ctx)).items;
@@ -45,7 +46,7 @@ export async function previousSelection(job: Production) {
 }
 
 type Control = {
-  show?: (bytes: Uint8Array<ArrayBuffer>, name?: string) => void;
+  show?: Preview;
   signal: AbortSignal;
   pause: () => boolean;
   progress: (value: string) => void;
@@ -138,6 +139,10 @@ export async function produce(job: Production, config: Choices, { signal, pause,
       const starting = index === 1 && state.maxDrawings > 0 && !state.restoreOnly;
       const work = starting ? undefined : await job.draft();
       const gaps = work ? inspectUnderlap(work.figure) : [];
+      const review =
+        work && state.candidate?.fitted && !state.needsFace && !state.partition
+          ? await reviewMotion(work.figure, source, show)
+          : undefined;
       job.repairable = gaps.length > 0;
       const resume =
         (state.restoreOnly
@@ -153,7 +158,8 @@ export async function produce(job: Production, config: Choices, { signal, pause,
               ...plots(work.figure),
               fitted: state.candidate!.fitted,
               checks: issues(work, source, state.candidate!.fitted),
-              seams: inspectSeams(work.figure),
+              seams: review?.seams ?? inspectSeams(work.figure),
+              matte: review?.matte,
               repairableGaps: gaps,
             })
           : 'none');
@@ -164,6 +170,13 @@ export async function produce(job: Production, config: Choices, { signal, pause,
           : undefined;
       if (detail) show?.(detail.sample, '眼口选区');
       const hints = regions?.details ?? detail?.text;
+      const visual =
+        regions?.reference ??
+        (detail
+          ? image(detail.sample)
+          : work
+            ? image(review?.sample ?? (await filmstrip(work.figure, 'all', playback)))
+            : undefined);
       const content = starting
         ? [{ type: 'text' as const, text: initial }, pngPreview(source)]
         : [
@@ -172,13 +185,7 @@ export async function produce(job: Production, config: Choices, { signal, pause,
               text: (index === 1 ? initial + ' ' : '') + resume + (hints ? ' ' + JSON.stringify(hints) : ''),
             },
             ...(index === 1 ? [pngPreview(source)] : []),
-            ...(regions
-              ? [regions.reference]
-              : detail
-                ? [image(detail.sample)]
-                : work
-                  ? [image(await filmstrip(work.figure, 'all', [0, 807, 890, 1460, 2220, 3200]))]
-                  : []),
+            ...(visual ? [visual] : []),
           ];
       const submission = await root.submit(
         { type: 'input', requestId: state.id + '-' + index, content },

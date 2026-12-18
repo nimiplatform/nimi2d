@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { filmstrip, inspectLayers } from '../../src/rig/agent/frames';
+import { contactCrop } from '../../src/rig/agent/contacts';
 import { duration, skeleton, structure, type Layer, type Page } from '../../src/rig/rig';
 import type { Figure } from '../../src/rig/stage';
 
@@ -56,6 +57,31 @@ test('inspection follows the rendered stack with clipped eye children and indepe
   assert.equal(result[3].role, 'light');
   result[2].bounds[0] = 0;
   assert.equal(inspectLayers(figure)[2].bounds[0], 32.5);
+});
+
+test('local comparisons keep the neutral and moving marks in one view at the same scale', () => {
+  const paint = {
+    kind: 'uncovered' as const,
+    ms: 890,
+    bounds: [50, 78, 12, 10] as [number, number, number, number],
+    restBounds: [7, 11, 6, 22] as [number, number, number, number],
+    magnitude: 72,
+    layers: ['p4', 'p6'],
+  };
+  const crop = contactCrop(paint);
+  assert.ok(crop.x < 7 && crop.y < 11);
+  assert.ok(crop.x + crop.side > 62 && crop.y + crop.side > 88);
+  assert.deepEqual(contactCrop({ ...paint, restBounds: paint.bounds, bounds: paint.restBounds }), crop);
+  const seam = contactCrop({
+    kind: 'gap',
+    ms: 890,
+    bounds: [0, 12, 4, 40],
+    magnitude: 21,
+    layers: ['p2', 'p3'],
+  });
+  assert.equal(seam.x + seam.side / 2, 2);
+  assert.equal(seam.y + seam.side / 2, 32);
+  assert.ok(seam.side > 40);
 });
 
 test('invalid frame requests and missing layers fail before an offscreen stage is created', async () => {

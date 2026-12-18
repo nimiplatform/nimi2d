@@ -36,6 +36,7 @@ import {
 import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { faceDetail } from './agent/portrait';
+import { reviewMotion } from './agent/frames';
 import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
@@ -172,28 +173,40 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = undefined;
     el('film').hidden = el('filmViews').hidden = true;
+    el('detailsView').hidden = button('zoomParts').hidden = true;
+    el('detailsView').replaceChildren();
     el('film').removeAttribute('src');
     button('frames').textContent = '试放画面';
     button('useRegions').hidden = true;
   }
-  function showFrames(show: boolean) {
-    el('film').hidden = !show;
-    el('comparison').hidden = show;
-    button('still').setAttribute('aria-pressed', String(!show));
-    button('frames').setAttribute('aria-pressed', String(show));
+  const views = { still: 'comparison', frames: 'film', zoomParts: 'detailsView' };
+  function showFrames(view: keyof typeof views) {
+    for (const [id, pane] of Object.entries(views)) {
+      el(pane).hidden = id !== view;
+      button(id).setAttribute('aria-pressed', String(id === view));
+    }
   }
-  button('still').onclick = () => showFrames(false);
-  button('frames').onclick = () => showFrames(true);
-  function showFilm(frame: Uint8Array<ArrayBuffer>, name = '试放画面') {
+  button('still').onclick = () => showFrames('still');
+  button('frames').onclick = () => showFrames('frames');
+  button('zoomParts').onclick = () => showFrames('zoomParts');
+  function showFilm(frame: Uint8Array<ArrayBuffer>, name = '试放画面', details?: HTMLCanvasElement) {
     if (lifetime.signal.aborted || current || !reference) return;
     button('frames').textContent = name;
     el('film').setAttribute('alt', name);
-    const show = !sheet || !el('film').hidden;
+    const selected = !sheet
+      ? 'frames'
+      : !el('comparison').hidden
+        ? 'still'
+        : details && !el('detailsView').hidden
+          ? 'zoomParts'
+          : 'frames';
+    button('zoomParts').hidden = !details;
+    el('detailsView').replaceChildren(...(details ? [details] : []));
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = URL.createObjectURL(new Blob([frame], { type: 'image/png' }));
     el<HTMLImageElement>('film').src = sheet;
     el('filmViews').hidden = false;
-    showFrames(show);
+    showFrames(selected);
   }
   const shade = slider(el('shade'), '亮度', 0.7, 0.15, 1.5, 0.05);
   const tolerance = slider(el('tolerance'), '色差', 0.15, 0, 1, 0.01);
@@ -1672,7 +1685,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       !!r.needsFace ||
       !!r.waiting ||
       r.id !== runs.value;
-    button('newReview').hidden = !r.candidate?.fitted || !!r.painting || !r.waiting || r.id !== runs.value;
+    button('newReview').hidden =
+      !r.candidate?.fitted || !!r.painting || (!r.waiting && r.status !== 'ready') || r.id !== runs.value;
     const resume = button('resume');
     resume.hidden =
       r.status === 'ready' ||
@@ -1726,6 +1740,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         ? '原模型请求仍待核对，未重复提交。可检查已保留的候选。'
         : r.result || '已找回这次制作。继续前请核对剩余次数与费用。',
     );
+    if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
+      // Opening a saved result is local. Never require another model call
+      // to see a sleeve or prop moving against the source illustration.
+      await reviewMotion(work.figure, await decodeCanvas(source), (frame, name, details) => {
+        if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details);
+      });
+    }
   }
   const takes = async () => {
     inspect('generate');

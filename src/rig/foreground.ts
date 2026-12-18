@@ -69,26 +69,8 @@ export function subjectPixels(source: Pixels, guide?: Guide): Uint8ClampedArray<
   return extractSubject(source, guide)?.ink ?? null;
 }
 
-export function extractSubject({ width, height, data }: Pixels, guide?: Guide) {
+function estimatePaper({ width, height, data }: Pixels, guide?: Guide) {
   const count = width * height;
-  if (
-    !Number.isInteger(width) ||
-    !Number.isInteger(height) ||
-    width < 1 ||
-    height < 1 ||
-    data.length !== count * 4
-  )
-    return null;
-  let least = 255,
-    most = 0,
-    visible = 0;
-  for (let i = 3; i < data.length; i += 4) {
-    least = Math.min(least, data[i]);
-    most = Math.max(most, data[i]);
-    if (data[i] >= 16) visible++;
-  }
-  if (visible < count / 200) return null;
-  if (least < 255) return least < most ? { ink: new Uint8ClampedArray(data), strong: () => true } : null;
   if (width < 3 || height < 3) return null;
 
   const edge: number[] = [];
@@ -141,6 +123,47 @@ export function extractSubject({ width, height, data }: Pixels, guide?: Guide) {
       noise.fill(0);
     }
   }
+  return { edge, coverage, present, matte, plane, background, contrast };
+}
+
+// For visual review, measure colour distance in units of the same paper
+// tolerance as extraction. Unlike the fill, do not discount colour noise.
+export function paperDistance(source: Pixels, regions: Uint8Array) {
+  for (let i = 3; i < source.data.length; i += 4) if (source.data[i] !== 255) return;
+  const model = estimatePaper(source, { regions });
+  if (!model) return;
+  const { background } = model;
+  return (p: number, data = source.data, at = p) =>
+    Math.max(
+      Math.abs(data[4 * at] - background(p, 0)),
+      Math.abs(data[4 * at + 1] - background(p, 1)),
+      Math.abs(data[4 * at + 2] - background(p, 2)),
+    ) / tolerance;
+}
+
+export function extractSubject({ width, height, data }: Pixels, guide?: Guide) {
+  const count = width * height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    data.length !== count * 4
+  )
+    return null;
+  let least = 255,
+    most = 0,
+    visible = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    least = Math.min(least, data[i]);
+    most = Math.max(most, data[i]);
+    if (data[i] >= 16) visible++;
+  }
+  if (visible < count / 200) return null;
+  if (least < 255) return least < most ? { ink: new Uint8ClampedArray(data), strong: () => true } : null;
+  const model = estimatePaper({ width, height, data }, guide);
+  if (!model) return null;
+  const { edge, coverage, present, matte, plane, background, contrast } = model;
 
   // Four-connected fill preserves enclosed light fabric and eye highlights,
   // including shapes that have only a one-pixel outline at the corners.

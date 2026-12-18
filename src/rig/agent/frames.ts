@@ -1,6 +1,9 @@
 import { canvas, pixels, tint } from '../artwork';
 import { duration, poseMesh, sample, neutral, type Pose } from '../rig';
 import { Stage, type Figure } from '../stage';
+import { contactSheet, type Contact } from './contacts';
+import { inspectSeams } from './seams';
+import { inspectMatte } from './matte';
 
 type Part = Figure['parts'][number];
 type Focus = 'all' | 'face' | 'chest';
@@ -124,12 +127,34 @@ function faceBounds(figure: Figure, view: Stage['view']) {
   return { x: Math.max(0, Math.min(1 - w, cx - w / 2)), y: Math.max(0, Math.min(1 - h, cy - h / 2)), w, h };
 }
 
+export type Preview = (frame: Uint8Array<ArrayBuffer>, name?: string, details?: HTMLCanvasElement) => void;
+
+export const playback = [0, 807, 890, 1460, 2220, 3200];
+
+export async function reviewMotion(
+  figure: Figure,
+  original: HTMLCanvasElement,
+  show?: Preview,
+  focus: Focus = 'all',
+  times = playback,
+) {
+  const seams = inspectSeams(figure);
+  const matte = inspectMatte(figure, original);
+  const sample = await filmstrip(figure, focus, times, undefined, undefined, {
+    original,
+    contacts: [...seams, ...matte],
+    show,
+  });
+  return { seams, matte, sample };
+}
+
 export async function filmstrip(
   figure: Figure,
   focus: Focus,
   times: number[],
   layers?: string[],
   bounds?: [number, number, number, number],
+  review?: { original: HTMLCanvasElement; contacts: Contact[]; show?: Preview },
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (
     times.length < 3 ||
@@ -165,6 +190,7 @@ export async function filmstrip(
 
   const surface = canvas(1, 1);
   const stage = new Stage(surface);
+  let details: HTMLCanvasElement | undefined;
   try {
     stage.load(layers ? isolate(figure, new Set(layers)) : figure);
     stage.focus(focus === 'face' ? 'face' : 'all');
@@ -208,9 +234,27 @@ export async function filmstrip(
       ctx.fillStyle = '#f2f6fa';
       ctx.fillText(times[index] + ' ms', x + width / 2, y + height + 24);
     }
+    if (review?.contacts.length)
+      details = contactSheet(figure, stage, surface, review.original, review.contacts);
   } finally {
     stage.dispose();
   }
+  if (!details) {
+    const frame = await encode(sheet);
+    review?.show?.(frame);
+    return frame;
+  }
+  // A source and one current image must suffice for a two-image model.
+  // Keep the two views separate at full size in the authoring window.
+  if (review?.show) review.show(await encode(sheet), '试放画面', details);
+  const combined = canvas(sheet.width, sheet.height + details.height);
+  const out = combined.getContext('2d')!;
+  out.drawImage(sheet, 0, 0);
+  out.drawImage(details, 0, sheet.height);
+  return encode(combined);
+}
+
+async function encode(sheet: HTMLCanvasElement) {
   const png = await new Promise<Blob>((resolve, reject) =>
     sheet.toBlob((file) => (file ? resolve(file) : reject(new Error('无法生成对照图'))), 'image/png'),
   );

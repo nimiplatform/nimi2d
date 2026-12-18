@@ -267,7 +267,9 @@
   height: 100%;
   object-fit: contain;
 }
-.rig-workspace .viewport #rig-film { padding: 56px 12px 12px; }
+.rig-workspace .viewport :is(#rig-film, #rig-detailsView) { padding: 56px 12px 12px; }
+.rig-workspace #rig-detailsView { width: 100%; height: 100%; }
+.rig-workspace #rig-detailsView canvas { width: 100%; height: 100%; object-fit: contain; }
 .rig-workspace #rig-filmViews {
   position: absolute;
   top: 13px;
@@ -279,7 +281,7 @@
   background: #151619;
   border-radius: 8px;
 }
-.rig-workspace #rig-filmViews button { padding: 6px 16px; }
+.rig-workspace #rig-filmViews button { padding: 6px 12px; white-space: nowrap; }
 .rig-workspace .viewport .frame {
   position: absolute;
   border: 1px dashed var(--accent);

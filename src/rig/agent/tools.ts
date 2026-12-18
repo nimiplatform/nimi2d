@@ -19,7 +19,7 @@ import { planSchema, maskRoles, partition } from './partition';
 import { regionView, mapBytes } from './artwork';
 import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
-import { filmstrip, inspectLayers, armResponse } from './frames';
+import { filmstrip, inspectLayers, armResponse, playback, reviewMotion, type Preview } from './frames';
 import { inspectSeams } from './seams';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
@@ -34,7 +34,6 @@ const reason = str({
   maxLength: 160,
   description: 'Describe this change in one short sentence in the author’s language. At most 160 characters.',
 });
-const playback = [0, 807, 890, 1460, 2220, 3200];
 
 // Check the actual transition, hold, return and neutral frame. Sampling
 // the same closed pose repeatedly cannot satisfy this observation.
@@ -171,7 +170,7 @@ export function productionTools(
   signal: AbortSignal,
   progress: (s: string) => void,
   pause: () => boolean,
-  show?: (bytes: Uint8Array<ArrayBuffer>, name?: string) => void,
+  show?: Preview,
 ) {
   let take: Active | undefined;
   const current = async () => requireDraft((take ??= await job.draft()));
@@ -182,19 +181,24 @@ export function productionTools(
     return view;
   };
   const summary = async (
-    view: 'all' | 'face' | 'chest',
+    view: 'all' | 'face' | 'chest' | 'first' | 'final',
     times = playback,
     layers?: string[],
     seam?: number,
   ) => {
     const work = await current();
     const { candidate } = job.current;
-    const seams = inspectSeams(work.figure);
+    const focus = seam || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
+    const review =
+      view === 'first' || view === 'final'
+        ? await reviewMotion(work.figure, source, show, focus, times)
+        : undefined;
+    const seams = review?.seams ?? inspectSeams(work.figure);
     const detail = seam ? seams[seam - 1] : undefined;
     if (seam && !detail) throw new ToolProblem('Choose a seam number from the latest take.');
-    const sample = await filmstrip(work.figure, detail ? 'all' : view, times, layers, detail?.bounds);
+    const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, detail?.bounds));
     job.faceInView = false;
-    show?.(sample, detail ? '接缝特写' : '试放画面');
+    if (!review) show?.(sample, detail ? '接缝特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     const exposed: ExposedArea[] = [];
     const checks = issues(work, source, !!candidate?.fitted, exposed);
@@ -209,9 +213,10 @@ export function productionTools(
         exposed,
         repairableGaps: gaps,
         seams,
+        matte: review?.matte,
         seam,
         suggestedPlacement: placement,
-        focus: view,
+        focus,
         times,
         layers,
       },
@@ -299,7 +304,7 @@ export function productionTools(
                     job.unbound.join(',')
                   : !faceReviewed
                     ? 'Check the author request, make necessary edits then call check_face.'
-                    : 'You have inspected this face. Finish if sound. Never repeat an unchanged inspection.',
+                    : 'Compare the contacts with the original. Fix visible problems or name them for review. Finish only if sound.',
     };
     return {
       isError: result.error,
@@ -454,7 +459,7 @@ export function productionTools(
         }
         await job.checkpoint(next, job.current.candidate!.fitted, { needsFace: false });
         take = next;
-        return summary('all');
+        return summary('first');
       }),
   });
   const create = defineTool({
@@ -532,12 +537,12 @@ export function productionTools(
     name: 'check_face',
     replay: 'safe',
     description:
-      'Review the complete latest facial performance: open, half closed, fully closed and talking, reopening, head turn and exact return. Required before approving a take. Use once after the last edit.',
+      'Review the latest open, closing, closed, speaking, reopening, turning and return frames, plus moving contacts and possible background leaks. Required before approval. Inspect the artwork before declaring it ready.',
     parameters: obj({ reason }),
     execute: ({ reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
-        const result = await summary('face', faceTimes(work.figure.structure.motion.blinkMs));
+        const result = await summary('final', faceTimes(work.figure.structure.motion.blinkMs));
         await job.update({ checked: job.current.candidate!.number });
         return result;
       }),

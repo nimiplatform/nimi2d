@@ -41,9 +41,11 @@ export const layout = `
     <canvas id="canvas" hidden tabindex="-1" aria-label="原画画布"></canvas>
     <img id="comparison" alt="参考图" hidden/>
     <img id="film" alt="当前候选的动作画面" hidden/>
+    <div id="detailsView" role="img" aria-label="同一位置的原画、静止与动作对照" hidden></div>
     <div id="filmViews" class="segments" hidden>
       <button id="still" aria-pressed="false">原画</button>
       <button id="frames" aria-pressed="true">试放画面</button>
+      <button id="zoomParts" aria-pressed="false" hidden>局部对照</button>
     </div>
     <div class="frame" id="frame" hidden></div>
   </div>
