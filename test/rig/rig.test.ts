@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { wholeTakeSpan } from '../../src/rig/stage';
 import { svgLayerBounds, tint } from '../../src/rig/artwork';
 import { edit, start, unpack, pack, matchBasis, type Basis } from '../../src/rig/document';
-import { neckGap, sleeveWeights, paintedTriangles, type SeamLayer } from '../../src/rig/seam';
+import { neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from '../../src/rig/seam';
 import {
   type Layer,
   type Box,
@@ -186,6 +186,67 @@ test('an attached seam follows the torso while the cuff swings, with no pin when
   assert.equal(xy[cuff * 2], free[cuff * 2]);
   assert.notEqual(xy[cuff * 2], mesh.rest[cuff * 2]);
   assert.ok(sleeveWeights(fabric, [], mesh, 1).every((x) => x === 0));
+  const fringe = { layer: { ...torso, w: 68 }, image: image(68, torso.h) };
+  for (let i = 0; i < fringe.image.width * torso.h; i++) {
+    const x = torso.x + (i % fringe.image.width);
+    if (x >= l.x && x < l.x + 0.75 * l.w) fringe.image.data[i * 4 + 3] = 0;
+  }
+  assert.ok(sleeveWeights(fabric, [fringe], mesh, 1).every((x) => x === 0));
+});
+
+test('a drape over a slanted sleeve cannot pin the elbow or pull cloth off the moving arm', () => {
+  for (const dir of [-1, 1]) {
+    const side = (x: number, w: number) => (dir > 0 ? x : 300 - x - w);
+    const make = (i: number, name: string, x: number, y: number, w: number, h: number) =>
+      layer(i, name, { x: side(x, w), y, w, h });
+    const cloth = make(0, 'sleeve', 176, 76, 70, 130);
+    const skin = make(1, 'arm', 176, 76, 70, 160);
+    const body = make(2, 'body', 101, 52, 98, 140);
+    const drape = make(3, 'coat', 168, 72, 74, 100);
+    const layers = [cloth, skin, body, drape, make(4, 'face', 120, 5, 60, 60)];
+    const area = { x: 0, y: 0, w: 300, h: 260 };
+    const art = { ...area, layers, warnings: [] };
+    const { bind } = skeleton(art, structure(art, []));
+    const surface = (l: Layer, inset?: number) => {
+      const ink = image(l.w, l.h);
+      if (inset !== undefined) {
+        for (let y = 0; y < l.h; y++) {
+          const left = Math.floor(Math.min(y, cloth.h) / 3);
+          for (let x = 0; x < l.w; x++) {
+            const u = dir > 0 ? x : l.w - x - 1;
+            if (u < left + inset || u >= left + 26 - inset) ink.data[4 * (y * l.w + x) + 3] = 0;
+          }
+        }
+      }
+      return { layer: l, image: ink, mesh: triangulate(l, ink.data, l.w, l.h) };
+    };
+    const sleeve = surface(cloth, 0),
+      arm = surface(skin, 3),
+      trunk = surface(body);
+    const seam = sleeveWeights(sleeve, [trunk, surface(drape)], sleeve.mesh, dir);
+    assert.ok(seam.some((lock) => lock === 1));
+    for (const t of [0, 810, 1460, 2200, duration]) {
+      const pose = sample({ ...defaultMotion, arm: 1, drag: 1 }, t);
+      const cover = new Uint8Array(art.w * art.h);
+      const xy = poseMesh(sleeve.mesh, cloth, { ...bind(cloth), seam }, pose, 0);
+      rasterize({ ...sleeve, xy }, area, art.w, art.h, (i) => {
+        cover[i] = 1;
+      });
+      const hand = poseMesh(arm.mesh, skin, bind(skin), pose, 0);
+      let wrist = 0,
+        uncovered = 0;
+      rasterize({ ...arm, xy: hand }, area, art.w, art.h, (i, pixel) => {
+        if (cover[i]) return;
+        const row = Math.floor(pixel / skin.w);
+        if (row > cloth.h + 2) wrist++;
+        if (row < cloth.h - 2) uncovered++;
+      });
+      assert.equal(uncovered, 0, 'exposed skin above the cuff at ' + t);
+      assert.ok(wrist > 400);
+      if (t === duration) assert.deepEqual(xy, new Float32Array(sleeve.mesh.rest));
+    }
+    assert.deepEqual(seam, sleeveWeights(sleeve, [trunk], sleeve.mesh, dir));
+  }
 });
 
 test('inertial motion responds independently to body and arm movement and settles exactly on seek', () => {

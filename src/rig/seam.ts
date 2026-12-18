@@ -87,7 +87,7 @@ type Surface = { layer: Box; image: SeamLayer['image'] };
 export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, side: number): Float32Array {
   const { layer: l, image } = sleeve;
   const rows = 32;
-  const seam = new Float32Array(rows).fill(-1);
+  const seam: { v: number; inner: number; width: number }[] = [];
   const opaque = (s: Surface, x: number, y: number) => {
     const u = Math.floor(((x - s.layer.x) * s.image.width) / s.layer.w);
     const v = Math.floor(((y - s.layer.y) * s.image.height) / s.layer.h);
@@ -100,23 +100,38 @@ export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, sid
     );
   };
   const direction = (u: number) => (side > 0 ? u : 1 - u);
-  for (let i = 0; i < rows; i++) {
-    const y = l.y + (l.h * (i + 0.5)) / rows;
+  // A drape centred over the arm can cover the entire sleeve without
+  // joining it to the torso. Only the inboard surfaces support the seam.
+  const inboard = l.x + l.w * direction(0);
+  const supports = torso.filter((s) => (center(s.layer)[0] - inboard) * side < 0);
+  for (let i = 0; i < rows * 0.68; i++) {
+    const v = (i + 0.5) / rows;
+    const y = l.y + l.h * v;
+    let inner = -1,
+      outer = -1,
+      contact = -1;
     for (let j = 0; j < image.width; j++) {
       const distance = (j + 0.5) / image.width;
       const x = l.x + l.w * direction(distance);
-      if (opaque(sleeve, x, y) && torso.some((s) => opaque(s, x, y))) seam[i] = distance;
+      if (!opaque(sleeve, x, y)) continue;
+      if (inner < 0) inner = distance;
+      outer = distance;
+      if (contact < 0 && supports.some((s) => opaque(s, x, y))) contact = distance;
     }
+    if (contact >= 0 && contact <= (inner + outer) / 2)
+      seam.push({ v, inner, width: outer - inner + 1 / image.width });
   }
   const weight = new Float32Array(mesh.uv.length / 2);
   const fade = (x: number) => (x <= 0 ? 1 : x >= 1 ? 0 : 1 - x * x * (3 - 2 * x));
   for (let i = 0; i < weight.length; i++) {
     const u = direction(mesh.uv[2 * i]),
       v = mesh.uv[2 * i + 1];
-    for (let j = 0; j < rows && j < 0.68 * rows; j++) {
-      if (seam[j] < 0) continue;
-      const dv = Math.abs((j + 0.5) / rows - v);
-      weight[i] = Math.max(weight[i], fade((dv - 0.035) / 0.23) * fade((u - seam[j] - 0.05) / 0.48));
+    for (const contact of seam) {
+      // A slanted sleeve's bounds may span several times the painted width.
+      // Fade within its inner half so the outer edge follows the arm.
+      const dv = Math.abs(contact.v - v);
+      const across = (u - contact.inner) / contact.width;
+      weight[i] = Math.max(weight[i], fade((dv - 0.035) / 0.23) * fade(2 * across));
     }
   }
   return weight;
