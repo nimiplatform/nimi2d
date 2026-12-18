@@ -42,6 +42,7 @@ import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
 import { inspectFringe, previewFringe } from './agent/fringe';
+import { inspectOpenings, recoverOpenings } from './agent/openings';
 import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
@@ -185,6 +186,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const holdDialog = el<HTMLDialogElement>('holdDialog');
   const irisDialog = el<HTMLDialogElement>('irisDialog');
   const checkFringe = button('checkFringe');
+  const findPaint = button('findPaint');
+  const restoreInk = el<HTMLDialogElement>('restoreInk');
   let sheet: string | undefined;
   // The history view shares the actual stage and transport with the
   // editor. Previewing a production never makes it the editable document.
@@ -734,7 +737,118 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       input('original').checked ||
       input('compare').checked ||
       !current.figure.parts.some((p) => selected.has(p.layer.id) && hasSurface(p.joint.role));
+    const layer = currentLayer();
+    findPaint.hidden =
+      checkFringe.hidden ||
+      current?.doc.kind !== 'psd' ||
+      !layer ||
+      current.figure.structure.bindings.get(layer.id)?.role !== 'stationary';
   }
+  findPaint.onclick = () =>
+    void run(async () => {
+      const w = current,
+        layer = currentLayer(),
+        place = epoch;
+      const source = w && artwork.get(w.original);
+      if (!w || !layer || !source || findPaint.hidden) return;
+      if (playing) seek(timeline.valueAsNumber);
+      const here = () =>
+        current === w &&
+        currentLayer() === layer &&
+        !lifetime.signal.aborted &&
+        epoch === place &&
+        !root.hidden &&
+        !findPaint.hidden;
+      const choices = el('inkChoices');
+      const save = button('restoreSelected');
+      findPaint.disabled = true;
+      try {
+        const original = await decodeCanvas(await source());
+        if (!here()) return;
+        const cuts = inspectOpenings(w, original, layer.id);
+        if (!cuts.length) {
+          status('在这一层没有找到能从原画补回的空缺。');
+          return;
+        }
+        const preview = await recoverOpenings(w, original, layer, cuts);
+        if (!here()) return;
+        const paint = (work: Active) => work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
+        const before = paint(w),
+          filled = paint(preview);
+        save.disabled = true;
+        save.textContent = '补回所选';
+        const picks = cuts.map((cut, i) => {
+          const pick = document.createElement('button');
+          pick.type = 'button';
+          pick.setAttribute('aria-pressed', 'false');
+          pick.setAttribute('aria-label', layerName(layer.name) + ' · 第 ' + (i + 1) + ' 处');
+          const [x, y, width, height] = cut.bounds;
+          const span = Math.max(width, height) * 1.7;
+          // Neighbouring gaps can share a crop. Show only the change that
+          // this one button would actually keep.
+          const sample = canvas(layer.w, layer.h);
+          const g = sample.getContext('2d')!;
+          g.drawImage(before, 0, 0);
+          const area = [x - layer.x, y - layer.y, width, height] as const;
+          const patch = g.getImageData(...area);
+          const next = filled.getContext('2d')!.getImageData(...area);
+          for (const p of cut.texels) {
+            const offset = 4 * ((Math.floor(p / layer.w) - area[1]) * width + (p % layer.w) - area[0]);
+            patch.data.set(next.data.subarray(offset, offset + 4), offset);
+          }
+          g.putImageData(patch, area[0], area[1]);
+          for (const item of [before, sample]) {
+            const image = canvas(360, 360);
+            image
+              .getContext('2d')!
+              .drawImage(
+                item,
+                x - layer.x + (width - span) / 2,
+                y - layer.y + (height - span) / 2,
+                span,
+                span,
+                0,
+                0,
+                360,
+                360,
+              );
+            pick.append(image);
+          }
+          const label = document.createElement('span');
+          label.textContent = '补回这处';
+          pick.append(label);
+          pick.onclick = () => {
+            const include = pick.getAttribute('aria-pressed') !== 'true';
+            pick.setAttribute('aria-pressed', String(include));
+            label.textContent = include ? '✓ 已选择' : '补回这处';
+            const count = selectedCuts().length;
+            save.disabled = !count;
+            save.textContent = count ? '补回 ' + count + ' 处' : '补回所选';
+          };
+          return pick;
+        });
+        const selectedCuts = () => cuts.filter((_, i) => picks[i].getAttribute('aria-pressed') === 'true');
+        choices.replaceChildren(...picks);
+        restoreInk.returnValue = 'cancel';
+        restoreInk.showModal();
+        await new Promise<void>((done) => restoreInk.addEventListener('close', () => done(), { once: true }));
+        if (!here() || restoreInk.returnValue !== 'apply') return;
+        const chosen = selectedCuts();
+        if (!chosen.length) return;
+        const next =
+          chosen.length === cuts.length ? preview : await recoverOpenings(w, original, layer, chosen);
+        if (!here()) return;
+        pack(next);
+        current = next;
+        renderLayers(next);
+        refresh();
+        status('已从原画补回 ' + chosen.length + ' 处。可撤销。');
+      } finally {
+        choices.replaceChildren();
+        findPaint.disabled = false;
+        if (here()) findPaint.focus({ preventScroll: true });
+      }
+    });
   checkFringe.onclick = async () => {
     const w = current;
     const source = w && artwork.get(w.original);
@@ -1484,6 +1598,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (root.hidden) {
       cancelSample();
       fringe.close('keep');
+      restoreInk.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');
     }
@@ -2541,6 +2656,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       lifetime.abort();
       window.clearInterval(timer);
       fringe.close('keep');
+      restoreInk.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');
       el<HTMLDialogElement>('unsaved').close();

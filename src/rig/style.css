@@ -291,6 +291,29 @@
 .rig-workspace #rig-holdOptions button { display:flex; align-items:center; gap:10px; text-align:left; }
 .rig-workspace #rig-holdOptions canvas { width:36px; height:36px; flex:none; }
 .rig-workspace #rig-holdOptions span { max-width:100%; min-width:0; white-space: normal; }
+#rig-restoreInk {
+  width: min(780px, 92vw);
+  max-width: none;
+}
+#rig-restoreInk form { display:grid; gap:14px; }
+#rig-inkChoices {
+  display:grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(300px,100%),1fr));
+  gap:12px;
+  max-height:58vh;
+  overflow:auto;
+}
+#rig-inkChoices button {
+  display:grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap:8px;
+  padding:6px;
+  color:var(--muted);
+}
+#rig-inkChoices canvas { width:100%; background:#47515b; border-radius:4px }
+#rig-inkChoices span { grid-column: 1 / -1; }
+#rig-inkChoices button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+#rig-restoreInk .row { justify-content:flex-end; }
 #rig-fringe {
   width: min(1194px, 94vw);
   max-width: none;

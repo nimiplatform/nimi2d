@@ -89,6 +89,7 @@ export const layout = `
         <button id="checkFringe" hidden>检查亮边</button>
       </div>
       <button id="split" hidden>把框选部分拆成新图层</button>
+      <button id="findPaint" hidden>从原画找回细节</button>
       <nav class="segments" id="editTools">
         <button data-tool="bind">绑定</button>
         <button data-tool="shadeTool">调色</button>
@@ -277,6 +278,17 @@ export const layout = `
         <button value="cancel">取消</button>
         <button value="apply" class="primary" id="holdApply" disabled>采用握持</button>
       </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="restoreInk" aria-labelledby="rig-inkTitle">
+  <form method="dialog">
+    <h2 id="inkTitle">选择要补回的部分</h2>
+    <p>左边是当前图层，右边是补回后的预览。原本透空的地方可以不选。</p>
+    <div id="inkChoices"></div>
+    <div class="row">
+      <button value="cancel" autofocus>取消</button>
+      <button class="primary" id="restoreSelected" value="apply" disabled>补回所选</button>
     </div>
   </form>
 </dialog>

@@ -62,11 +62,12 @@ export function openingsOnLayer(
   return choices;
 }
 
-export function inspectOpenings(work: Active, original: HTMLCanvasElement) {
+export function inspectOpenings(work: Active, original: HTMLCanvasElement, only?: string) {
   const { page, figure } = work;
   const { w, h } = page;
   if (work.doc.kind !== 'psd' || w !== original.width || h !== original.height) return [];
   const candidates = figure.parts.flatMap(({ joint, layer }) => {
+    if (only && layer.id !== only) return [];
     if (joint.role !== 'stationary' || (joint.width ?? 1) !== 1) return [];
     const base = work.original.page.layers.find((l) => l.id === layer.id);
     if (
