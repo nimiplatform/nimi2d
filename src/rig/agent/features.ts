@@ -433,6 +433,85 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
   return [...layers, lash.finish(), closed.finish()];
 }
 
+// At a tilted corner the inferred opening can stop partway across a
+// white band. Follow that band to its own dark lower rim. Do not follow
+// wrinkles below the iris, or look outside the selected aperture.
+export function completeSclera(
+  source: HTMLCanvasElement,
+  eye: Piece[],
+  faceSamples: Uint8ClampedArray[],
+): Piece[] {
+  const [white, iris] = eye;
+  const { x, y, w, h } = white;
+  if (!faceSamples.length) return eye;
+  const patch = pixels(white.texture);
+  const pupil = pixels(iris.texture);
+  const ref = source.getContext('2d')!.getImageData(x, y, w, h).data;
+  const light = (i: number) => (ref[4 * i] + 2 * ref[4 * i + 1] + ref[4 * i + 2]) / 4;
+  const onIris = (i: number) => {
+    const u = x + (i % w) - iris.x,
+      v = y + Math.floor(i / w) - iris.y;
+    return u >= 0 && u < iris.w && v >= 0 && v < iris.h && pupil.data[4 * (v * iris.w + u) + 3] > 0;
+  };
+  const whites: number[] = [],
+    shadows: number[] = [];
+  const last = new Int32Array(w).fill(-1);
+  for (let i = 0; i < w * h; i++) {
+    if (patch.data[4 * i + 3] !== 255) continue;
+    last[i % w] = i;
+    (onIris(i) ? shadows : whites).push(light(i));
+  }
+  if (!whites.length || !shadows.length) return eye;
+  const median = (a: number[]) => a.sort((a, b) => a - b)[a.length >> 1];
+  const bright = median(whites),
+    dark = median(shadows);
+  if (bright <= dark) return eye;
+  const middle = (bright + dark) / 2;
+  const rim = new Int32Array(w).fill(-1);
+  const end = Math.min(h - 1, iris.y + iris.h - y) * w;
+  for (let u = 0; u < w; u++) {
+    const edge = last[u];
+    if (
+      edge < w ||
+      edge < (iris.y - y) * w ||
+      onIris(edge) ||
+      light(edge) < bright ||
+      light(edge - w) < middle
+    )
+      continue;
+    let i = edge + w;
+    while (i < end && light(i) >= middle) i += w;
+    if (i === edge + w) continue;
+    while (i < end && light(i + w) <= light(i)) i += w;
+    if (i >= end) continue;
+    // Claim only untouched opaque ink, never an author's new colour or
+    // an antialiased edge. The full eye still passes the ownership check.
+    let clear = true;
+    for (let j = edge + w; j <= i; j += w) {
+      if (
+        patch.data[4 * j + 3] ||
+        ref[4 * j + 3] !== 255 ||
+        !faceSamples.every((s) => [0, 1, 2, 3].every((k) => s[4 * j + k] === ref[4 * j + k]))
+      )
+        clear = false;
+    }
+    if (clear) rim[u] = i;
+  }
+  let changed = false;
+  for (let u = 0; u < w; u++) {
+    if (rim[u] < 0) continue;
+    const adjacent = (j: number) =>
+      rim[j] >= 0 && Math.abs(Math.floor(rim[j] / w) - Math.floor(rim[u] / w)) <= 1;
+    if (!adjacent(u - 1) && !adjacent(u + 1)) continue;
+    for (let i = last[u] + w; i <= rim[u]; i += w) patch.data.set(ref.subarray(4 * i, 4 * i + 4), 4 * i);
+    changed = true;
+  }
+  if (!changed) return eye;
+  const texture = canvas(w, h);
+  texture.getContext('2d')!.putImageData(patch, 0, 0);
+  return [{ ...white, texture }, ...eye.slice(1)];
+}
+
 // The resting lid is a real stroke in the supplied portrait. Keep a narrow
 // rim of its own surrounding colour for filtering against the filled skin.
 export function restingLid(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'): Piece {

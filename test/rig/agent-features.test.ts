@@ -14,6 +14,7 @@ import { rasterize } from '../../src/rig/seam';
 import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
 import {
+  completeSclera,
   eyeLayers,
   irisLayers,
   mouthLayers,
@@ -231,6 +232,50 @@ test('a dark unlit iris keeps the useful layers without inventing a catchlight',
     layers.map((l) => classify(l.name)),
     ['white', 'iris', 'lash', 'blink'],
   );
+});
+
+test('the lower sclera takes the original white and continuous rim but not a wrinkle, tint or isolated spot', () => {
+  const transparent = [0, 0, 0, 0],
+    white = [224, 207, 195, 255],
+    shadow = [39, 24, 10, 255],
+    skin = [147, 112, 100, 255];
+  const patch = (x: number, y: number) => x >= 4 && x <= 7 && y >= 2 && y <= 8;
+  const original = raster(14, 13, (x, y) => {
+    if (patch(x, y)) return shadow;
+    if (x === 2 || x === 3) return y === 10 ? shadow : white;
+    if (x === 8 || x === 9 || x === 12) return y === 7 ? shadow : y < 7 ? white : skin;
+    return y > 8 ? skin : white;
+  });
+  const aperture = {
+    x: 0,
+    y: 0,
+    w: 14,
+    h: 13,
+    name: 'eye_R_sclera',
+    texture: raster(14, 13, (x, y) => (y <= (x >= 4 && x <= 7 ? 8 : 4) ? white : transparent)),
+  };
+  const iris = { x: 4, y: 2, w: 4, h: 7, name: 'eye_R_iris', texture: raster(4, 7, () => shadow) };
+  const cut = [aperture, iris];
+  const image = original.getContext('2d')!.getImageData(0, 0, 14, 13).data;
+  const result = completeSclera(original, cut, [image]);
+  const next = result[0].texture.getContext('2d')!.getImageData(0, 0, 14, 13).data;
+  assert.equal(result[1], iris);
+  assert.equal(cut[0], aperture);
+  for (const x of [8, 9]) {
+    for (const y of [5, 6, 7]) {
+      const i = 4 * (y * 14 + x);
+      assert.deepEqual(next.slice(i, i + 4), image.slice(i, i + 4));
+    }
+  }
+  for (const x of [2, 3, 12]) assert.equal(next[4 * (6 * 14 + x) + 3], 0);
+  for (const changed of [
+    [10, 20, 30, 255],
+    [224, 207, 195, 128],
+  ]) {
+    const protectedFace = image.slice();
+    protectedFace.set(changed, 4 * (6 * 14 + 8));
+    assert.equal(completeSclera(original, cut, [image, protectedFace]), cut);
+  }
 });
 
 test('the opening separates the original lip strokes around the real seam without whitening the interior', () => {

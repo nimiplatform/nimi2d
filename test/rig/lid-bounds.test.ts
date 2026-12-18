@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { eyeOpeningMask, featureBox, SelectionProblem, suggestLidBounds } from '../../src/rig/agent/portrait';
+import {
+  behindFeatures,
+  eyeOpeningMask,
+  featureBox,
+  SelectionProblem,
+  suggestLidBounds,
+} from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
 
 // Same-size document surfaces. Exercise the actual normalized selection
@@ -21,6 +27,7 @@ function surface(width = 0, height = 0) {
     width,
     height,
     getContext: () => ({
+      scale: (x: number, y: number) => assert.deepEqual([x, y], [1, 1]),
       createImageData: (w: number, h: number) => ({
         width: w,
         height: h,
@@ -94,6 +101,25 @@ function portrait(kind = 'lid') {
   } as unknown as Active;
   return { work, plate };
 }
+
+test('the eye fill uses clean donors but leaves the visible one-pixel border exactly as painted', () => {
+  const texture = surface(11, 10),
+    ctx = texture.getContext('2d')!;
+  const original = ctx.createImageData(11, 10);
+  for (let i = 0; i < 110; i++) original.data.set([131, 80, 44, 255], 4 * i);
+  for (let y = 3; y < 7; y++)
+    for (let x = 3; x < 8; x++) original.data.set([240, 220, 198, 255], 4 * (11 * y + x));
+  original.data.set([12, 8, 6, 255], 4 * (11 * 7 + 5));
+  ctx.putImageData(original, 0, 0);
+  const eye = surface(5, 4);
+  eye.getContext('2d')!.putImageData(ctx.getImageData(3, 3, 5, 4), 0, 0);
+  const body = behindFeatures({ id: 'p0', name: 'face', x: 0, y: 0, w: 11, h: 10, texture }, [
+    { name: 'eye_R_sclera', x: 3, y: 3, w: 5, h: 4, texture: eye },
+  ]);
+  const data = body.texture.getContext('2d')!.getImageData(0, 0, 11, 10).data;
+  assert.deepEqual([...data.slice(4 * 82, 4 * 83)], [12, 8, 6, 255]);
+  assert.deepEqual([...data.slice(4 * 60, 4 * 61)], [131, 80, 44, 255]);
+});
 
 test('a tall angled selection can shrink inside its own boundaries without crossing hair or moving the other eye', () => {
   const { work, plate } = portrait();

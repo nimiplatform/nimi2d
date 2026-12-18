@@ -3,7 +3,7 @@ import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import { classify, operations, type Box, type Layer, type Operation, type Point, type Redraw } from '../rig';
 import { makeRedraw } from '../redraw';
 import type { Active } from '../project';
-import { eyeLayers, irisLayers, mouthLayers, openedEyeLayers } from './features';
+import { completeSclera, eyeLayers, irisLayers, mouthLayers, openedEyeLayers } from './features';
 import { innerLid, lidStudyPixels, traceClosedLid } from './lid-bounds';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
@@ -508,6 +508,24 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
     }
   const texture = canvas(w, h);
   restoreEdge();
+  // The one-pixel guard keeps the fill from copying the old lash back
+  // onto the skin. Its uncovered pixels still belong to the original.
+  if (!closedAtRest)
+    for (const p of features) {
+      if (!['white', 'lash'].includes(classify(p.name))) continue;
+      const x = Math.max(0, Math.floor(((p.x - layer.x) * w) / layer.w) - 1),
+        y = Math.max(0, Math.floor(((p.y - layer.y) * h) / layer.h) - 1);
+      const right = Math.min(w, Math.ceil(((p.x + p.w - layer.x) * w) / layer.w) + 1),
+        bottom = Math.min(h, Math.ceil(((p.y + p.h - layer.y) * h) / layer.h) + 1);
+      if (right <= x || bottom <= y) continue;
+      const source = layer.texture.getContext('2d')!.getImageData(x, y, right - x, bottom - y).data;
+      for (let v = y; v < bottom; v++)
+        for (let u = x; u < right; u++) {
+          const i = 4 * (v * w + u),
+            j = 4 * ((v - y) * (right - x) + u - x);
+          if (level[i / 4] && alpha[i + 3] !== 255) out.set(source.subarray(j, j + 4), i);
+        }
+    }
   texture.getContext('2d')!.putImageData(image, 0, 0);
   return { ...layer, texture };
 }
@@ -674,8 +692,28 @@ export async function featureEdits(
     try {
       const placement = hint && featureBox(crop, hint);
       let cut: Piece[];
-      if (full) cut = eyeLayers(plate, featureBox(crop, full[name]), side, placement);
-      else if (placement) {
+      if (full) {
+        cut = eyeLayers(plate, featureBox(crop, full[name]), side, placement);
+        const [white] = cut;
+        if (
+          layer.x === original.x &&
+          layer.y === original.y &&
+          [layer, original].every(
+            (p) =>
+              Number.isInteger(p.x) &&
+              Number.isInteger(p.y) &&
+              p.w === p.texture.width &&
+              p.h === p.texture.height,
+          )
+        ) {
+          const actual = work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
+          const samples = [...new Set([original.texture, layer.texture, actual])].map(
+            (t) =>
+              t.getContext('2d')!.getImageData(white.x - layer.x, white.y - layer.y, white.w, white.h).data,
+          );
+          cut = completeSclera(plate, cut, samples);
+        }
+      } else if (placement) {
         // The last eye and lip boxes may be stale. Use only the original
         // aperture on this side and keep the face, lids and lips intact.
         const eye = previous.find((p) => p.name === 'eye_' + side + '_sclera');
