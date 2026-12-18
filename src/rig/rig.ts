@@ -51,19 +51,24 @@ const gripAnchor = z.strictObject({
   wrist: z.tuple([coordinate, coordinate]),
 });
 export type GripAnchor = z.infer<typeof gripAnchor>;
+export function gripCount(role: Role) {
+  return role === 'stationary' ? 1 : role === 'fixed' ? 2 : 0;
+}
+const gripMessage = '静止支撑请选择一只手和相连的袖口，双手持物请选择两组。';
 export const slot = z
   .strictObject({
     role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
     side: z.enum(['left', 'right']).optional(),
     follow: identifier.optional(),
-    grip: z.tuple([gripAnchor, gripAnchor]).optional(),
+    grip: z.array(gripAnchor).min(1).max(2).optional(),
     cut: z.literal('bottom').optional(),
     pivot: z.tuple([value, value]).optional(),
     width: z.number().min(0.7).max(1.5).optional(),
     gain: z.number().min(0).max(1.5).optional(),
     attachment: value.optional(),
   })
-  .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage });
+  .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage })
+  .refine(({ role, grip }) => !grip || grip.length === gripCount(role), { message: gripMessage });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
   shade: z.number().min(0.15).max(1.5),
@@ -305,11 +310,11 @@ export function checkGrips(bindings: Map<string, Binding>) {
   const assigned = new Set<string>();
   for (const [item, binding] of bindings) {
     if (!binding.grip) continue;
-    if (binding.role !== 'fixed' || binding.follow)
-      throw new Error('双手持物需使用独立的道具层，不能同时跟随其他图层。');
+    if (!binding.grip.length || binding.grip.length !== gripCount(binding.role)) throw new Error(gripMessage);
+    if (binding.follow) throw new Error('持物或支撑的道具不能同时跟随其他图层。');
     for (const id of [item, ...binding.grip.flatMap(({ hand, cuff }) => [hand, cuff])]) {
       if (!bindings.has(id)) throw new Error('持物所需的图层已不存在，请重新选择。');
-      if (assigned.has(id)) throw new Error('两只手、两侧袖口与道具须各用一层，不能重复参与持物。');
+      if (assigned.has(id)) throw new Error('手、袖口与道具须各用一层，不能重复参与握持或支撑。');
       assigned.add(id);
     }
     for (const { hand, cuff } of binding.grip) {
@@ -815,7 +820,7 @@ export function poseMesh(
 ): Float32Array {
   if (j.role === 'stationary') return new Float32Array(mesh.rest);
   // Consumers transform their result into render or inspection coordinates.
-  // They must never mutate the shared two-hand solve for the same pose.
+  // They must never mutate a shared grip solution for the same pose.
   if (j.held) return j.held(pose).slice();
   const result = new Float32Array(mesh.rest.length);
   if (j.follow) {

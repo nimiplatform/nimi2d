@@ -32,6 +32,8 @@ Use **建议** to send the instruction and motion parameters through Nimi to a c
 
 If the original PNG is still linked to the current take, select one to four layers and choose **检查亮边** to compare outlines on dark and light backgrounds. Keep intentional highlights. One undo restores all layers in an accepted adjustment. For a cropped portrait, select an affected sleeve and use **保持画面下缘平齐** in **绑定** to control its bottom edge.
 
+If a hand rests on a stationary object, select the **场景道具** layer. Choose **单手扶稳** in **绑定**, then pick the hand and its cuff or forearm. Scrub to compare. Keep the original motion if the hand only passes in front of the object. Choose **解除支撑** to release it.
+
 For a rigid object held in both hands, keep each hand, each cuff or forearm and the object on separate layers. Select the object, choose **双手握持** in **绑定**, then pick each hand and its cuff. Scrub and switch between the original and the preview at the same instant. Check the wrists and any paint revealed behind the object. Applying the grip replaces the object's previous attachment and preserves the motion curves. Choose **解除握持** to release it.
 
 An arm crossing the body or a pair of crossed legs can confuse automatic side assignment. Select an arm, sleeve or leg, open **绑定** and choose **左侧** or **右侧** from the character’s perspective. Scrub to check the joints. Choose **自动** to infer the side from its position again.

@@ -208,7 +208,7 @@ export function plots(figure: Active['figure']) {
           ]
         : [],
     ),
-    possibleGrips: parts.filter((p) => p.role === 'fixed' && canHold(figure, p.id)).map((p) => p.id),
+    possibleGrips: parts.filter((p) => canHold(figure, p.id)).map((p) => p.id),
     grips: parts.flatMap(({ id }) => {
       const grip = figure.structure.bindings.get(id)?.grip;
       return grip
@@ -999,7 +999,7 @@ export function productionTools(
           const settings = { ...w.figure.structure.bindings.get(c.id)! };
           if (settings.grip && (c.follow || c.role || c.x || c.y || c.scaleX || c.scaleY))
             throw new ToolProblem(
-              'Release the existing two-hand grip before changing the object binding or position.',
+              'Release the hand contact before changing the object binding or position.',
             );
           if (c.role) settings.role = c.role;
           if (c.side && c.side !== 'auto') {
@@ -1273,23 +1273,25 @@ export function productionTools(
   const hold = defineTool({
     name: 'hold_object',
     description:
-      'A rigid object visibly held in BOTH hands can replace single-layer follow. Supply its fixed ID from possibleGrips plus two different hands and the two separate cuffs/forearms driving them. The tool checks actual opaque contact and reports changes to hand trajectories. Use an empty pairs array only to release a grip. Never attach an object to both hands when it should slide, bend, rest on a support or move freely.',
+      'Choose an item from possibleGrips only after seeing the contact. For stationary scenery give ONE hand and its cuff to keep that hand planted. For a rigid fixed prop carried by BOTH hands give two different hands and their separate cuffs. Requires overlapping solid paint at each joint. Check changed trajectories and occlusion. Empty pairs releases a contact. Do not pin sliding hands, flexible objects or mere overlaps.',
     parameters: obj({ item: id, pairs: arr(obj({ hand: id, cuff: id }), { maxItems: 2 }), reason }),
     execute: ({ item, pairs, reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
         if (pairs.length && !canHold(work.figure, item))
-          throw new ToolProblem('Choose a free prop with two independent overlapping hands and cuffs.');
+          throw new ToolProblem(
+            'Choose a free item touching a separate hand and cuff. Use two pairs for a carried prop.',
+          );
         let settings;
         try {
           settings = pairs.length ? gripBinding(work.figure, item, pairs) : releaseGrip(work, item);
         } catch (e) {
-          throw new ToolProblem(e instanceof Error ? e.message : '请核对双手与道具的搭接。');
+          throw new ToolProblem(e instanceof Error ? e.message : '请核对手与物件的搭接。');
         }
         const next = await revise(work, [{ kind: 'bind', layer: item, settings }]);
         const review = gripReview(next.figure, item);
         if (pairs.length && (!review || review.issue))
-          throw new ToolProblem(review?.issue ?? '无法保持两只手与道具的接触。');
+          throw new ToolProblem(review?.issue ?? '无法保持手与物件的接触。');
         return save(next);
       }),
   });

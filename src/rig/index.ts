@@ -1030,11 +1030,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('raise').onclick = () => commit({ kind: 'stack', layer: l.id, inFrontOf: behind.value });
     }
     el('sleeveNote').hidden = binding.role !== 'sleeve';
-    role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent = binding.grip
-      ? '双手握持'
-      : binding.follow && binding.role === 'fixed'
-        ? '配件'
-        : roles.fixed;
+    const support = binding.role === 'stationary';
+    role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent =
+      binding.grip && !support
+        ? '双手握持'
+        : binding.follow && binding.role === 'fixed'
+          ? '配件'
+          : roles.fixed;
     role.value = binding.role;
     role.disabled = !!binding.grip;
     if (supportsSide(binding.role)) {
@@ -1059,15 +1061,24 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     const holding = button('hold');
     holding.hidden = !binding.grip && !canHold(current.figure, l.id);
-    holding.textContent = binding.grip ? '解除握持' : '双手握持';
+    holding.textContent = support
+      ? binding.grip
+        ? '解除支撑'
+        : '单手扶稳'
+      : binding.grip
+        ? '解除握持'
+        : '双手握持';
     if (binding.grip) {
       const review = gripReview(current.figure, l.id);
       const hint = el('holdHint');
       hint.hidden = false;
       hint.textContent = review
         ? (review.issue ??
-          '双手跟随物件，原动作曲线不变。握点与手腕最多偏移 ' + review.correctionPx.toFixed(1) + ' 像素。')
-        : '无法核对握点，请检查手和袖口的绑定。';
+          (support ? '手掌扶在原处。' : '双手跟随物件。') +
+            '保留原动作曲线。手和袖口最多偏移 ' +
+            review.correctionPx.toFixed(1) +
+            ' 像素。')
+        : '无法核对接触位置，请检查手和袖口的绑定。';
     }
     holding.onclick = () =>
       void run(async () => {
@@ -1086,7 +1097,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         current = result;
         renderLayers(result);
         refresh();
-        status('双手将一起带动物件。可以撤销这次调整。');
+        status(support ? '手掌已扶稳。可以撤销这次调整。' : '双手将一起带动物件。可以撤销这次调整。');
       });
     role.onchange = () => {
       const next = role.value as Role;
@@ -1706,7 +1717,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       label.title = l.name;
       const part = document.createElement('small');
       const binding = figure.structure.bindings.get(l.id)!;
-      part.textContent = binding.grip ? '握持' : binding.follow ? '跟随' : roles[binding.role];
+      part.textContent = binding.grip
+        ? binding.role === 'stationary'
+          ? '支撑'
+          : '握持'
+        : binding.follow
+          ? '跟随'
+          : roles[binding.role];
       label.append(check, preview, text, part);
       layers.append(label);
     }

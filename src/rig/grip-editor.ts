@@ -15,12 +15,12 @@ export async function chooseGrip(dialog: HTMLDialogElement, work: Active, prop: 
     apply = at<HTMLButtonElement>('holdApply');
   const position = at<HTMLInputElement>('holdTime');
   const change = at<HTMLButtonElement>('holdChange');
-  const prompts = [
-    '选中一只握物的手',
-    '选中与这只手相连的袖口或前臂',
-    '选中另一只手',
-    '选中另一侧袖口或前臂',
-  ];
+  const support = work.figure.structure.bindings.get(prop.id)?.role === 'stationary';
+  const prompts = [support ? '选中扶在这里的手' : '选中一只握物的手', '选中与这只手相连的袖口或前臂'];
+  if (!support) prompts.push('选中另一只手', '选中另一侧袖口或前臂');
+  at('holdTitle').textContent = support ? '单手扶稳' : '双手握持';
+  apply.textContent = support ? '采用支撑' : '采用握持';
+  position.setAttribute('aria-label', support ? '支撑预览时间' : '握持预览时间');
   const ids: string[] = [];
   let choicesNow: Layer[] = [];
   let next: Active | undefined;
@@ -28,7 +28,8 @@ export async function chooseGrip(dialog: HTMLDialogElement, work: Active, prop: 
   let revision = 0;
   // A stage can have much more empty page outside the character than
   // painted area. Keep both versions framed on the same hands and object.
-  const subjects = [prop, ...candidates(work.figure, prop.id, [])];
+  const subjects = candidates(work.figure, prop.id, []);
+  if (!support) subjects.push(prop);
   const x = Math.min(...subjects.map((l) => l.x)),
     y = Math.min(...subjects.map((l) => l.y));
   const region = {
@@ -54,7 +55,7 @@ export async function chooseGrip(dialog: HTMLDialogElement, work: Active, prop: 
   function compare() {
     if (!next) return;
     const before = change.getAttribute('aria-pressed') === 'true';
-    change.textContent = before ? '显示握持后' : '查看原动作';
+    change.textContent = before ? (support ? '查看扶稳后' : '显示握持后') : '查看原动作';
     render(before ? work.figure : next.figure, position.valueAsNumber);
     at('holdClock').textContent = position.value + ' ms';
     position.ariaValueText = position.value + ' 毫秒';
@@ -68,19 +69,17 @@ export async function chooseGrip(dialog: HTMLDialogElement, work: Active, prop: 
     at('holdTransport').hidden = true;
     choices.replaceChildren();
     choicesNow = [];
-    if (ids.length === 4) {
-      instruction.textContent = '核对双手和袖口';
-      status.textContent = '正在按握点计算动作…';
-      const pairs: GripPair[] = [
-        { hand: ids[0], cuff: ids[1] },
-        { hand: ids[2], cuff: ids[3] },
-      ];
+    if (ids.length === prompts.length) {
+      instruction.textContent = support ? '检查手掌和袖口' : '核对双手和袖口';
+      status.textContent = '正在试放…';
+      const pairs: GripPair[] = [{ hand: ids[0], cuff: ids[1] }];
+      if (!support) pairs.push({ hand: ids[2], cuff: ids[3] });
       try {
         const settings = gripBinding(work.figure, prop.id, pairs);
         const preview = await revise(work, [{ kind: 'bind', layer: prop.id, settings }]);
         if (revision !== token || !dialog.open) return;
         const review = gripReview(preview.figure, prop.id);
-        if (!review || review.issue) throw new Error(review?.issue ?? '两只手还不能共同带动这件物品。');
+        if (!review || review.issue) throw new Error(review?.issue ?? '请检查手、袖口和物件的接触位置。');
         next = preview;
         position.value = '1460';
         at('holdTransport').hidden = false;
@@ -88,7 +87,7 @@ export async function chooseGrip(dialog: HTMLDialogElement, work: Active, prop: 
         compare();
         const driver = work.figure.structure.bindings.get(prop.id)?.follow;
         status.textContent =
-          (driver ? '将替换这件物品的单层跟随。' : '') +
+          (support ? '物件留在原地。' : driver ? '将替换这件物品的单层跟随。' : '') +
           '手和袖口相对原动作最多偏移 ' +
           review.correctionPx.toFixed(1) +
           ' 像素。拖动滑块，看看手腕是否贴合，物件背后有没有露底。';

@@ -656,12 +656,32 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   return result;
 }
 
+// The grip solve keeps the two sides of each shared point coincident.
+// Independent LINEAR tracks would sample that same curve at different
+// times. Use one set of keys for each moving group, leaving scenery alone.
+export function gripKeys({ parts, structure }: Figure) {
+  const keys = new Map<string, number[]>();
+  for (const { layer, joint } of parts) {
+    if (!joint.grip) continue;
+    const ids = new Set(joint.grip.flatMap(({ hand, cuff }) => [hand, cuff]));
+    if (joint.role !== 'stationary') ids.add(layer.id);
+    const times = parts.filter((p) => ids.has(p.layer.id)).flatMap((p) => bakePart(p, structure.motion));
+    const shared = [...new Set(times)].sort((a, b) => a - b);
+    for (const id of ids) keys.set(id, shared);
+  }
+  return keys;
+}
+
 // Keep the named speech shape independent of the authored performance.
 // Closed lips are present at rest, so their reference geometry is the
 // flattened surface and the default mouthClose weight must be one.
-export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
+export function bakeSurface(
+  part: Part,
+  f: SurfaceSource,
+  z: number,
+  times = bakePart(part, f.structure.motion),
+) {
   const motion = f.structure.motion;
-  const times = bakePart(part, motion);
   const mesh = makeMesh(part, f, z);
   const geometry = mesh.geometry;
   geometry.morphTargetsRelative = true;
@@ -765,8 +785,9 @@ export async function exportGLB(f: Figure, { cropToPage = false } = {}) {
   const surfaces: Surface[] = [];
   let remaining = glbLimit;
   try {
+    const keys = gripKeys(f);
     const tracks = f.parts.map((part, i) => {
-      const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length));
+      const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length), keys.get(part.layer.id));
       surfaces.push(mesh);
       if (cropToPage) remaining -= cropBakedSurface(mesh, track, f.page, remaining);
       scene.add(mesh);

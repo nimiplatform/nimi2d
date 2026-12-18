@@ -8,7 +8,9 @@ import {
   type Pose,
   type Structure,
   checkGrips,
+  duration,
   followTargets,
+  gripCount,
   mountAttachments,
   neutral,
   operations,
@@ -55,9 +57,7 @@ function contacts(parts: Part[], w: number, h: number) {
   }
   return (a: Part, b: Part, saved?: Point): Point => {
     const error = () =>
-      new Error(
-        '「' + a.layer.name + '」和「' + b.layer.name + '」在握持位置没有实色搭接，请检查图层和轮廓。',
-      );
+      new Error('「' + a.layer.name + '」和「' + b.layer.name + '」在接触处没有实色搭接，请检查图层和轮廓。');
     // Two coincident textures behind a third surface do not establish
     // that the chosen body parts meet in the actual composition.
     const u = parts.findIndex((p) => p.layer.id === a.layer.id) + 1;
@@ -76,7 +76,7 @@ function contacts(parts: Part[], w: number, h: number) {
     const masks = [a, b].map((p) => ({ mesh: p.mesh, xy: vertices(p, neutral), image: pixels(p.map) }));
     const x = saved ? Math.floor(saved[0]) : 0,
       y = saved ? Math.floor(saved[1]) : 0;
-    if (x >= w || y >= h) throw new Error('握持点超出了原画，请重新选择。');
+    if (x >= w || y >= h) throw new Error('接触点超出了原画，请重新选择。');
     const area = saved ? { x: x - 1, y: y - 1, w: 3, h: 3 } : { x, y, w, h };
     const ink = new Uint8Array(area.w * area.h);
     let sx = 0,
@@ -135,15 +135,16 @@ export function gripBinding(figure: Figure, itemId: string, pairs: readonly Grip
     structure: { bindings },
   } = figure;
   const item = find(parts, itemId);
-  if (pairs.length !== 2) throw new Error('请分别选择两只手和相连的袖口。');
+  const settings = { ...bindings.get(itemId)! };
+  if (!pairs.length || pairs.length !== gripCount(settings.role))
+    throw new Error('静止支撑请选择一只手和相连的袖口，双手持物请选择两组。');
   const contact = contacts(parts, w, h);
   const bind = ({ hand, cuff }: GripPair): GripAnchor => {
     const p = find(parts, hand);
     return { hand, cuff, contact: contact(p, item), wrist: contact(p, find(parts, cuff)) };
   };
-  const settings = { ...bindings.get(itemId)! };
   delete settings.follow;
-  settings.grip = [bind(pairs[0]), bind(pairs[1])];
+  settings.grip = pairs.map(bind);
   checkGrips(new Map(bindings).set(itemId, settings));
   return settings;
 }
@@ -151,7 +152,7 @@ export function gripBinding(figure: Figure, itemId: string, pairs: readonly Grip
 export function releaseGrip(work: Active, itemId: string): Binding {
   const structure = work.figure.structure;
   const binding = structure.bindings.get(itemId);
-  if (!binding?.grip) throw new Error('请先选择双手握持的道具。');
+  if (!binding?.grip) throw new Error('请先选择已绑定握持或支撑的道具。');
   const settings = { ...binding };
   delete settings.grip;
   let old = work.original.structure.bindings.get(itemId);
@@ -159,7 +160,7 @@ export function releaseGrip(work: Active, itemId: string): Binding {
     if ((op.kind === 'bind' || op.kind === 'redraw') && op.layer === itemId && !op.settings.grip)
       old = op.settings;
   }
-  if (old?.follow) {
+  if (settings.role === 'fixed' && old?.follow) {
     const bindings = new Map(structure.bindings).set(itemId, settings);
     if (!followTargets({ ...structure, bindings }, itemId).includes(old.follow))
       throw new Error('原跟随图层已不可用，请先恢复原绑定或改为独立图层。');
@@ -174,7 +175,7 @@ export function gripReview(figure: Figure, itemId: string): GripReview | undefin
 
 function anchor(part: Part, point: Point) {
   const { chosen, weights, flat, distanceSquared } = surfaceAnchor(part, point);
-  if (distanceSquared > 0) throw new Error('握持点已经离开网格，请重新选择。');
+  if (distanceSquared > 0) throw new Error('接触点已经离开网格，请重新选择。');
   function at(xy: Float32Array): Point {
     const sum = (k: number) => chosen.reduce((s, v, i) => s + xy[v * 2 + k] * weights[i], 0);
     return [sum(0), sum(1)];
@@ -182,8 +183,7 @@ function anchor(part: Part, point: Point) {
   return { at, flat, chosen };
 }
 
-// Solve the planar least-squares rigid transform for the two grip points
-// and the two driven wrists. Translation and rotation only, no scaling.
+// Fit the grip points and wrists using translation and rotation only.
 function fit(rest: Point[], posed: Point[]) {
   const mean = (points: Point[]): Point =>
     [0, 1].map((k) => points.reduce((n, p) => n + p[k], 0) / points.length) as Point;
@@ -252,7 +252,8 @@ function mount(
   times: number[],
 ) {
   const grip = item.joint.grip!;
-  if (distance(grip[0].contact, grip[1].contact) < 1) throw new Error('两处握持点不能重合。');
+  const support = item.joint.role === 'stationary';
+  if (!support && distance(grip[0].contact, grip[1].contact) < 1) throw new Error('两处握持点不能重合。');
   // Independent snapshots keep the authored controls (including an existing
   // hand-to-sleeve follow) upstream of the solve, never in a feedback loop.
   const drivers = grip
@@ -268,7 +269,7 @@ function mount(
       arm = find(drivers, cuff);
     contact(palm, item, touch);
     contact(palm, arm, wrist);
-    if (distance(touch, wrist) < 1) throw new Error('握持点与腕点重合，请检查所选图层。');
+    if (distance(touch, wrist) < 1) throw new Error('接触点与腕点重合，请检查所选图层。');
     const hold = anchor(palm, touch),
       end = anchor(arm, wrist);
     return {
@@ -289,8 +290,20 @@ function mount(
     const out = new Map<string, Float32Array>();
     const driven = sides.map(({ palm, arm }) => ({ hand: vertices(palm, pose), cuff: vertices(arm, pose) }));
     const wants = sides.flatMap(({ hold, end }, i) => [hold.at(driven[i].hand), end.at(driven[i].cuff)]);
-    const transform = fit(rest, wants);
-    const prop = transform(sides[0].prop.flat);
+    let targets = wants;
+    if (support) {
+      // Keep the contact planted. The closest reachable wrist lies on
+      // the circle centred at that contact, at the original hand length.
+      const [touch, wrist] = rest;
+      const drivenWrist = wants[1];
+      if (review && distance(touch, drivenWrist) < 1)
+        throw new Error('手腕与支撑点相撞，请调整手臂支点或动作。');
+      const angle = Math.atan2(drivenWrist[1] - touch[1], drivenWrist[0] - touch[0]);
+      const radius = distance(touch, wrist);
+      targets = [touch, [touch[0] + radius * Math.cos(angle), touch[1] + radius * Math.sin(angle)]];
+    }
+    const transform = fit(rest, targets);
+    const prop = support ? sides[0].prop.flat : transform(sides[0].prop.flat);
     out.set(item.layer.id, prop);
     for (const [i, s] of sides.entries()) {
       const hand = transform(s.hold.flat),
@@ -299,7 +312,7 @@ function mount(
       out.set(s.arm.layer.id, cuff);
       if (review) {
         if (folded(s.arm.mesh, cuff))
-          throw new Error('「' + s.arm.layer.name + '」在握持时翻折，请减小内收或调整腕部支点。');
+          throw new Error('「' + s.arm.layer.name + '」在动作中翻折，请减小内收或调整腕部支点。');
         const t = report.travel[i],
           g = s.hold.at(hand),
           v = s.end.at(cuff);
@@ -325,12 +338,18 @@ function mount(
         );
       }
     }
-    cache.set(pose, out);
+    if (!review) cache.set(pose, out);
     return out;
   };
-  for (const t of times) solve(sample(structure.motion, t), true);
-  if (report.separationPx > 0.01) throw new Error('手部与道具或袖口无法贴合，请检查握持点。');
-  for (const p of [item, ...drivers]) {
+  // The rotating wrist can briefly fold a sleeve between spring samples.
+  // Validate each scrub position before a stationary constraint is mounted.
+  if (support) {
+    for (let t = 0; t <= duration; t++) solve(sample(structure.motion, t), true);
+  } else {
+    for (const t of times) solve(sample(structure.motion, t), true);
+  }
+  if (report.separationPx > 0.01) throw new Error('手部与道具或袖口无法贴合，请检查接触点。');
+  for (const p of support ? drivers : [item, ...drivers]) {
     const id = p.layer.id;
     find(parts, id).joint.held = (pose) => solve(pose).get(id)!;
   }
@@ -350,7 +369,7 @@ export function mountGrips(figure: Pick<Figure, 'parts' | 'page' | 'structure' |
     try {
       mount(parts, item, structure, report, page.w, page.h, times);
     } catch (e) {
-      report.issue = e instanceof Error ? e.message : '无法保持双手接触，请检查握持位置。';
+      report.issue = e instanceof Error ? e.message : '无法保持接触，请检查手部位置。';
       issues.push('「' + item.layer.name + '」' + report.issue);
     }
   }
