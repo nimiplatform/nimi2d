@@ -178,6 +178,7 @@ export const layout = `
       <select id="runs" aria-label="制作记录"></select>
       <button id="retrieve">查看已保存进度</button>
       <button id="resume" hidden>继续制作</button>
+      <button id="newReview" hidden>重新检查候选 · 不重绘</button>
     </details>
     <section id="paired" hidden>
       <button id="chooseGuide">选择分层 SVG</button>

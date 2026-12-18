@@ -19,6 +19,7 @@ import { regionView, mapBytes } from './artwork';
 import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import { filmstrip, inspectLayers } from './frames';
+import { inspectSeams } from './seams';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
 
@@ -43,6 +44,7 @@ export function faceTimes(hold: number) {
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
   if (r.partition) return name === 'assign_regions';
+  if (name === 'assign_regions') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
@@ -161,11 +163,19 @@ export function productionTools(
     show?.(view.sample, '眼口选区');
     return view;
   };
-  const summary = async (view: 'all' | 'face' | 'chest', times = playback, layers?: string[]) => {
+  const summary = async (
+    view: 'all' | 'face' | 'chest',
+    times = playback,
+    layers?: string[],
+    seam?: number,
+  ) => {
     const work = await current();
     const { candidate } = job.current;
-    const sample = await filmstrip(work.figure, view, times, layers);
-    show?.(sample);
+    const seams = inspectSeams(work.figure);
+    const detail = seam ? seams[seam - 1] : undefined;
+    if (seam && !detail) throw new ToolProblem('Choose a seam number from the latest take.');
+    const sample = await filmstrip(work.figure, detail ? 'all' : view, times, layers, detail?.bounds);
+    show?.(sample, detail ? '接缝特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     const exposed: ExposedArea[] = [];
     const checks = issues(work, source, !!candidate?.fitted, exposed);
@@ -178,6 +188,8 @@ export function productionTools(
         checks,
         exposed,
         repairableGaps: gaps,
+        seams,
+        seam,
         suggestedPlacement: placement,
         focus: view,
         times,
@@ -206,6 +218,13 @@ export function productionTools(
       result = await fn();
     } catch (error) {
       signal.throwIfAborted();
+      if (error instanceof ArtworkIssue && error.terminal && !error.invalidOutput) {
+        return {
+          isError: true,
+          output: [{ type: 'text', text: error.message }],
+          control: { terminate: true },
+        };
+      }
       // Do not treat an unresolved paid drawing as a reason to generate again.
       if (job.halted || job.current.painting) {
         job.halted ||= '绘图结果尚未确认，请按原请求继续查找。';
@@ -475,16 +494,17 @@ export function productionTools(
     name: 'view_motion',
     replay: 'safe',
     description:
-      'Inspect actual animated pixels at 3 to 6 times in ms. Use face for eyelids, mouth and gaze, chest for cuffs or seams, all for body motion. Omit layers for the whole composite, or isolate IDs without changing their full-rig motion.',
+      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a specific seam pass its one-based number and include its ms, zero and return in times. Omit layers for the composite or isolate IDs.',
     parameters: obj({
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
       layers: opt(arr(id, { minItems: 1, maxItems: 64 })),
+      seam: opt(int({ minimum: 1, maximum: 5 })),
       reason,
     }),
-    execute: ({ focus, times, layers, reason }, api) =>
+    execute: ({ focus, times, layers, reason, seam }, api) =>
       act(api.taskId, reason, async () => {
-        const result = await summary(focus, times, layers);
+        const result = await summary(focus, times, layers, seam);
         return result;
       }),
   });

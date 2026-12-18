@@ -1,4 +1,5 @@
 import { writePsd } from 'ag-psd';
+import { covered, extendInk } from './occlusion';
 import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { subjectPixels } from '../foreground';
@@ -69,6 +70,7 @@ type Colour = { hex: string; area: number; background: number; center: [number, 
 export function readPalette(map: Ink, ink: Uint8ClampedArray) {
   const { width: w, height: h, data } = map;
   const bins = new Map<number, number[]>();
+  const border = new Map<number, number>();
   const key = (p: number) =>
     Math.round(data[4 * p] / 51) * 36 +
     Math.round(data[4 * p + 1] / 51) * 6 +
@@ -80,6 +82,7 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
       if (key(p - 1) !== k || key(p + 1) !== k || key(p - w) !== k || key(p + w) !== k) continue;
       const b = bins.get(k) ?? [0, 0, 0, 0, 0, 0, 0];
       b[0]++;
+      if (x === 1 || y === 1 || x === w - 2 || y === h - 2) border.set(k, (border.get(k) ?? 0) + 1);
       b[1] += Number(ink[4 * p + 3] < 128);
       b[2] += data[p * 4];
       b[3] += data[p * 4 + 1];
@@ -102,26 +105,35 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
     if (regions.length > colours.length) break;
   }
   if (regions.length < 3) throw new Error('分区图中可辨别的部位不足。');
-  const paper = regions.reduce((a, b) => (a.background > b.background ? a : b));
+  const outside = (r: Colour) => {
+    const [red, green, blue] = RGB(r.hex).map((c) => Math.round(c / 51));
+    return r.background || (border.get(red * 36 + green * 6 + blue) ?? 0);
+  };
+  const paper = regions.reduce((a, b) => (outside(a) > outside(b) ? a : b));
   return { background: paper.hex, regions: regions.filter((r) => r !== paper && r.area > r.background) };
 }
 const RGB = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<ArrayBuffer>) {
   const { width: w, height: h } = source;
-  const ink = subjectPixels(pixels(source));
-  if (!ink) throw new Error('原画背景无法与角色区分。');
+  const original = pixels(source);
   const raw = await decodeCanvas(new Blob([mapBytes], { type: 'image/png' }));
   if (Math.abs((raw.width * h) / (raw.height * w) - 1) > 0.02) throw new Error('生成的分区图改变了画幅。');
   const image = canvas(w, h);
   image.getContext('2d')!.drawImage(raw, 0, 0, w, h);
   const map = pixels(image);
-  return { image, map, ink, ...resolveMap(map, ink) };
+  return { image, map, ...resolveMap(map, original.data, original) };
 }
 
 export type Assignment = Plan[number] & { region: number };
 
-export function mapLabels(map: Ink, ink: Uint8ClampedArray, background: string, keys: string[]) {
+export function mapLabels(
+  map: Ink,
+  outline: Uint8ClampedArray<ArrayBuffer>,
+  background: string,
+  keys: string[],
+  original?: Ink,
+) {
   const palette = [background, ...keys].map(RGB);
   const { width: w, height: h, data } = map;
   const labels = new Uint8Array(w * h);
@@ -131,8 +143,7 @@ export function mapLabels(map: Ink, ink: Uint8ClampedArray, background: string, 
     union = 0;
   const raw = new Uint8Array(w * h);
   for (let i = 0; i < labels.length; i++) {
-    const p = 4 * i,
-      visible = ink[p + 3] >= 128;
+    const p = 4 * i;
     let cost = Infinity,
       best = 0;
     if (data[p + 3] >= 128)
@@ -145,9 +156,14 @@ export function mapLabels(map: Ink, ink: Uint8ClampedArray, background: string, 
           best = c;
         }
       }
-    if (visible || best) union++;
-    if (visible && best) common++;
     raw[i] = best;
+  }
+  const ink = original ? subjectPixels(original, { regions: raw }) : outline;
+  if (!ink) throw new Error('无法核对原画和分区图中的背景。');
+  for (let i = 0; i < raw.length; i++) {
+    const visible = ink[i * 4 + 3] >= 128;
+    if (visible || raw[i]) union++;
+    if (visible && raw[i]) common++;
   }
   // Compare the actual outline before attempting any edge repair.
   if (!union || common / union < 0.8) throw new Error('分区图与原画的外轮廓不同。');
@@ -205,12 +221,12 @@ export function mapLabels(map: Ink, ink: Uint8ClampedArray, background: string, 
     if (ink[i * 4 + 3] >= 128) b.visible++;
   }
   if (missed > common / 100) throw new Error('分区图漏掉了原画的独立部件。');
-  return { labels, boxes: boxes.slice(1), missed, overlap: common / union };
+  return { ink, labels, boxes: boxes.slice(1), missed, overlap: common / union };
 }
 
 // Never commit a paid plate which cannot be assigned. A visible swatch
 // can disappear after its ambiguous contour pixels have been resolved.
-export function resolveMap(map: Ink, ink: Uint8ClampedArray) {
+export function resolveMap(map: Ink, ink: Uint8ClampedArray<ArrayBuffer>, original?: Ink) {
   const { background, regions } = readPalette(map, ink);
   const resolve = (items: Colour[]) =>
     mapLabels(
@@ -218,6 +234,7 @@ export function resolveMap(map: Ink, ink: Uint8ClampedArray) {
       ink,
       background,
       items.map((c) => c.hex),
+      original,
     );
   let layout = resolve(regions);
   const visible = regions.filter((_, i) => layout.boxes[i].visible > 0);
@@ -296,6 +313,7 @@ export async function partition(
         queue[end++] = j;
       }
     }
+    const firstHidden = end;
     // Continue pigment only behind a nearer opaque layer. The original
     // alpha and the untouched side of every contour stay fixed.
     for (let k = 0; k < end; k++) {
@@ -310,6 +328,8 @@ export async function partition(
         queue[end++] = n;
       }
     }
+    const hidden = queue.subarray(firstHidden, end).filter((p) => covered(index(p), w, labels, matte));
+    extendInk(image, distance, hidden);
     context.putImageData(image, 0, 0);
     layers.push({ name: item.label, x: left, y: top, w: width, h: height, texture });
   }

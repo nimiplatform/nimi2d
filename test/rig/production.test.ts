@@ -246,6 +246,31 @@ test('one correction is one revision, including after saving and reopening while
   assert.deepEqual(gains(work.doc), before);
 });
 
+test('saved artwork can be inspected on a separate budget without reopening the old request or buying a drawing', async () => {
+  const { job, reopen, submits, choice } = await session();
+  await job.update({ waiting: true, calls: 1, status: 'paused' });
+  const partition = crypto.randomUUID();
+  const revision = await job.reviewFrom(
+    { partition },
+    { director: { provider: '新视觉', revision: '5' }, illustrator: choice },
+    noop,
+  );
+  assert.notEqual(revision.current.id, job.current.id);
+  assert.equal(revision.current.source, job.current.source);
+  assert.equal(revision.current.calls, 0);
+  assert.equal(revision.current.maxDrawings, 0);
+  assert.equal(revision.current.waiting, false);
+  assert.equal(revision.current.partition, partition);
+  assert.ok(available(revision, 'assign_regions'));
+  const take = await candidate();
+  await revision.checkpoint(take, true, { partition: undefined });
+  assert.ok(!available(revision, 'assign_regions'));
+  assert.ok(!available(revision, 'draw_layers'));
+  assert.ok(!available(revision, 'separate_ink'));
+  assert.deepEqual((await reopen()).current, job.current);
+  assert.equal(submits.length, 0);
+});
+
 test('an index race cannot overwrite abandoned takes or transfer face approval to a later edit', async () => {
   const { job, reopen, files } = await session();
   const work = await candidate();

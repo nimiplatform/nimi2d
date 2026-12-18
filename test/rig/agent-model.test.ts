@@ -215,6 +215,52 @@ const context = {
   messages: [{ role: 'user' as const, content: [original], timestamp: 0 }],
 };
 
+test('a new inspection sends the source and latest sheet without replaying the initial motion sheet', async () => {
+  const f = fixture(() => [call('step', 650)]);
+  const { models } = await f.adapter();
+  const messages: Message[] = [{ role: 'user', content: [original, outline], timestamp: 0 }];
+  const first = await models.completeSimple(models.getModels()[0], { ...context, messages });
+  assert.equal(first.stopReason, 'toolUse');
+  messages.push(first, {
+    role: 'toolResult',
+    toolCallId: 'step',
+    toolName: 'pose',
+    isError: false,
+    content: [{ type: 'text', text: '新选区' }, mask],
+    timestamp: 1,
+  });
+  const second = await models.completeSimple(models.getModels()[0], { ...context, messages });
+  assert.equal(second.stopReason, 'toolUse');
+  assert.deepEqual(f.uploads, [original.data, outline.data, mask.data]);
+  const sent = JSON.stringify(f.requests[1]);
+  assert.match(sent, /pic-1/);
+  assert.match(sent, /pic-3/);
+  assert.doesNotMatch(sent, /pic-2/);
+});
+
+test('known input rejection and an uncertain timeout leave different receipts, no upstream content', async () => {
+  for (const code of ['AI_INPUT_INVALID', 'OPERATION_TIMEOUT']) {
+    const f = fixture(() => {
+      throw Object.assign(new Error('REDACT-ME'), {
+        reasonCode: code,
+        diagnostic: {
+          layer: 'upstream_or_engine',
+          upstreamStatus: 400,
+          upstreamMessage: 'REDACT-ME function declaration too complex',
+        },
+      });
+    });
+    const { models } = await f.adapter();
+    const reply = await models.completeSimple(models.getModels()[0], context);
+    assert.match(reply.errorMessage!, code === 'AI_INPUT_INVALID' ? /工具参数过于复杂/ : /超时/);
+    assert.doesNotMatch(reply.errorMessage!, /REDACT-ME/);
+    assert.deepEqual(
+      f.actions,
+      code === 'AI_INPUT_INVALID' ? ['before', 'submit', 'receipt without usage'] : ['before', 'submit'],
+    );
+  }
+});
+
 test('only the newest tool pair is replayed, with its exact ID even when that tool is no longer available', async () => {
   const sequence = ['draw', 'adjust', 'inspect', 'finish'];
   const f = fixture((step) => [

@@ -22,7 +22,15 @@ import {
   type Stain,
 } from './rig';
 import * as ai from './illustrate';
-import { Production, listProductions, type Receipt, type Limits } from './agent/record';
+import {
+  Production,
+  listProductions,
+  reviewLimit,
+  type ReviewSource,
+  type Receipt,
+  type Limits,
+} from './agent/record';
+import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { faceDetail } from './agent/portrait';
 import { readMap } from './agent/partition';
@@ -1098,7 +1106,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (!jobAbort) {
         production = undefined;
         previousRun = '';
-        el('usage').hidden = el('steps').hidden = button('resume').hidden = true;
+        el('usage').hidden = el('steps').hidden = button('resume').hidden = button('newReview').hidden = true;
         el<HTMLTextAreaElement>('intent').readOnly = false;
         el('allowance').hidden = false;
       }
@@ -1367,6 +1375,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const disclosure = el('choice').textContent;
   const invalidate = () => {
     choice = undefined;
+    reviewSource = undefined;
     button('send').hidden = true;
     button('verify').hidden = !!production && !input('reference').files?.length;
     el('choice').textContent = disclosure;
@@ -1427,7 +1436,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('allowance').hidden = false;
     el<HTMLTextAreaElement>('intent').readOnly = false;
     button('verify').hidden = false;
-    el('usage').hidden = el('steps').hidden = button('resume').hidden = true;
+    el('usage').hidden = el('steps').hidden = button('resume').hidden = button('newReview').hidden = true;
     button('chooseGuide').disabled = false;
     if (candidate || raw) {
       button('redrawAi').hidden = button('adopt').hidden = button('raw').hidden = true;
@@ -1487,6 +1496,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const runs = select('runs');
   let production: Production | undefined;
   let extension: Limits | undefined;
+  let reviewSource: ReviewSource | undefined;
   let previousRun = '';
   function showReceipt(r: Receipt) {
     if (lifetime.signal.aborted) return;
@@ -1575,11 +1585,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     select('budget').disabled = runs.disabled = running;
     el<HTMLTextAreaElement>('intent').disabled = running;
     button('send').hidden = true;
-    if (running) button('useRegions').hidden = true;
+    if (running) button('useRegions').hidden = button('newReview').hidden = true;
     button('resume').hidden = true;
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
+    button('newReview').hidden =
+      !r.candidate?.fitted || !!r.painting || r.status === 'ready' || r.id !== runs.value;
     const resume = button('resume');
     resume.hidden =
       r.status === 'ready' ||
@@ -1646,7 +1658,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('retrieve').onclick = () => void run(restoreProduction);
   runs.onchange = () => {
-    button('resume').hidden = true;
+    button('resume').hidden = button('newReview').hidden = button('useRegions').hidden = true;
     invalidate();
   };
   el<HTMLDetailsElement>('takes').ontoggle = () => {
@@ -1654,34 +1666,42 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   select('budget').onchange = invalidate;
   el('intent').oninput = invalidate;
-  async function verify(continuing: boolean) {
+  async function verify(continuing: boolean, seed?: ReviewSource) {
     invalidate();
     const file = input('reference').files?.[0];
     const prior = continuing ? production?.current : undefined;
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
     const verified = await choices(await scope());
-    if (file !== input('reference').files?.[0] || lifetime.signal.aborted || jobAbort) return;
+    if (
+      file !== input('reference').files?.[0] ||
+      lifetime.signal.aborted ||
+      jobAbort ||
+      (prior && (prior !== production?.current || prior.id !== runs.value))
+    )
+      return;
+    reviewSource = seed;
     choice = verified;
     previousRun = prior?.id ?? '';
     extension =
       prior && prior.status !== 'working' && prior.calls >= prior.maxCalls
         ? { maxCalls: prior.calls + 6, maxDrawings: prior.drawings }
         : undefined;
-    const plan = extension ?? prior ?? limits();
+    const plan = seed ? reviewLimit : (extension ?? prior ?? limits());
+    const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
     el('choice').textContent =
+      (seed
+        ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') + '这次检查另存为新候选，原记录不会改变。'
+        : '') +
       verified.director.provider +
       ' 会查看原画、要求和动作画面，最多再调用 ' +
-      (plan.maxCalls - (prior?.calls ?? 0)) +
+      (seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0)) +
       ' 次。' +
-      (plan.maxDrawings > (prior?.drawings ?? 0)
-        ? verified.illustrator.provider +
-          ' 会收到原画和绘图要求，最多再绘图 ' +
-          (plan.maxDrawings - (prior?.drawings ?? 0)) +
-          ' 次。'
+      (remaining > 0
+        ? verified.illustrator.provider + ' 会收到原画和绘图要求，最多再绘图 ' + remaining + ' 次。'
         : '沿用已有分层，不重新绘图。') +
       '请仅提交获准的素材。按服务实际用量计费，金额未知，停止后仍可能计费。';
-    button('send').textContent = prior ? '同意并继续制作' : '同意并开始制作';
+    button('send').textContent = seed ? '同意并开始检查' : prior ? '同意并继续制作' : '同意并开始制作';
     button('send').disabled = button('send').hidden = false;
     button('verify').hidden = true;
     job('');
@@ -1689,10 +1709,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   button('verify').onclick = () => void run(() => verify(false));
   button('resume').onclick = () => void run(() => verify(true));
+  button('newReview').onclick = () => void run(() => verify(true, 'candidate'));
   async function make() {
     if (jobAbort || !choice) return;
     const authorized = choice;
+    const seed = reviewSource;
     const prior = previousRun ? production : undefined;
+    if (previousRun && (previousRun !== prior?.current.id || runs.value !== previousRun)) return;
     if (!prior) production = undefined;
     const file = input('reference').files?.[0];
     if (!prior && !file) return;
@@ -1725,18 +1748,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const verified = await choices(s);
       if (JSON.stringify(verified) !== JSON.stringify(authorized))
         throw new Error('模型已变化，请重新核对。');
-      production =
-        prior ??
-        (await Production.start(
-          s,
-          file!,
-          el<HTMLTextAreaElement>('intent').value,
-          verified,
-          limits(),
-          showReceipt,
-        ));
+      production = prior
+        ? seed
+          ? await prior.reviewFrom(seed, verified, showReceipt)
+          : prior
+        : await Production.start(
+            s,
+            file!,
+            el<HTMLTextAreaElement>('intent').value,
+            verified,
+            limits(),
+            showReceipt,
+          );
       const active = production;
-      if (prior && (extension || prior.current.status === 'review')) {
+      if (prior && !seed && (extension || prior.current.status === 'review')) {
         await active.update({ ...extension, status: 'paused' });
       }
       const work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
@@ -1756,7 +1781,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (lifetime.signal.aborted) return;
       if (signal.aborted) {
         const id = production?.current.painting?.request;
-        job(id ? await ai.cancelArtwork(await scope(), id) : '已停止。已提交的步骤仍可能计费。');
+        const stopped = production;
+        job(
+          id && stopped
+            ? await ai.cancelArtwork(await scope(), id, undefined, (error) =>
+                settleDrawingFailure(stopped, id, error),
+              )
+            : '已停止。已提交的步骤仍可能计费。',
+        );
       } else job(message(error));
       if (production) offer(await production.draft().catch(() => undefined));
     } finally {
@@ -1780,11 +1812,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('pauseJob').hidden = true;
       const signal = AbortSignal.any([controller.signal, lifetime.signal]);
       const path = history.value;
+      let requestId: string | undefined;
       button('stop').onclick = () => controller.abort();
       try {
         const s = await scope();
         const fmt = path.startsWith('rig/maps/') ? 'png' : 'svg';
         const result = await ai.recover(s, path, fmt);
+        requestId = result.r.id;
         raw = result.bytes ?? (await ai.result(s, result.job!, signal, job, fmt));
         rawFormat = fmt;
         if (!result.bytes) await ai.storeResult(s, result.r.id, raw, fmt);
@@ -1806,14 +1840,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
                   if (draft !== production || current || jobAbort || history.value !== path || !raw) return;
                   await readMap(await decodeCanvas(await draft.source()), raw);
                   if (draft !== production || current || jobAbort || history.value !== path) return;
-                  await draft.update({
-                    status: 'paused',
-                    partition: result.r.id,
-                    failedDrawing: undefined,
-                    result: '已选分区图，确认费用后继续。',
-                  });
-                  button('useRegions').hidden = true;
-                  await verify(true);
+                  await verify(true, { partition: result.r.id });
                 });
             }
           }
@@ -1826,8 +1853,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         job('已找回分层原稿，没有重新请求绘图。');
       } catch (error) {
         if (signal.aborted) job('已停止查找，没有重新请求绘图。');
-        else if (error instanceof ai.ArtworkIssue) job(error.message, undefined, error.diagnostic);
-        else job(message(error));
+        else if (error instanceof ai.ArtworkIssue) {
+          if (requestId && production) await settleDrawingFailure(production, requestId, error);
+          job(error.message, undefined, error.diagnostic);
+        } else job(message(error));
       } finally {
         jobAbort = undefined;
         button('stop').onclick = null;

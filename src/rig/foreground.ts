@@ -6,7 +6,7 @@ const tolerance = 8;
 
 export function subjectPixels(
   { width, height, data }: Pixels,
-  guide?: Uint8ClampedArray,
+  guide?: Uint8ClampedArray | { regions: Uint8Array },
 ): Uint8ClampedArray<ArrayBuffer> | null {
   const count = width * height;
   if (
@@ -32,14 +32,30 @@ export function subjectPixels(
   const edge: number[] = [];
   for (let x = 0; x < width; x++) edge.push(x, count - width + x);
   for (let y = 1; y < height - 1; y++) edge.push(y * width, (y + 1) * width - 1);
-  const median = (channel: number) =>
-    edge.map((p) => data[p * 4 + channel]).sort((a, b) => a - b)[edge.length >> 1];
-  const matte = [median(0), median(1), median(2)];
+  const coverage =
+    guide && ('regions' in guide ? guide.regions.length === count : guide.length === data.length)
+      ? guide
+      : undefined;
+  const present = (p: number) =>
+    coverage && ('regions' in coverage ? coverage.regions[p] !== 0 : coverage[4 * p + 3] >= 128);
+  const outside = coverage ? edge.filter((p) => !present(p)) : [];
+  const reference = outside.length > edge.length / 2 ? outside : edge;
+  const median = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1];
+  const matte = [0, 1, 2].map((c) => median(reference.map((p) => data[p * 4 + c])));
+  // A region guide gives us samples of the paper, even for a portrait
+  // that reaches the bottom edge. Measure small variations on the paper
+  // itself. Reject split backgrounds instead of expanding the colour key.
+  const noise = matte.map((value, c) => {
+    if (reference === edge) return 0;
+    const spread = median(reference.map((p) => Math.abs(data[p * 4 + c] - value)));
+    return spread <= tolerance ? 2 * spread : 0;
+  });
   const contrast = (i: number, rgba = data) =>
     Math.max(
-      Math.abs(rgba[i] - matte[0]),
-      Math.abs(rgba[i + 1] - matte[1]),
-      Math.abs(rgba[i + 2] - matte[2]),
+      0,
+      Math.abs(rgba[i] - matte[0]) - noise[0],
+      Math.abs(rgba[i + 1] - matte[1]) - noise[1],
+      Math.abs(rgba[i + 2] - matte[2]) - noise[2],
     );
   const plain = (p: number) => contrast(p * 4) <= tolerance / 2;
   const seeds = edge.filter(plain).length;
@@ -88,18 +104,19 @@ export function subjectPixels(
 
   // A guide can distinguish trapped background between strands or limbs
   // from painted highlights. Use its colours only with a matching silhouette.
-  if (guide && guide.length === data.length) {
+  if (coverage) {
+    const colourGuide = 'regions' in coverage ? undefined : coverage;
     let overlap = 0,
       union = 0;
     for (let i = 3; i < data.length; i += 4) {
-      const filled = guide[i] >= 128;
+      const filled = present(i >> 2);
       if (result[i] || filled) union++;
       if (result[i] && filled) overlap++;
     }
     if (overlap > union * 0.7) {
       const seen = new Uint8Array(count);
       const alignmentRadius = Math.min(5, Math.ceil(Math.min(width, height) / 320));
-      const supportsPaint = (p: number, radius: number) => {
+      const supportsPaint = (p: number, radius: number, guide: Uint8ClampedArray) => {
         const x = p % width,
           y = Math.floor(p / width);
         for (let v = Math.max(0, y - radius); v <= Math.min(height - 1, y + radius); v++) {
@@ -124,17 +141,20 @@ export function subjectPixels(
         for (let k = 0; k < end; k++) {
           const q = queue[k];
           if (contrast(q * 4) <= tolerance / 2) core++;
-          if (guide[q * 4 + 3] < 32) clear++;
+          if (colourGuide ? colourGuide[q * 4 + 3] < 32 : !present(q)) clear++;
           adjacent(q, collect);
         }
         // For an opaque guide, allow only small gaps. The guide often
         // fills those gaps with adjoining hair or fabric.
         if (core < Math.max(3, end / 6)) continue;
-        if (clear < end / 2 && (end < 10 || end > overlap / 200)) continue;
+        // Flat selection colours are not paint. Only open a component
+        // when both its original pigment and its label indicate paper.
+        if (clear < end / 2 && (!colourGuide || end < 10 || end > overlap / 200)) continue;
         // In a clear opening a wider search can cross the outline and
         // mistake nearby skin or fabric for paint inside the opening.
         const radius = clear >= end * 0.95 ? Math.min(2, alignmentRadius) : alignmentRadius;
-        if (queue.subarray(0, end).some((q) => supportsPaint(q, radius))) continue;
+        if (colourGuide && queue.subarray(0, end).some((q) => supportsPaint(q, radius, colourGuide)))
+          continue;
         for (let k = 0; k < end; k++) {
           const q = queue[k];
           if (contrast(q * 4) <= tolerance) result.fill(0, q * 4, q * 4 + 4);

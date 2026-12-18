@@ -33,6 +33,32 @@ function failureMessage(error: unknown) {
   switch (reasonCode(error)) {
     case 'sdk-local-app-input-invalid':
       return '这一步的制作记录或图片引用无效，请核对当前进度。';
+    case 'ai-input-invalid': {
+      const d = (
+        error as {
+          diagnostic?: { layer?: string; upstreamStatus?: number; field?: string; upstreamMessage?: string };
+        }
+      ).diagnostic;
+      if (d?.layer === 'upstream_or_engine') {
+        const raw = typeof d.upstreamMessage === 'string' ? d.upstreamMessage : '';
+        const part = /too many states|too complex|too many.*(tools|function)|schema.*complex/i.test(raw)
+          ? '工具参数过于复杂'
+          : /thought.?signature/i.test(raw)
+            ? '无法核对上一步的签名'
+            : /function.*declar|tool.?config|tools\[|parameters.?json.?schema/i.test(raw)
+              ? '工具声明未被接受'
+              : /tool.?call|function.?call|function.?response|turns?/i.test(raw)
+                ? '调用记录未被接受'
+                : '输入未被接受';
+        const http =
+          Number.isInteger(d.upstreamStatus) && d.upstreamStatus! >= 400 && d.upstreamStatus! <= 599
+            ? '（HTTP ' + d.upstreamStatus + '）'
+            : '';
+        return '模型服务拒绝了这一步' + http + '。' + part + '。上个候选已保留。';
+      }
+      if (d?.layer === 'custody_or_input') return '图片或制作记录未通过校验，请检查输入。';
+      return '制作请求未通过输入校验，本步没有修改工程。';
+    }
     case 'ai-config-revision-conflict':
       return modelChanged;
     case 'ai-text-behavior-unsupported':
@@ -49,6 +75,8 @@ function failureMessage(error: unknown) {
       }
       return '制作模型没有返回可用结果，未执行本步。请在 Nimi 中核对用量。';
     }
+    case 'operation-timeout':
+    case 'timeout':
     case 'ai-provider-timeout':
       return '等待制作模型超时。这一步可能已经计费，请在 Nimi 中核对。';
     case 'ai-tool-call-invalid':
@@ -237,7 +265,10 @@ async function transcript(
     for (const part of message.content) {
       if (part.type === 'text') {
         if (message.role === 'user' && part.text) parts.push({ type: 'text', text: part.text });
-      } else if (message === original || message === latest) {
+      } else if (
+        message === latest ||
+        (message === original && !parts.some((p) => p.type === 'artifact-ref'))
+      ) {
         const image = await attach(part);
         if (image) parts.push(image);
       }
@@ -350,7 +381,10 @@ export function createDirector(
         .catch(async (error) => {
           // A rejected response has a known end, but not necessarily usage.
           // Timeouts and lost receipts must stay pending. No automatic retry.
-          if (!signal.aborted && reasonCode(error) === 'ai-output-invalid') {
+          if (
+            !signal.aborted &&
+            ['ai-input-invalid', 'ai-output-invalid', 'ai-tool-call-invalid'].includes(reasonCode(error))
+          ) {
             await afterCall(undefined, signal).catch((e) => {
               throw new DirectorIssue(e.message);
             });

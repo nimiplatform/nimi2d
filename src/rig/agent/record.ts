@@ -45,6 +45,8 @@ const receipt = z.strictObject({
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export type Change = (r: Receipt) => void;
+export type ReviewSource = 'candidate' | { partition: string };
+export const reviewLimit = { maxCalls: 6, maxDrawings: 0 };
 
 export async function listProductions(scope: NimiAppScope) {
   const list = await new Archive(scope.client.storage.assets).list(index);
@@ -137,6 +139,32 @@ export class Production {
     const data = receipt.parse(JSON.parse(new TextDecoder().decode(bytes)));
     if (data.id !== id) throw new Error('制作任务与存档不匹配。');
     return new Production(scope, data, onChange, digest);
+  }
+  // A review starts from confirmed local materials. It never replays the
+  // interrupted submission or writes to the author's previous project.
+  async reviewFrom(source: ReviewSource, choice: Parameters<typeof Production.start>[3], onChange: Change) {
+    const r = this.current;
+    const [original, take] = await Promise.all([
+      this.source(),
+      source === 'candidate' ? this.draft() : undefined,
+    ]);
+    if (source === 'candidate' && (!r.candidate?.fitted || !take))
+      throw new Error('没有已贴合原画的候选可供检查。');
+    const job = await Production.start(
+      this.scope,
+      new File([original], r.name + '.png', { type: 'image/png' }),
+      r.intent,
+      choice,
+      reviewLimit,
+      onChange,
+    );
+    if (source !== 'candidate') await job.update({ partition: source.partition });
+    else if (take)
+      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, {
+        guide: r.guide,
+        needsFace: r.needsFace,
+      });
+    return job;
   }
   async source() {
     const entry = await this.archive.read(base(this.current.id) + 'source.png');

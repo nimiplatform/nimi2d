@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { subjectPixels } from '../../src/rig/foreground';
 import {
   mapLabels,
   maskBrief,
@@ -35,6 +36,55 @@ function strips(palette = [black, red, green, blue], shift = 0) {
   }
   return { map: { width, height, data, colorSpace: 'srgb' as const }, ink };
 }
+
+test('matching paper inside an arm opens only where the colour map also shows empty space', () => {
+  const { map, ink } = strips();
+  const paper = [233, 207, 195, 255];
+  const paint = ink.slice();
+  for (let p = 0; p < width * height; p++) if (!paint[p * 4 + 3]) paint.set(paper, p * 4);
+  for (let y = 16; y <= 25; y++)
+    for (let x = 13; x < 20; x++) {
+      // A genuine hole, then pale material of the same colour, then a dark buckle
+      // that the guide mistook for a hole. Only the first should be removed.
+      paint.set(paper, 4 * at(x, y));
+      map.data.set(rgba(black), 4 * at(x, y));
+      paint.set(paper, 4 * at(x + 16, y));
+      map.data.set(rgba(black), 4 * at(x + 32, y));
+    }
+  const source = { width, height, data: paint };
+  const edge = subjectPixels(source)!;
+  assert.equal(edge[4 * at(16, 20) + 3], 255);
+  const result = resolveMap(map, edge, source);
+  assert.equal(result.labels[at(16, 20)], 0);
+  assert.equal(result.ink[4 * at(16, 20) + 3], 0);
+  for (const x of [32, 48]) {
+    const start = 4 * at(x, 20);
+    assert.ok(result.labels[at(x, 20)]);
+    assert.deepEqual(result.ink.slice(start, start + 4), paint.slice(start, start + 4));
+  }
+  assert.equal(paint[4 * at(16, 20) + 3], 255);
+});
+
+test('a gradual paper variation is measured outside the guide, while a wrong guide still fails', () => {
+  const { map, ink } = strips();
+  const data = ink.slice();
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      if (!data[4 * at(x, y) + 3])
+        data.set([190 + Math.floor(x / 5), 204 + Math.floor(y / 5), 170 + ((x + y) % 12), 255], 4 * at(x, y));
+    }
+  const original = { width, height, data };
+  const resolved = resolveMap(map, data, original);
+  assert.equal(resolved.boxes.length, 3);
+  assert.equal(resolved.missed, 0);
+  assert.equal(resolved.labels[at(69, 14)], 0);
+  assert.deepEqual(
+    resolved.ink.slice(at(16, 19) * 4, at(17, 19) * 4),
+    ink.slice(at(16, 19) * 4, at(17, 19) * 4),
+  );
+  const shifted = strips([black, red, green, blue], 14);
+  assert.throws(() => resolveMap(shifted.map, data, original), /轮廓/);
+});
 
 test('the plan needs a face and body and provides distinct labels even at the maximum size', () => {
   const parts = Array.from({ length: 16 }, (_, i) => ({

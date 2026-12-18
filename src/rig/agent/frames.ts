@@ -110,6 +110,7 @@ export async function filmstrip(
   focus: Focus,
   times: number[],
   layers?: string[],
+  bounds?: [number, number, number, number],
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (
     times.length < 3 ||
@@ -148,8 +149,21 @@ export async function filmstrip(
   try {
     stage.load(layers ? isolate(figure, new Set(layers)) : figure);
     stage.focus(focus === 'face' ? 'face' : 'all');
-    const crop =
-      focus === 'chest'
+    const region = () => {
+      const [x, y, w, h] = bounds!;
+      const pad = Math.max(w, h) * 0.35;
+      const { page } = figure;
+      const { span, x: left, y: top } = stage.view;
+      return {
+        x: ((x - pad) / page.w - left) / span,
+        y: ((y - pad) / page.h - top) / span,
+        w: (w + 2 * pad) / page.w / span,
+        h: (h + 2 * pad) / page.h / span,
+      };
+    };
+    const crop = bounds
+      ? region()
+      : focus === 'chest'
         ? chestBounds(figure, poses, stage.view)
         : focus === 'face'
           ? faceBounds(figure, stage.view)

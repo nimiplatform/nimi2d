@@ -196,7 +196,7 @@ function waiting(job: ArtworkJob) {
 // Provider detail, upstream messages and identifiers can contain private inputs.
 // Only known SDK reason tokens and numeric HTTP statuses belong in diagnostics.
 const remedies: Record<string, string> = {
-  'ai-provider-rate-limited': '绘图服务暂时限流，请稍后再查看原请求。',
+  'ai-provider-rate-limited': '绘图服务暂时限流，请核对用量后再决定是否继续。',
   'ai-provider-unavailable': '绘图服务暂不可用，请检查模型连接。',
   'ai-provider-auth-failed': '绘图服务认证失败，请在 Nimi 中检查模型凭据。',
   'ai-model-not-ready': '绘图模型尚未就绪，请在 Nimi 中检查模型状态。',
@@ -210,6 +210,7 @@ export class ArtworkIssue extends Error {
     message: string,
     readonly diagnostic: string,
     readonly invalidOutput = false,
+    readonly terminal?: 'failed' | 'canceled',
   ) {
     super(message);
   }
@@ -218,12 +219,21 @@ function jobIssue(job: ArtworkJob, message?: string) {
   const reason = Object.hasOwn(remedies, job.reasonCode) ? job.reasonCode : '';
   const status = job.diagnostic?.upstreamStatus;
   const http = status && Number.isInteger(status) && status >= 100 && status <= 599 ? 'HTTP ' + status : '';
+  // A timeout, lost acknowledgement or damaged download cannot settle
+  // the paid request. Only the original service job can establish failure.
+  let terminal: ArtworkIssue['terminal'];
+  if (job.jobId && job.interruption?.resubmitDisposition !== 'outcome-uncertain') {
+    if (job.status === 'failed') terminal = 'failed';
+    if (job.status === 'canceled' && (job.stopOutcome === 'confirmed' || job.stopOutcome === 'not-dispatched'))
+      terminal = 'canceled';
+  }
   return new ArtworkIssue(
     message ??
       remedies[reason] ??
       (job.status === 'timeout' ? '分层超时，请先查找原请求。' : '分层失败，请检查绘图模型和参考图。'),
     [job.status, reason, http].filter(Boolean).join(' · '),
-    job.status === 'failed' && job.reasonCode === 'ai-output-invalid',
+    terminal === 'failed' && job.reasonCode === 'ai-output-invalid',
+    terminal,
   );
 }
 
@@ -239,17 +249,36 @@ function stopMessage(job: ArtworkJob) {
 
 // Only an explicit stop reaches this path. If the submit receipt was
 // lost, resolve the persisted identity without issuing a second request.
-export async function cancelArtwork(scope: NimiAppScope, submissionId: string, known?: ArtworkJob) {
+export async function cancelArtwork(
+  scope: NimiAppScope,
+  submissionId: string,
+  known?: ArtworkJob,
+  settle?: (issue: ArtworkIssue) => Promise<unknown>,
+) {
   const jobs = scope.client.ai.scenarioJobs;
+  let job: ArtworkJob;
   try {
     scope.signal.throwIfAborted();
-    const job = known ?? (await jobs.lookupSubmission(submissionId)).job;
-    if (!pending(job) || !job.jobId) return stopMessage(job);
-    scope.signal.throwIfAborted();
-    return stopMessage((await jobs.cancel(job.jobId, 'Stopped artwork generation')).job);
+    job = known ?? (await jobs.lookupSubmission(submissionId)).job;
+    if (pending(job) && job.jobId) {
+      scope.signal.throwIfAborted();
+      const id = job.jobId;
+      job = (await jobs.cancel(id, 'Stopped artwork generation')).job;
+      if (job.jobId !== id) return unconfirmed;
+    }
   } catch {
     return unconfirmed;
   }
+  const issue = jobIssue(job, job.status === 'canceled' ? stopMessage(job) : undefined);
+  if (issue.terminal && settle) {
+    scope.signal.throwIfAborted();
+    try {
+      await settle(issue);
+    } catch {
+      return issue.message + ' 本机记录未确认保存，请重新打开核对。';
+    }
+  }
+  return issue.terminal ? issue.message : stopMessage(job);
 }
 
 export async function result(

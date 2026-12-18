@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
+import { draw, settleDrawingFailure } from '../../src/rig/agent/artwork';
+import { Production } from '../../src/rig/agent/record';
+import { productionTools } from '../../src/rig/agent/tools';
 import {
   cancelArtwork,
   ArtworkIssue,
@@ -24,8 +29,11 @@ function scenario() {
     client: {
       storage: {
         assets: {
-          async write({ relativePath, body }: { relativePath: string; body: Uint8Array<ArrayBuffer> }) {
-            if (files.has(relativePath)) throw new Error('already exists');
+          async write({ relativePath, body, expectedSha256 }: {
+            relativePath: string; body: Uint8Array<ArrayBuffer>; expectedSha256?: string;
+          }) {
+            const prior = files.get(relativePath);
+            if ((prior && 'sha256:' + await sha256(prior)) !== expectedSha256) throw new Error('concurrent edit');
             files.set(relativePath, body);
             writes.push('saved');
             return { sha256: 'sha256:' + (await sha256(body)) };
@@ -162,7 +170,7 @@ test('an explicit stop after loss of the submit receipt looks up that request an
           },
           async cancel(id: string) {
             calls.push('stop ' + id);
-            return { job: { status: 'canceled', stopOutcome: 'confirmed' } };
+            return { job: { jobId: id, status: 'canceled', stopOutcome: 'confirmed' } };
           },
         },
       },
@@ -269,15 +277,20 @@ test('reports actual stages and intermediate progress without inventing a percen
   const { scope, writes } = scenario();
   const calls: string[] = [],
     seen: string[] = [];
-  const job = (status: string, percent = 0, step = 0, total = 0) =>
-    ({
-      jobId: 'original',
-      status,
-      progressPercent: percent,
-      progressCurrentStep: step,
-      progressTotalSteps: total,
-      artifacts: [{ artifactId: 'vector', mimeType: 'image/svg+xml', artifactRole: 'primary' }],
-    }) as ArtworkJob;
+  const job = (status: ArtworkJob['status'], percent = 0, step = 0, total = 0): ArtworkJob => ({
+    jobId: 'original',
+    scenarioType: 'image-generate',
+    status,
+    progressPercent: percent,
+    progressCurrentStep: step,
+    progressTotalSteps: total,
+    reasonCode: '', reasonDetail: '', traceId: 'test', createdAt: null, updatedAt: null,
+    artifacts: status === 'completed' ? [{
+      artifactId: 'vector', mimeType: 'image/svg+xml', artifactRole: 'primary',
+      bytes: new Uint8Array(), sizeBytes: 6, sha256: '', width: 0, height: 0,
+      sampleRateHz: 0, channels: 0, durationMs: 0,
+    }] : [],
+  });
   Object.assign(scope.client.ai.scenarioJobs, {
     async subscribe(id: string) {
       calls.push('watch ' + id);
@@ -386,4 +399,149 @@ test('a closed or mismatched stream cannot reuse a different receipt or submit a
     assert.deepEqual(writes, ['subscribe mine', 'get mine', 'detach']);
     assert.deepEqual(seen, ['正在分层…']);
   }
+});
+
+async function production() {
+  const { scope, writes } = scenario();
+  const choice = await describe(scope);
+  const job = await Production.start(scope, new File(['source'], 'role.png'), '保持神态', {
+    director: { provider: 'test', revision: '1' }, illustrator: choice,
+  }, { maxCalls: 5, maxDrawings: 2 }, () => {});
+  const candidate = { number: 1, fitted: true, digest: 'sha256:' + 'a'.repeat(64) };
+  await job.update({ candidate, checked: 1, calls: 2 });
+  const reopen = () => Production.read(scope, job.current.id, () => {});
+  const page = { width: 320, height: 480 } as HTMLCanvasElement;
+  const paint = (p: Production) => draw(p, 17, page, choice, '根据原画分层', scope.signal, () => {});
+  return { scope, job, choice, writes, candidate, reopen, page, paint };
+}
+
+const failed = {
+  jobId: 'first', status: 'failed', reasonCode: 'ai-provider-unavailable',
+  submissionOutcome: 'unknown', reasonDetail: 'private provider details',
+} as ArtworkJob;
+
+test('a confirmed service failure ends the active tool and preserves its budget and prior take', async () => {
+  const { scope, job, choice, page, writes, reopen, candidate } = await production();
+  Object.assign(scope.client.ai.scenarioJobs, {
+    async submit() {
+      writes.push('submit');
+      return { job: { status: 'queued', jobId: failed.jobId } };
+    },
+    async subscribe() { return { cancel: async () => {} }; },
+    async get() { return { job: failed }; },
+  });
+  const tool = productionTools(job, page, choice, scope.signal, () => {}, () => false)
+    .snapshot().tools().find((t) => t.tool.name === 'draw_layers')!.tool;
+  const outcome = await tool.execute({ reason: '分层', plan: '保持原有构图和眼神，补全遮挡区域的手臂、袖口和衣领。' },
+    { taskId: 17 } as ToolExecutionApi, BACKGROUND_CONTEXT);
+  assert.equal(outcome.control?.terminate, true);
+  assert.ok(outcome.isError);
+  const { current } = await reopen();
+  assert.equal(current.painting, undefined);
+  assert.equal(current.status, 'paused');
+  assert.match(current.result, /暂不可用/);
+  assert.equal(current.steps.length, 1);
+  assert.doesNotMatch(JSON.stringify([current, outcome]), /private|回执不明/);
+  assert.deepEqual(current.candidate, candidate);
+  assert.equal(current.checked, 1);
+  assert.equal(current.calls, 2);
+  assert.equal(current.drawings, 1);
+  assert.equal(writes.filter((s) => s === 'submit').length, 1);
+});
+
+test('lost acknowledgement, pending work, damaged download and unconfirmed cancellation leave the request open', async () => {
+  const { job, scope, paint, writes, reopen } = await production();
+  await assert.rejects(paint(job), /receipt lost/);
+  const pending = job.current.painting!;
+  const issueFor = (j: ArtworkJob) => result(scope, j, scope.signal, () => {}).catch((error: unknown) => error);
+  for (const j of [
+    { ...failed, status: 'timeout', reasonCode: 'ai-provider-timeout' },
+    { ...failed, interruption: { cause: 'runtime-restart', resubmitDisposition: 'outcome-uncertain' } },
+    { ...failed, status: 'canceled', stopOutcome: 'unconfirmed' },
+    { ...failed, status: 'completed', artifacts: [{ mimeType: 'image/png', artifactRole: 'preview' }] },
+  ] as ArtworkJob[]) {
+    const issue = await issueFor(j);
+    assert.ok(issue instanceof ArtworkIssue);
+    assert.equal(await settleDrawingFailure(job, pending.request, issue), false);
+  }
+  assert.equal(await settleDrawingFailure(job, pending.request, new Error('failed')), false);
+  const issue = await issueFor(failed);
+  assert.equal(await settleDrawingFailure(job, crypto.randomUUID(), issue), false);
+  assert.deepEqual((await reopen()).current.painting, pending);
+  assert.equal(await settleDrawingFailure(job, pending.request, issue), true);
+  assert.equal(await settleDrawingFailure(job, pending.request, issue), false);
+  const { current } = await reopen();
+  assert.equal(current.painting, undefined);
+  assert.equal(current.steps.length, 1);
+  assert.equal(current.drawings, 1);
+  assert.equal(writes.filter((s) => s === 'submit').length, 1);
+});
+
+test('recovering the original failed request keeps a format rejection distinct from service unavailability', async () => {
+  for (const invalid of [true, false]) {
+    const { job, scope, paint, writes, reopen, candidate } = await production();
+    await assert.rejects(paint(job), /receipt lost/);
+    const id = job.current.painting!.request;
+    const seen: string[] = [];
+    Object.assign(scope.client.ai.scenarioJobs, {
+      async lookupSubmission(request: string) {
+        seen.push(request);
+        return { job: invalid ? { ...failed, reasonCode: 'ai-output-invalid' } : failed };
+      },
+    });
+    const active = await reopen();
+    await assert.rejects(paint(active), (e) =>
+      e instanceof ArtworkIssue && e.terminal === 'failed' && e.invalidOutput === invalid);
+    const { current } = await reopen();
+    assert.deepEqual(seen, [id]);
+    assert.equal(current.painting, undefined);
+    assert.equal(current.failedDrawing, invalid ? 'svg' : undefined);
+    assert.equal(current.status, invalid ? 'working' : 'paused');
+    assert.equal(current.drawings, 1);
+    assert.deepEqual(current.candidate, candidate);
+    assert.equal(writes.filter((s) => s === 'submit').length, 1);
+  }
+});
+
+test('stop settles only the exact job on a confirmed cancellation and never starts new work', async () => {
+  const { job, scope, paint, writes, reopen, candidate } = await production();
+  await assert.rejects(paint(job), /receipt lost/);
+  const pending = job.current.painting!;
+  const stop = () => cancelArtwork(scope, pending.request, undefined,
+    (issue) => settleDrawingFailure(job, pending.request, issue));
+  for (const [jobId, stopOutcome] of [['other', 'confirmed'], ['first', 'unconfirmed'], ['first', 'confirmed']]) {
+    Object.assign(scope.client.ai.scenarioJobs, {
+      async lookupSubmission() { return { job: { jobId: 'first', status: 'running' } }; },
+      async cancel() { return { job: { jobId, status: 'canceled', stopOutcome } }; },
+    });
+    const message = await stop();
+    const { current } = await reopen();
+    if (jobId === 'first' && stopOutcome === 'confirmed') {
+      assert.match(message, /确认取消/);
+      assert.equal(current.painting, undefined);
+      assert.equal(current.status, 'paused');
+      assert.equal(current.result, message);
+    } else {
+      assert.match(message, /未获确认/);
+      assert.deepEqual(current.painting, pending);
+    }
+    assert.deepEqual(current.candidate, candidate);
+    assert.equal(current.drawings, 1);
+  }
+  assert.equal(writes.filter((s) => s === 'submit').length, 1);
+});
+
+test('a late failure cannot clear a concurrent revision or manufacture a new request', async () => {
+  const { scope, job, paint, reopen, writes } = await production();
+  await assert.rejects(paint(job), /receipt lost/);
+  const next = await reopen();
+  await next.update({ result: '作者已接手' });
+  const request = job.current.painting!.request;
+  const issue = await result(scope, failed, scope.signal, () => {}).catch((error: unknown) => error);
+  await assert.rejects(settleDrawingFailure(job, request, issue), /重新打开/);
+  const { current } = await reopen();
+  assert.equal(current.result, '作者已接手');
+  assert.equal(current.painting?.request, request);
+  assert.equal(current.steps.length, 0);
+  assert.equal(writes.filter((s) => s === 'submit').length, 1);
 });

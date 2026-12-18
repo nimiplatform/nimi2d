@@ -35,6 +35,25 @@ export function pngPreview(source: HTMLCanvasElement) {
   };
 }
 
+// Direct submission, a recovered job and an explicit stop must all close
+// only their own request. Keep the last draft and the charged attempt count.
+export async function settleDrawingFailure(job: Production, requestId: string, error: unknown) {
+  const pending = job.current.painting;
+  if (!pending || pending.request !== requestId || !(error instanceof drawing.ArtworkIssue) || !error.terminal)
+    return false;
+  const format = pending.map ? 'png' : 'svg';
+  const label = error.invalidOutput
+    ? (pending.map ? '绘图服务未返回有效分区图' : '绘图服务未返回有效分层稿')
+    : error.message;
+  await job.update({
+    painting: undefined,
+    ...(error.invalidOutput ? { failedDrawing: format } : { status: 'paused', result: label }),
+    steps: [...job.current.steps, { task: pending.task, label, time: Date.now() }],
+  });
+  job.halted = '';
+  return true;
+}
+
 export async function draw(
   job: Production,
   task: number,
@@ -50,7 +69,7 @@ export async function draw(
   if (pending && task !== pending.task) throw new Error('上一份分层仍待核对。请先找回原请求。');
   const map = pending ? pending.map : typeof plan === 'string' ? undefined : plan;
   const format = map ? 'png' : 'svg';
-  let id: string, bytes: Uint8Array<ArrayBuffer>;
+  let id: string | undefined, bytes: Uint8Array<ArrayBuffer>;
   try {
     if (pending) {
       id = pending.request;
@@ -79,22 +98,7 @@ export async function draw(
       bytes = await drawing.result(scope, result.job, signal, progress, format);
     }
   } catch (err) {
-    // A confirmed terminal invalid output can inform a different method.
-    // A missing receipt is never treated as permission to try again.
-    if (err instanceof drawing.ArtworkIssue && err.invalidOutput && job.current.painting?.task === task) {
-      await job.update({
-        painting: undefined,
-        failedDrawing: format,
-        steps: [
-          ...current.steps,
-          {
-            task,
-            label: format === 'svg' ? '绘图服务未返回有效分层稿' : '绘图服务未返回有效分区图',
-            time: Date.now(),
-          },
-        ],
-      });
-    }
+    if (id) await settleDrawingFailure(job, id, err);
     throw err;
   }
   signal.throwIfAborted();
