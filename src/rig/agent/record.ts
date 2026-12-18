@@ -10,6 +10,15 @@ const receiptPath = (id: string) => index + id + '.json';
 const base = (id: string) => 'rig/production/' + id + '/';
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const count = z.int().nonnegative();
+const timing = z.strictObject({
+  step: z.int().positive(),
+  mode: z.enum(['stream', 'execute']),
+  phase: z.enum(['completed', 'failed', 'aborted']),
+  elapsedMs: count,
+  firstMs: count.optional(),
+  traceId: z.string().max(512).optional(),
+});
+export type ModelTime = z.infer<typeof timing>;
 const receipt = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1).max(240),
@@ -25,6 +34,7 @@ const receipt = z.strictObject({
   inputTokens: count,
   outputTokens: count,
   missingUsage: count.optional(),
+  timings: z.array(timing).optional(),
   maxCalls: z.int().min(1),
   maxDrawings: count,
   restoreOnly: z.literal(true).optional(),
@@ -222,6 +232,20 @@ export class Production {
     const entry = await this.archive.read(base(this.current.id) + 'source.png');
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');
     return new Blob([entry.bytes], { type: 'image/png' });
+  }
+  async reserveDecision(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const { calls, waiting, painting, maxCalls } = this.current;
+    if (this.halted) throw new Error(this.halted);
+    if (waiting) throw new Error('上一次模型请求的回执不明。请核对用量后决定是否继续。');
+    if (painting) throw new Error('绘图回执待核对，先找回原请求。');
+    if (calls >= maxCalls) throw new Error('本次制作次数已用完。可打开已有候选。');
+    await this.update({ calls: calls + 1, waiting: true });
+    // Only this pre-dispatch interval is certain to have made no request.
+    if (signal.aborted) {
+      await this.update({ calls, waiting: false });
+      signal.throwIfAborted();
+    }
   }
   async update(patch: Partial<Receipt>) {
     this.scope.signal.throwIfAborted();

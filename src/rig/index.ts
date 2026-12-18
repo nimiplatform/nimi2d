@@ -1452,13 +1452,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ? text.slice('需要检查 · '.length).split('。').filter(Boolean)
       : [];
     const compact = warnings.length > 2;
-    el('job').textContent = compact ? '需要检查 · ' + warnings[0] + '。' : text;
+    el('job').textContent = compact ? '请先核对这份候选的动作和细节。' : text;
     const details = el<HTMLDetailsElement>('jobDetails');
     details.hidden = !diagnostic && !compact;
     details.querySelector('summary')!.textContent = compact
       ? '全部 ' + warnings.length + ' 条检查意见'
       : '查看诊断';
-    details.open = false;
+    details.open = compact;
     el('jobReason').textContent = compact ? warnings.map((w) => '· ' + w).join('\n') : (diagnostic ?? '');
   }
   function outcome(r: Receipt) {
@@ -1633,7 +1633,29 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       ' 次' +
       (tokens ? ' · 已报告 ' + tokens.toLocaleString() + ' 个文本模型 token' : '') +
       (r.missingUsage ? ' · ' + r.missingUsage + ' 次未返回用量' : '');
-    el('steps').hidden = !r.steps.length;
+    el('steps').hidden = !r.steps.length && !r.timings?.length;
+    el('timing').hidden = !r.timings?.length;
+    el('callTimes').replaceChildren(
+      ...(r.timings ?? []).map((t) => {
+        const row = document.createElement('p');
+        const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' 秒';
+        row.textContent = [
+          '第 ' + t.step + ' 步',
+          t.mode === 'stream' ? '流式' : '同步',
+          t.firstMs === undefined ? '' : '首次返回 ' + seconds(t.firstMs),
+          (t.phase === 'completed' ? '完成 ' : t.phase === 'failed' ? '未完成 ' : '已停止 ') +
+            seconds(t.elapsedMs),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        if (t.traceId) {
+          const code = document.createElement('code');
+          code.textContent = t.traceId;
+          row.append(document.createElement('br'), code);
+        }
+        return row;
+      }),
+    );
     el('timeline').replaceChildren(
       ...r.steps.map((step) => {
         const li = document.createElement('li');

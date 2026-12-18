@@ -11,7 +11,7 @@ import { filmstrip, playback, reviewMotion, type Preview } from './frames';
 import { inspectSeams } from './seams';
 import { inspectUnderlap } from './underlap';
 import { lastMarks, faceDetail } from './portrait';
-import type { Production } from './record';
+import type { ModelTime, Production } from './record';
 
 export async function choices(scope: NimiAppScope) {
   const [director, illustrator] = await Promise.all([describeDirector(scope), describe(scope)]);
@@ -76,31 +76,40 @@ export async function produce(job: Production, config: Choices, { signal, pause,
     state = job.current;
   }
   const registry = productionTools(job, source, config.illustrator, signal, progress, pause, show);
+  let firstMs: number | undefined;
+  let timing: ModelTime | undefined;
+  const timings = () => (timing ? [...(job.current.timings ?? []), timing] : job.current.timings);
   const { models, model } = createDirector(
     job.scope,
     config.director,
     async (step) => {
-      step.throwIfAborted();
-      signal.throwIfAborted();
-      const r = job.current;
-      if (job.halted) throw new Error(job.halted);
-      if (r.waiting) throw new Error('上一次模型请求的回执不明。请核对用量后决定是否继续。');
-      if (r.painting) throw new Error('绘图回执待核对，先找回原请求。');
       if (pause()) throw new Error('已暂停制作。');
-      if (r.calls >= r.maxCalls) throw new Error('本次制作次数已用完。可打开已有候选。');
-      await job.update({ calls: r.calls + 1, waiting: true });
-      progress(r.candidate ? '正在对照原画检查动作…' : '正在看原画，安排图层和遮挡…');
+      await job.reserveDecision(AbortSignal.any([step, signal]));
+      progress(job.current.candidate ? '正在对照原画检查动作…' : '正在看原画，安排图层和遮挡…');
     },
     async (usage) => {
       const r = job.current;
       await job.update({
         waiting: false,
+        timings: timings(),
         inputTokens: r.inputTokens + (usage?.input ?? 0),
         outputTokens: r.outputTokens + (usage?.output ?? 0),
         missingUsage: usage ? r.missingUsage : (r.missingUsage ?? 0) + 1,
       });
+      timing = undefined;
     },
     (name) => available(job, name, config.illustrator),
+    ({ phase, mode, elapsedMs, traceId }) => {
+      if (phase === 'started') {
+        firstMs = undefined;
+        timing = undefined;
+      } else if (phase === 'first') {
+        firstMs = elapsedMs;
+        progress('已收到部分回复，正在等完整的制作指令…');
+      } else {
+        timing = { step: job.current.calls, mode, phase, elapsedMs, firstMs, traceId };
+      }
+    },
   );
 
   const storage = await openJournal(job.scope.client.storage.assets, state.id, !!state.submission);
@@ -206,7 +215,7 @@ export async function produce(job: Production, config: Choices, { signal, pause,
                 : settled.status === 'unanswered' && failure?.reason === 'model_error'
                   ? failure.detail?.slice(0, 260) || '模型未能完成这一步。'
                   : '模型未提交完成的作品，已保留上一步。';
-        await job.update({ status: 'paused', result: message });
+        await job.update({ status: 'paused', result: message, timings: timings() });
       }
     } finally {
       signal.removeEventListener('abort', stop);

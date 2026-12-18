@@ -177,7 +177,10 @@ export const layout = `
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
     <button id="adopt" class="primary" hidden>打开候选工程</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
-    <details id="steps" hidden><summary>查看制作过程</summary><ol id="timeline"></ol></details>
+    <details id="steps" hidden><summary>查看制作过程</summary>
+      <ol id="timeline"></ol>
+      <details id="timing" hidden><summary>模型耗时</summary><div id="callTimes"></div></details>
+    </details>
     <details id="takes"><summary>制作记录</summary>
       <select id="runs" aria-label="制作记录"></select>
       <button id="retrieve">查看已保存进度</button>

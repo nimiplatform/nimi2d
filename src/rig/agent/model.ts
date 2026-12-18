@@ -18,6 +18,9 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { compile } from '@earendil-works/pi-schema';
+import { requestTurn, type DirectorObservation } from './model-stream';
+
+export type { DirectorObservation } from './model-stream';
 
 const slotId = 'director';
 class DirectorIssue extends Error {}
@@ -28,8 +31,41 @@ function reasonCode(error: unknown) {
   return typeof code === 'string' ? code.toLowerCase().replaceAll('_', '-') : '';
 }
 
+function disposition(error: unknown) {
+  const e = error as { interruption?: { resubmitDisposition?: string }; actionHint?: string } | undefined;
+  if (
+    e?.interruption?.resubmitDisposition === 'outcome-uncertain' ||
+    e?.actionHint === 'confirm_outcome_and_charges_before_new_request' ||
+    e?.actionHint === 'confirm_local_execution_before_new_request'
+  )
+    return 'unknown';
+  if (
+    e?.interruption?.resubmitDisposition === 'caller-may-resubmit' ||
+    e?.actionHint === 'resubmit_request' ||
+    [
+      'sdk-local-app-input-invalid',
+      'ai-input-invalid',
+      'ai-output-invalid',
+      'ai-tool-call-invalid',
+      'ai-provider-auth-failed',
+      'ai-provider-rate-limited',
+      'ai-config-revision-conflict',
+      'ai-text-behavior-unsupported',
+      'ai-media-option-unsupported',
+      'ai-content-filter-blocked',
+    ].includes(reasonCode(error))
+  )
+    return 'rejected';
+  return 'unknown';
+}
+
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
+  if (disposition(error) === 'unknown') {
+    return ['operation-timeout', 'timeout', 'ai-provider-timeout'].includes(reasonCode(error))
+      ? '等待制作模型超时。这一步可能已经计费，请在 Nimi 中核对。'
+      : '未收到完整的制作回执。工程未改动，仍可能计费，请在 Nimi 中核对。';
+  }
   switch (reasonCode(error)) {
     case 'sdk-local-app-input-invalid':
       return '这一步的制作记录或图片引用无效，请核对当前进度。';
@@ -75,10 +111,6 @@ function failureMessage(error: unknown) {
       }
       return '制作模型没有返回可用结果，未执行本步。请在 Nimi 中核对用量。';
     }
-    case 'operation-timeout':
-    case 'timeout':
-    case 'ai-provider-timeout':
-      return '等待制作模型超时。这一步可能已经计费，请在 Nimi 中核对。';
     case 'ai-tool-call-invalid':
       return '模型给出的工具操作无效，本步未执行。请从上一步继续。';
     case 'ai-provider-rate-limited':
@@ -119,8 +151,10 @@ export async function describeDirector(scope: NimiAppScope) {
     throw new DirectorIssue('当前模型无法对比原画和试作图。请选择支持多张 PNG 图片的模型。');
   const tools = profile.detail.text.toolUse;
   const modes = tools?.supportedToolChoiceModes;
+  const stream = profile.detail.text.supportsStreaming && tools?.supportsStream;
   if (
-    !tools?.supportsSync ||
+    !tools ||
+    (!tools.supportsSync && !stream) ||
     !tools.supportsSingleCall ||
     !tools.supportsToolResultRoundTrip ||
     !tools.supportedToolSpecKinds.includes('function') ||
@@ -147,11 +181,39 @@ export async function describeDirector(scope: NimiAppScope) {
     },
     toolChoice: modes.includes('required') ? ('required' as const) : ('auto' as const),
     allowsSelection: modes.includes('auto'),
+    stream,
+    execute: tools.supportsSync,
+    carriers: profile.detail.text.replay?.acceptedCarriers,
     images,
     contextWindow: profile.contextWindowTokens,
   };
 }
 export type DirectorChoice = Awaited<ReturnType<typeof describeDirector>>;
+
+// A signed turn can only be sent over a mode that accepts its exact carrier.
+function chooseMode(
+  choice: DirectorChoice,
+  messages: NimiLocalAppTextMessage[],
+): DirectorObservation['mode'] {
+  function compatible(mode: 'stream' | 'sync') {
+    for (const message of messages) {
+      for (const item of message.turnItems ?? []) {
+        if (item.type !== 'output' || item.output.type !== 'reasoning-continuity') continue;
+        const { kind, version } = item.output.carrier;
+        if (
+          !choice.carriers?.some(
+            (c) => c.kind === kind && c.version === version && c.executionModes.includes(mode),
+          )
+        )
+          return false;
+      }
+    }
+    return true;
+  }
+  if (choice.stream && compatible('stream')) return 'stream';
+  if (choice.execute && compatible('sync')) return 'execute';
+  throw new DirectorIssue('当前模型无法沿用上一步的签名。请核对模型配置。');
+}
 
 type Picture = Extract<NimiLocalAppTextPart, { type: 'artifact-ref' }>;
 
@@ -286,6 +348,7 @@ export function createDirector(
   beforeCall: (signal: AbortSignal) => Promise<void>,
   afterCall: (usage: { input: number; output: number } | undefined, signal: AbortSignal) => Promise<void>,
   available?: (name: string) => boolean,
+  observe?: (event: DirectorObservation) => void,
 ) {
   const models = createModels();
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -363,47 +426,48 @@ export function createDirector(
       });
       if (!pictures.size) throw new DirectorIssue('没有收到可供检查的图片，请重新选择原画。');
       previous = pictures;
+      const mode = chooseMode(current, messages);
       signal.throwIfAborted();
       await beforeCall(signal).catch((e) => {
         throw new DirectorIssue(e.message);
       });
       signal.throwIfAborted();
-      const { output, traceId } = await scope.client.ai.scenario
-        .execute(
-          {
-            type: 'text-generate',
-            messages,
-            tools,
-            // A constrained union of all editing operations can exceed a
-            // provider's grammar budget. Validate the chosen call against
-            // its complete schema before admitting a single operation.
-            toolChoice: tools.length > 1 && current.allowsSelection ? 'auto' : current.toolChoice,
-            maxTokens: options?.maxTokens ?? selected.maxTokens,
-          },
-          { signal, selection: choice.selection, timeoutMs: options?.timeoutMs ?? 120000 },
-        )
-        .catch(async (error) => {
-          // A rejected response has a known end, but not necessarily usage.
-          // Timeouts and lost receipts must stay pending. No automatic retry.
-          if (
-            !signal.aborted &&
-            ['ai-input-invalid', 'ai-output-invalid', 'ai-tool-call-invalid'].includes(reasonCode(error))
-          ) {
-            await afterCall(undefined, signal).catch((e) => {
-              throw new DirectorIssue(e.message);
-            });
+      let settled = false;
+      let usage: { input: number; output: number } | undefined;
+      const output = await requestTurn(
+        scope,
+        mode,
+        {
+          selection: choice.selection,
+          messages,
+          tools,
+          // A forced union of all editing operations can exceed the grammar budget.
+          toolChoice: tools.length > 1 && current.allowsSelection ? 'auto' : current.toolChoice,
+          maxTokens: options?.maxTokens ?? selected.maxTokens,
+        },
+        signal,
+        (receipt) => {
+          settled = true;
+          response.responseId = receipt.traceId;
+          if (receipt.usage?.promptTokens !== undefined && receipt.usage.completionTokens !== undefined) {
+            usage = { input: receipt.usage.promptTokens, output: receipt.usage.completionTokens };
+            Object.assign(response.usage, usage, { totalTokens: usage.input + usage.output });
           }
+        },
+        observe,
+      )
+        .catch((error) => {
+          if (settled) throw new DirectorIssue('已收到模型回执，但回复流未正常结束。本步未修改工程。');
+          if (!signal.aborted && disposition(error) === 'rejected') settled = true;
           throw error;
+        })
+        .finally(async () => {
+          // Keep a real terminal receipt even if cleanup or later proposal checks fail.
+          if (!settled) return;
+          await afterCall(usage, signal).catch((e) => {
+            throw new DirectorIssue(e.message);
+          });
         });
-      if (output.type !== 'text-generate')
-        throw new DirectorIssue('没有收到制作模型的回复，请核对本次用量。');
-      response.responseId = traceId;
-      const input = output.usage?.promptTokens ?? 0;
-      const count = output.usage?.completionTokens ?? 0;
-      Object.assign(response.usage, { input, output: count, totalTokens: input + count });
-      await afterCall(output.usage ? { input, output: count } : undefined, signal).catch((e) => {
-        throw new DirectorIssue(e.message);
-      });
       signal.throwIfAborted();
       if (output.finishReason === 'length')
         throw new DirectorIssue('模型回复过长，未执行这一步。请缩小本次修改范围。');

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as flush } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
   createRegistry,
@@ -15,7 +16,7 @@ import {
   createNimiLocalAppAIConsumptionClient,
   type NimiLocalAppScenarioExecuteSpec,
 } from '@nimiplatform/sdk/app';
-import { createDirector, describeDirector } from '../../src/rig/agent/model';
+import { createDirector, describeDirector, type DirectorObservation } from '../../src/rig/agent/model';
 
 const original: ImageContent = {
   type: 'image',
@@ -43,18 +44,36 @@ const call = (id: string, time: unknown) => ({
 });
 const continuity = { type: 'reasoning-continuity', carrier: { kind: 'opaque', version: 1, payload: [2, 1] } };
 type Step = Extract<NimiLocalAppScenarioExecuteSpec, { type: 'text-generate' }>;
+type Open = (events: Record<string, unknown>[]) => Promise<{
+  events: AsyncIterable<unknown>;
+  cancel: () => Promise<void>;
+}>;
+const respond: Open = async (events) => ({
+  events: (async function* () {
+    yield* events;
+  })(),
+  cancel: async () => {},
+});
 
 // The real SDK owns request and projection checks. Only the transport is offline.
-function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
+function fixture(reply: (step: number, signal: AbortSignal) => unknown[], stream?: Open) {
   const uploads: string[] = [];
   const requests: Step[] = [];
   const actions: string[] = [];
+  const modes: string[] = [];
+  const observations: DirectorObservation[] = [];
   const use = {
     supportsSync: true,
+    supportsStream: !!stream,
     supportsSingleCall: true,
     supportsToolResultRoundTrip: true,
     supportedToolSpecKinds: ['function'],
     supportedToolChoiceModes: ['auto', 'required'],
+  };
+  const text = {
+    toolUse: use,
+    supportsStreaming: !!stream,
+    replay: { acceptedCarriers: [{ kind: 'opaque', version: 1, executionModes: ['stream', 'sync'] }] },
   };
   const target = {
     label: '测试模型',
@@ -78,7 +97,7 @@ function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
               acceptedMimeTypes: ['image/png', 'image/jpeg'],
             },
           ],
-          detail: { oneofKind: 'text', text: { toolUse: use } },
+          detail: { oneofKind: 'text', text },
         },
       },
     ],
@@ -96,7 +115,9 @@ function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
     },
     scenario: {
       async execute(spec, options) {
+        modes.push('execute');
         assert.equal(spec.type, 'text-generate');
+        assert.equal(options?.timeoutMs, 300_000);
         assert.deepEqual(options?.selection, { slotId: 'director', expectedRevision: '2' });
         requests.push(spec);
         actions.push('submit');
@@ -110,6 +131,34 @@ function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
             usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18 },
           },
         };
+      },
+    },
+    text: {
+      async streamTurn({ selection, timeoutMs, ...payload }) {
+        modes.push('stream');
+        assert.ok(stream);
+        assert.equal(timeoutMs, 300_000);
+        assert.deepEqual(selection, { slotId: 'director', expectedRevision: '2' });
+        requests.push({ type: 'text-generate', ...payload });
+        actions.push('submit');
+        const items = reply(requests.length, controller.signal);
+        const traceId = 'step-' + requests.length;
+        const events = items.map((item, itemIndex) => ({
+          ...(item as object),
+          itemIndex,
+          traceId,
+          sequence: String(itemIndex + 1),
+        }));
+        return stream([
+          ...events,
+          {
+            type: 'completed',
+            traceId,
+            sequence: String(events.length + 1),
+            finishReason: 'tool-calls',
+            usage: { promptTokens: 11, completionTokens: 7, totalTokens: 18 },
+          },
+        ]);
       },
     },
   } as Parameters<typeof createNimiLocalAppAIConsumptionClient>[0]);
@@ -135,13 +184,19 @@ function fixture(reply: (step: number, signal: AbortSignal) => unknown[]) {
       async (usage) => {
         actions.push(usage ? 'receipt ' + usage.input + '/' + usage.output : 'receipt without usage');
       },
+      undefined,
+      (event) => observations.push(event),
     );
   }
-  return { scope, adapter, config, use, controller, uploads, requests, actions };
+  return { scope, adapter, config, use, text, controller, uploads, requests, actions, modes, observations };
 }
 
-test('durable tool loop sends real PNG bytes as owned references, preserves ordered replay and replaces only old previews', async () => {
-  const f = fixture((step) => [continuity, call('call_0', step * 10)]);
+test('durable tool loop sends real PNG bytes and preserves ordered replay with execute', () => loop());
+test('the same durable tool loop exchanges owned images and exact signatures over streaming', () =>
+  loop(respond));
+
+async function loop(stream?: Open) {
+  const f = fixture((step) => [continuity, call('call_0', step * 10)], stream);
   const { models, model } = await f.adapter();
   const registry = createRegistry();
   const tool = defineTool({
@@ -181,6 +236,7 @@ test('durable tool loop sends real PNG bytes as owned references, preserves orde
       [10, 20, 30].flatMap((t) => ['before', 'submit', 'receipt 11/7', 'pose ' + t]),
     );
     assert.equal(result.status, 'done');
+    assert.deepEqual(f.modes, Array(3).fill(stream ? 'stream' : 'execute'));
     assert.deepEqual(f.uploads, [original.data, outline.data, mask.data]);
     assert.deepEqual(
       f.requests.map((r) =>
@@ -208,12 +264,213 @@ test('durable tool loop sends real PNG bytes as owned references, preserves orde
   } finally {
     await harness.close(ctx);
   }
-});
+}
 
 const context = {
   tools: [preview],
   messages: [{ role: 'user' as const, content: [original], timestamp: 0 }],
 };
+
+test('mode is chosen before each request using public stream, tool and replay capability', async () => {
+  for (const disabled of ['stream', 'tool'] as const) {
+    const f = fixture(() => [call('one', 10)], respond);
+    if (disabled === 'tool') f.use.supportsStream = false;
+    else f.text.supportsStreaming = false;
+    const { models } = await f.adapter();
+    assert.equal((await models.completeSimple(models.getModels()[0], context)).stopReason, 'toolUse');
+    assert.deepEqual(f.modes, ['execute']);
+    f.use.supportsSync = false;
+    await assert.rejects(f.adapter(), /工具/);
+  }
+  for (const supported of [true, false]) {
+    const f = fixture(() => [continuity, call('one', 10)], respond);
+    f.use.supportsSync = supported;
+    f.text.replay.acceptedCarriers[0].executionModes = ['sync'];
+    const { models } = await f.adapter();
+    const model = models.getModels()[0];
+    const first = await models.completeSimple(model, context);
+    assert.equal(first.stopReason, 'toolUse');
+    const result = await models.completeSimple(model, {
+      ...context,
+      messages: [
+        ...context.messages,
+        first,
+        {
+          role: 'toolResult',
+          toolCallId: 'one',
+          toolName: 'pose',
+          content: [outline],
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    });
+    assert.equal(result.stopReason, supported ? 'toolUse' : 'error');
+    assert.deepEqual(f.modes, supported ? ['stream', 'execute'] : ['stream']);
+    if (!supported) assert.match(result.errorMessage!, /签名/);
+  }
+});
+
+test('tool arguments stay private until a single terminal and a clean end, with one usage receipt', async () => {
+  const terminal = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const f = fixture(
+    () => [{ type: 'delta', text: '一' }, { type: 'delta', text: '步' }, continuity, call('one', 40)],
+    async (events) => ({
+      events: (async function* () {
+        yield events[0];
+        for (const event of events.slice(1)) {
+          if (event.itemIndex !== undefined) event.itemIndex = Number(event.itemIndex) - 1;
+          yield event;
+        }
+        terminal.resolve();
+        await release.promise;
+      })(),
+      cancel: async () => {},
+    }),
+  );
+  const { models } = await f.adapter();
+  const pending = models.completeSimple(models.getModels()[0], context);
+  await terminal.promise;
+  assert.deepEqual(f.actions, ['before', 'submit']);
+  assert.deepEqual(
+    f.observations.map((o) => o.phase),
+    ['started', 'first'],
+  );
+  release.resolve();
+  const result = await pending;
+  assert.equal(result.stopReason, 'toolUse');
+  assert.equal(result.responseId, 'step-1');
+  assert.equal(result.usage.totalTokens, 18);
+  assert.deepEqual(result.content, [
+    { type: 'text', text: '一步' },
+    { type: 'thinking', thinking: '', redacted: true, thinkingSignature: JSON.stringify(continuity.carrier) },
+    { type: 'toolCall', name: 'pose', id: 'one', arguments: { time: 40 } },
+  ]);
+  assert.deepEqual(f.actions, ['before', 'submit', 'receipt 11/7']);
+  assert.deepEqual(
+    f.observations.map(({ elapsedMs, ...o }) => {
+      assert.ok(Number.isSafeInteger(elapsedMs) && elapsedMs >= 0);
+      return o;
+    }),
+    [
+      { mode: 'stream', phase: 'started' },
+      { mode: 'stream', phase: 'first' },
+      { mode: 'stream', phase: 'completed', traceId: 'step-1' },
+    ],
+  );
+});
+
+test('broken streams never issue a proposal or switch route; a real terminal still counts once', async () => {
+  for (const fault of ['cut', 'sequence', 'trace', 'duplicate', 'late', 'close', 'schema', 'multiple']) {
+    const f = fixture(
+      () =>
+        fault === 'multiple' ? [call('a', 10), call('b', 20)] : [call('a', fault === 'schema' ? -1 : 10)],
+      async (events) => {
+        if (fault === 'cut') events.pop();
+        if (fault === 'sequence') events[1].sequence = '3';
+        if (fault === 'trace') events[1].traceId = 'another';
+        if (fault === 'duplicate') events.push({ ...events[1], sequence: '3' });
+        if (fault === 'late') events.push({ ...events[0], itemIndex: 1, sequence: '3' });
+        const response = await respond(events);
+        if (fault === 'close')
+          response.cancel = async () => {
+            throw Error('private');
+          };
+        return response;
+      },
+    );
+    const { models } = await f.adapter();
+    const result = await models.completeSimple(models.getModels()[0], context);
+    assert.equal(result.stopReason, 'error', fault);
+    assert.deepEqual(result.content, []);
+    assert.doesNotMatch(result.errorMessage!, /private/);
+    assert.deepEqual(f.modes, ['stream']);
+    const known = !['cut', 'sequence', 'trace'].includes(fault);
+    assert.deepEqual(f.actions, ['before', 'submit', ...(known ? ['receipt 11/7'] : [])], fault);
+  }
+});
+
+test('a rejected stream and an uncertain interruption preserve different production receipts', async () => {
+  for (const uncertain of [false, true]) {
+    const f = fixture(
+      () => [],
+      async () =>
+        respond([
+          {
+            type: 'failed',
+            reasonCode: 'ai-input-invalid',
+            actionHint: '',
+            traceId: 'step-1',
+            sequence: '1',
+            ...(uncertain
+              ? { interruption: { cause: 'unspecified', resubmitDisposition: 'outcome-uncertain' } }
+              : {}),
+          },
+        ]),
+    );
+    const { models } = await f.adapter();
+    const result = await models.completeSimple(models.getModels()[0], context);
+    assert.equal(result.stopReason, 'error');
+    assert.match(result.errorMessage!, uncertain ? /可能计费/ : /输入校验/);
+    assert.deepEqual(f.actions, ['before', 'submit', ...(uncertain ? [] : ['receipt without usage'])]);
+    assert.deepEqual(f.modes, ['stream']);
+    assert.deepEqual(
+      f.observations.map((o) => o.phase),
+      ['started', 'failed'],
+    );
+  }
+});
+
+test('stopping during open, stopping after a proposal and the absolute SDK deadline retire a late stream once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const stop of ['open', 'partial', 'timeout']) {
+    const began = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    const partial = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let closed = 0;
+    const f = fixture(
+      () => [call('pending', 30)],
+      async (events) => {
+        began.resolve();
+        await opened.promise;
+        return {
+          events: (async function* () {
+            yield events[0];
+            partial.resolve();
+            await release.promise;
+            yield events[1];
+          })(),
+          cancel: async () => {
+            closed++;
+          },
+        };
+      },
+    );
+    const { models } = await f.adapter();
+    const pending = models.completeSimple(models.getModels()[0], context);
+    await began.promise;
+    if (stop !== 'open') {
+      t.mock.timers.tick(160_000);
+      opened.resolve();
+      await partial.promise;
+    }
+    if (stop === 'timeout') t.mock.timers.tick(140_000);
+    else f.controller.abort();
+    const result = await pending;
+    assert.equal(result.stopReason, stop === 'timeout' ? 'error' : 'aborted');
+    if (stop === 'timeout') assert.match(result.errorMessage!, /超时/);
+    opened.resolve();
+    release.resolve();
+    await flush();
+    assert.equal(closed, 1);
+    assert.deepEqual(f.modes, ['stream']);
+    assert.deepEqual(f.actions, ['before', 'submit']);
+    assert.deepEqual(result.content, []);
+    assert.equal(f.observations.at(-1)?.phase, stop === 'timeout' ? 'failed' : 'aborted');
+  }
+});
 
 test('multi-tool turns avoid a forced union but still require exactly one valid action', async () => {
   const both = { ...context, tools: [preview, { ...preview, name: 'inspect' }] };

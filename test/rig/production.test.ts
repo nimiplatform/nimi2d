@@ -246,6 +246,22 @@ test('one correction is one revision, including after saving and reopening while
   assert.deepEqual(gains(work.doc), before);
 });
 
+test('stopping during the local decision reservation releases only that unsubmitted step', async () => {
+  const { job, reopen } = await session();
+  const abort = new AbortController();
+  const pending = job.reserveDecision(abort.signal);
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  const restored = await reopen();
+  assert.equal(restored.current.calls, 0);
+  assert.equal(restored.current.waiting, false);
+  await restored.reserveDecision(new AbortController().signal);
+  const lost = await reopen();
+  await assert.rejects(lost.reserveDecision(new AbortController().signal), /回执不明/);
+  assert.equal(lost.current.calls, 1);
+  assert.equal(lost.current.waiting, true);
+});
+
 test('saved artwork can be inspected on a separate budget without reopening the old request or buying a drawing', async () => {
   const { job, reopen, submits, choice } = await session();
   await job.update({ waiting: true, calls: 1, status: 'paused' });
