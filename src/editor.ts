@@ -1,6 +1,6 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
-import { ZodError } from 'zod';
+import { ZodError, type ZodNumber } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
 import {
   atTime,
@@ -19,6 +19,8 @@ import {
   makeBlink,
   expressionEnd,
   makeExpression,
+  faceLabel,
+  numericFields,
   removeExpression,
   withExpression,
   type Expression,
@@ -97,7 +99,6 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport };
-const faceLabel = { happy: '笑容', aa: '张口' };
 
 export function createEditor(scope: NimiAppScope) {
   const archive = new Archive(scope.client.storage.assets);
@@ -390,7 +391,9 @@ export function createEditor(scope: NimiAppScope) {
         await commit(edit(session.project, fn(current()), reason));
         if (ms !== undefined) seek(ms);
       } catch (e) {
-        refresh();
+        refresh(true);
+        if (e instanceof ZodError && e.issues[0].code === 'custom')
+          throw new Error('未保存 · ' + reason + ' · ' + e.issues[0].message);
         throw e;
       }
     });
@@ -497,24 +500,70 @@ export function createEditor(scope: NimiAppScope) {
     fitCaptions();
     draw();
   }
-  function field(parent: string, label: string, value: number, unit: string, change: (v: number) => void) {
-    const row = document.createElement('label'),
-      control = document.createElement('input'),
-      u = document.createElement('span');
-    u.textContent = unit;
-    control.type = 'number';
-    control.value = String(value);
-    control.step = unit === 'ms' ? '1' : unit === '0–1' ? '0.01' : '0.1';
-    if (parent === 'expressionFields') {
-      control.setAttribute('aria-label', '表情' + label);
-      if (unit === '0–1') {
-        control.min = '0.01';
-        control.max = '1';
-      }
+  function field(
+    parent: 'angles' | 'blink' | 'expressionFields',
+    label: string,
+    value: number,
+    unit: string,
+    rule: ZodNumber,
+    change: (v: number) => void,
+  ) {
+    const section = get(parent);
+    const range = rule.minValue + '–' + rule.maxValue + (unit === 'ms' || unit === 'cm' ? ' ' : '') + unit;
+    let control = section.querySelector<HTMLInputElement>(`input[name="${label}"]`);
+    if (!control) {
+      const row = document.createElement('label'),
+        u = document.createElement('span');
+      u.textContent = unit || range;
+      if (!unit) u.style.width = 'auto';
+      control = document.createElement('input');
+      control.type = 'number';
+      control.name = label;
+      control.min = String(rule.minValue);
+      control.max = String(rule.maxValue);
+      control.step = rule.isInt ? '1' : unit ? '0.1' : '0.01';
+      control.title = range;
+      if (parent === 'expressionFields') control.setAttribute('aria-label', '表情' + label);
+      row.append(label, control, u);
+      section.append(row);
     }
-    control.onchange = () => change(control.valueAsNumber);
-    row.append(label, control, u);
-    get(parent).append(row);
+    // A previous save may finish after Tab, even in the middle of typing a sign or decimal.
+    const owner = parent === 'blink' ? selected : parent === 'expressionFields' ? selectedExpression : opened;
+    if (
+      control !== document.activeElement ||
+      !control.dataset.typing ||
+      control.dataset.owner !== String(owner)
+    ) {
+      control.value = String(value);
+      control.dataset.owner = String(owner);
+      delete control.dataset.typing;
+    }
+    control.oninput = () => {
+      control.dataset.typing = 'true';
+    };
+    const valid = (v: number) => {
+      if (rule.safeParse(v).success) return true;
+      control.value = String(value);
+      if (control === document.activeElement) control.select();
+      const prefix =
+        parent === 'blink'
+          ? select('selectBlink').selectedOptions[0].text + '眨眼 · '
+          : parent === 'expressionFields'
+            ? select('selectExpression').selectedOptions[0].text + ' · '
+            : '';
+      const expected = rule.isInt ? `须为 ${range} 的整数` : `须在 ${range} 范围内`;
+      const key = opened;
+      run(async () => {
+        if (key === opened) notice(`未保存 · ${prefix}${label}${expected}。`, true);
+      });
+      return false;
+    };
+    control.onchange = () => {
+      delete control.dataset.typing;
+      const v = control.valueAsNumber;
+      if (valid(v)) change(v);
+    };
+    return valid;
   }
   function selectExpression(e: Expression) {
     selectedExpression = e.id;
@@ -578,7 +627,6 @@ export function createEditor(scope: NimiAppScope) {
         Math.round(next.start + next.enter + next.hold / 2),
       );
     };
-    get('expressionFields').replaceChildren();
     for (const [key, label] of [
       ['start', '起点'],
       ['enter', '进入'],
@@ -586,7 +634,14 @@ export function createEditor(scope: NimiAppScope) {
       ['hold', '保持'],
       ['leave', '回正'],
     ] as const) {
-      field('expressionFields', label, e[key], key === 'weight' ? '0–1' : 'ms', (v) => change({ [key]: v }));
+      field(
+        'expressionFields',
+        label,
+        e[key],
+        key === 'weight' ? '' : 'ms',
+        numericFields.expression[key],
+        (v) => change({ [key]: v }),
+      );
     }
     get('protectExpressionRow').hidden = e.preset !== 'happy';
     input('protectExpression').checked = e.preset === 'happy' && e.protect;
@@ -594,7 +649,7 @@ export function createEditor(scope: NimiAppScope) {
     button('removeExpression').onclick = () =>
       update((live) => removeExpression(live, e.id), '移除' + faceLabel[e.preset]);
   }
-  function refresh() {
+  function refresh(unchanged = false) {
     if (!session) return;
     const p = session.project,
       m = current();
@@ -611,7 +666,6 @@ export function createEditor(scope: NimiAppScope) {
         .reverse()
         .map((v) => new Option(v.reason + ' · ' + new Date(v.time).toLocaleTimeString(), v.id)),
     );
-    get('angles').replaceChildren();
     for (const [key, label, unit] of [
       ['lean', '前倾', '°'],
       ['nod', '低头', '°'],
@@ -619,11 +673,14 @@ export function createEditor(scope: NimiAppScope) {
       ['enter', '进入', 'ms'],
       ['leave', '回正', 'ms'],
     ] as const)
-      field('angles', label, m[key], unit, (v) => update((m) => ({ ...m, [key]: v }), label + '调整'));
+      field('angles', label, m[key], unit, numericFields.angles[key], (v) =>
+        update((m) => ({ ...m, [key]: v }), label + '调整'),
+      );
     if (!m.locked)
-      field('angles', '片段长度', m.duration, 'ms', (duration) =>
+      field('angles', '片段长度', m.duration, 'ms', numericFields.angles.duration, (duration) =>
         update((m) => ({ ...m, duration }), '调整片段长度'),
       );
+    else get('angles').querySelector('input[name="片段长度"]')?.closest('label')?.remove();
     input('lock').checked = !!m.locked;
     const target = atTime(session.body, m, m.enter);
     const effect = headEffect(target);
@@ -638,22 +695,32 @@ export function createEditor(scope: NimiAppScope) {
     select('selectBlink').replaceChildren(
       ...m.blinks.map((b, i) => new Option('第 ' + (i + 1) + ' 次', b.id, false, b.id === selected)),
     );
-    get('blink').replaceChildren();
     for (const [key, label] of [
       ['start', '起点'],
       ['close', '闭眼'],
       ['hold', '闭合停顿'],
       ['open', '睁眼'],
       ['weight', '力度'],
-    ] as const)
-      field('blink', label, b[key], key === 'weight' ? '0–1' : 'ms', (v) =>
-        modifyBlink({ [key]: v }, '眨眼 · ' + label),
+    ] as const) {
+      const valid = field(
+        'blink',
+        label,
+        b[key],
+        key === 'weight' ? '' : 'ms',
+        numericFields.blink[key],
+        (v) => modifyBlink({ [key]: v }, '眨眼 · ' + label),
       );
+      if (key === 'hold')
+        button('extend').onclick = () => {
+          const hold = b.hold + 80;
+          if (valid(hold)) modifyBlink({ hold }, '眨眼停顿 +80 ms');
+        };
+    }
     expressionControls(m);
     input('auto').disabled = p.revision !== 1;
     if (input('auto').disabled) input('auto').checked = false;
     show();
-    candidates();
+    if (!unchanged) candidates();
   }
   function review(candidate: Suggestion, selected = candidate.changes.map((_, i) => i)) {
     return reviewChanges(session!.model, session!.body, current(), candidate, selected, {
@@ -719,7 +786,7 @@ export function createEditor(scope: NimiAppScope) {
               const ids = choices();
               if (!ids.length) throw new Error('请勾选要采用的修改。');
               const effects = checkEffects();
-              const warnings = ids.map((i) => effects[i]).filter(Boolean);
+              const warnings = ids.filter((i) => effects[i]).map((i) => boxes[i].description.data);
               if (warnings.length && !(await confirm('确认冲突项', warnings.join('\n')))) return;
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
               await commit(decide(session.project, c.id, ids, true));
@@ -969,7 +1036,6 @@ export function createEditor(scope: NimiAppScope) {
       refresh();
       seek(active().start + active().close);
     };
-    button('extend').onclick = () => modifyBlink({ hold: active().hold + 80 }, '眨眼停顿 +80 ms');
     button('insert').onclick = () => {
       const b = makeBlink(Math.max(1, Math.round(time)));
       selected = b.id;

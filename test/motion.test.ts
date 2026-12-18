@@ -13,6 +13,7 @@ import {
   edit,
   makeBlink,
   makeSuggestion,
+  numericFields,
   offer,
   pose,
   preview,
@@ -24,6 +25,27 @@ import { Archive } from '../src/storage';
 
 const start = () => createProject('Listener', 'b'.repeat(64));
 const reopened = (p: unknown) => projectSchema.parse(JSON.parse(JSON.stringify(p)));
+
+test('numeric controls use the effective project bounds, independent of timing conflicts', () => {
+  const p = start(),
+    m = p.current.motion;
+  const hold = numericFields.blink.hold;
+  assert.deepEqual([hold.minValue, hold.maxValue, hold.isInt], [1, 3000, true]);
+  for (const value of [NaN, 0, 1.5, 3001, 999999]) assert.equal(hold.safeParse(value).success, false);
+  assert.equal(numericFields.angles.lean.safeParse(4.5).success, true);
+  assert.equal(numericFields.angles.lean.safeParse(26).success, false);
+  const [first, last] = m.blinks;
+  const change = (hold: number) => edit(p, { ...m, blinks: [first, { ...last, hold }] }, 'edit');
+  assert.equal(change(100).current.motion.blinks[1].hold, 100);
+  assert.equal(change(1234).current.motion.blinks[1].hold, 1234);
+  assert.throws(() => change(1235), /2150 ms.*3600 ms.*早于.*3600 ms/);
+  assert.throws(
+    () => edit(p, { ...m, blinks: [first, { ...last, start: 715 }] }, 'edit'),
+    /440 ms.*715 ms.*间隔/,
+  );
+  assert.throws(() => edit(p, { ...m, duration: 1200 }, 'edit'), /进入和回正.*1250 ms.*1200 ms/);
+  assert.equal(p.revision, 1);
+});
 
 test('late AI edits the selected blink by ID after insertion and respects a newer manual change', () => {
   const p = start(),

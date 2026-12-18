@@ -47,10 +47,10 @@ test('independent authored clips keep their IDs, edits and timing through a late
 
 test('overlap is legal across presets; repeated identity, same-track collisions and invalid timing are refused', () => {
   const add = (v: typeof aa) => edit(both, withExpression(both.current.motion, v), 'edit');
-  assert.throws(() => add(makeExpression('aa', 1400)), /重叠/);
+  assert.throws(() => add(makeExpression('aa', 1400)), /1400 ms.*张口.*重叠.*2650 ms/);
   assert.throws(() => add({ ...aa, id: both.current.motion.blinks[0].id }), /重复/);
   assert.throws(() => add({ ...aa, hold: 0 }));
-  assert.throws(() => add({ ...aa, start: 3000 }), /超出/);
+  assert.throws(() => add({ ...aa, start: 3000 }), /3000 ms.*张口.*4500 ms.*超出.*3600 ms/);
   assert.throws(() => add({ ...aa, weight: 2 }));
   assert.equal(add(makeExpression('aa', 2650)).current.motion.expressions?.length, 3);
   assert.deepEqual(reopen(both).current.motion.expressions, [happy, aa]);

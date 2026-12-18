@@ -34,6 +34,7 @@ const angles = z.strictObject({
   enter: ms.min(100),
   leave: ms.min(100),
 });
+export const faceLabel = { happy: '笑容', aa: '张口' };
 const motion = angles
   .extend({
     duration: ms.min(500),
@@ -42,24 +43,41 @@ const motion = angles
     expressions: z.array(expression).max(160).optional(),
   })
   .superRefine((m, ctx) => {
-    if (m.enter + m.leave >= m.duration || (m.locked && m.locked.enter + m.locked.leave >= m.duration))
-      ctx.addIssue({ code: 'custom', message: '动作过渡超过片段长度。' });
-    let previousEnd = 0;
+    const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+    for (const transition of [m, m.locked]) {
+      if (!transition) continue;
+      const total = transition.enter + transition.leave;
+      if (total >= m.duration)
+        issue(
+          `${transition === m ? '动作' : '锁定曲线'}进入和回正合计 ${total} ms，须短于片段长度 ${m.duration} ms。`,
+        );
+    }
+    let previous: Blink | undefined;
     const ids = new Set<string>();
     for (const b of m.blinks) {
-      if (ids.has(b.id) || b.start <= previousEnd || endOf(b) >= m.duration)
-        ctx.addIssue({ code: 'custom', message: '眨眼发生重叠、重复或超出片段。请调整时间。' });
-      previousEnd = endOf(b);
+      if (ids.has(b.id)) issue(`${b.start} ms 的眨眼身份重复。`);
+      if (previous && b.start <= endOf(previous))
+        issue(
+          `${previous.start} ms 与 ${b.start} ms 的眨眼重叠或相接。前一次在 ${endOf(previous)} ms 结束，需至少间隔 1 ms。`,
+        );
+      if (endOf(b) >= m.duration)
+        issue(`${b.start} ms 的眨眼在 ${endOf(b)} ms 结束，须早于片段末尾 ${m.duration} ms。`);
+      previous = b;
       ids.add(b.id);
     }
     const ends = { happy: 0, aa: 0 };
     for (const e of m.expressions ?? []) {
-      if (ids.has(e.id) || e.start < ends[e.preset] || expressionEnd(e) > m.duration)
-        ctx.addIssue({ code: 'custom', message: '相同表情不可重叠、重复或超出动作长度。请调整时间。' });
+      const name = faceLabel[e.preset];
+      if (ids.has(e.id)) issue(`${e.start} ms 的${name}片段身份重复。`);
+      if (e.start < ends[e.preset])
+        issue(`${e.start} ms 的${name}与前一段重叠。前一段在 ${ends[e.preset]} ms 结束。`);
+      if (expressionEnd(e) > m.duration)
+        issue(`${e.start} ms 的${name}在 ${expressionEnd(e)} ms 结束，超出片段长度 ${m.duration} ms。`);
       ids.add(e.id);
       ends[e.preset] = expressionEnd(e);
     }
   });
+export const numericFields = { angles: motion.shape, blink: blink.shape, expression: envelope.shape };
 export type Blink = z.infer<typeof blink>;
 export type Motion = z.infer<typeof motion>;
 export type Pose = z.infer<typeof angles>;
