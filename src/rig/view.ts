@@ -178,12 +178,15 @@ export const layout = `
     <button id="verify">核对模型与费用</button>
     <button id="send" class="primary" hidden>同意并开始制作</button>
     <p id="job" role="status"></p>
-    <ul id="jobFindings" aria-label="需要核对的细节"></ul>
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
     <button id="adopt" class="primary" hidden>打开候选工程</button>
-    <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
+    <button id="resume" hidden>继续制作</button>
+    <details id="jobDetails" hidden><summary>查看诊断</summary>
+      <ul id="jobFindings" aria-label="需要核对的细节"></ul>
+      <p id="jobReason"></p>
+    </details>
     <details id="steps" hidden><summary>查看制作过程</summary>
       <ol id="timeline"></ol>
       <details id="timing" hidden><summary>模型耗时</summary><div id="callTimes"></div></details>
@@ -191,7 +194,6 @@ export const layout = `
     <details id="takes"><summary>制作记录</summary>
       <select id="runs" aria-label="制作记录"></select>
       <button id="retrieve">查看已保存进度</button>
-      <button id="resume" hidden>继续制作</button>
       <button id="newReview" hidden>重新检查候选 · 不重绘</button>
       <button id="underpaint" hidden>检查并补画遮挡处</button>
     </details>
@@ -207,9 +209,13 @@ export const layout = `
     <button id="useRegions" hidden>用这份分区图继续</button>
   </section>
   </div>
-  <div class="block" id="diagnostic" role="status" hidden>
-    <p class="warn" id="review" hidden></p>
-    <p id="issues"></p>
+  <div class="block" id="diagnostic" hidden>
+    <p id="checkSummary" role="status"></p>
+    <details id="checkDetails">
+      <summary>查看检查结果</summary>
+      <ul id="issues" aria-label="导出前需要修正"></ul>
+      <ul id="review" aria-label="建议核对"></ul>
+    </details>
   </div>
 </aside>
 <dialog id="irisDialog" aria-labelledby="rig-irisTitle">

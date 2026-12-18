@@ -85,15 +85,29 @@ function isolate(figure: Figure, ids: Set<string>): Figure {
 
 // Fit the union of the poses once. A wide/off-centre author page should
 // not shrink a character or cause the inspection camera to pan per frame.
-export function motionBounds(figure: Figure, poses: Pose[], view: Stage['view'], chest: boolean) {
+export function motionBounds(
+  figure: Figure,
+  poses: Pose[],
+  view: Stage['view'],
+  chest: boolean,
+  layers?: ReadonlySet<string>,
+) {
   const { page, parts, structure } = figure;
   let left = Infinity,
     top = Infinity,
     right = -Infinity,
     bottom = -Infinity,
     wrist = -Infinity;
-  for (const { joint, layer, mesh } of parts) {
-    if (chest && !['body', 'collar', 'arm', 'sleeve'].includes(joint.role)) continue;
+  for (const { joint, layer, mesh, lens } of parts) {
+    if (layers) {
+      if (!layers.has(layer.id) && !lens?.some((p) => layers.has(p.layer.id))) continue;
+      // A folded lid can be invisible at every requested time. Include its
+      // own footprint so an empty result is still a meaningful inspection.
+      left = Math.min(left, layer.x);
+      right = Math.max(right, layer.x + layer.w);
+      top = Math.min(top, layer.y);
+      bottom = Math.max(bottom, layer.y + layer.h);
+    } else if (chest && !['body', 'collar', 'arm', 'sleeve'].includes(joint.role)) continue;
     for (const pose of poses) {
       const xy = poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection);
       for (let i = 0; i < xy.length; i += 2) {
@@ -106,7 +120,7 @@ export function motionBounds(figure: Figure, poses: Pose[], view: Stage['view'],
     }
   }
   if (!(right > left && bottom > top)) throw new Error('没有可查看的肩袖或躯干图层');
-  if (chest && wrist > top) bottom = wrist;
+  if (!layers && chest && wrist > top) bottom = wrist;
   const margin = Math.max(right - left, bottom - top) * 0.05;
   return {
     x: ((left - margin) / page.w - view.x) / view.span,
@@ -201,8 +215,10 @@ export async function filmstrip(
   const stage = new Stage(surface);
   let details: HTMLCanvasElement | undefined;
   try {
-    stage.load(layers ? isolate(figure, new Set(layers)) : figure);
-    stage.focus(focus === 'face' ? 'face' : 'all');
+    const selected = layers && new Set(layers);
+    stage.load(selected ? isolate(figure, selected) : figure);
+    const face = focus === 'face' && !selected && !bounds;
+    stage.focus(face ? 'face' : 'all');
     const region = () => {
       const [x, y, w, h] = bounds!;
       const pad = Math.max(w, h) * 0.35;
@@ -217,9 +233,9 @@ export async function filmstrip(
     };
     const crop = bounds
       ? region()
-      : focus === 'face'
+      : face
         ? faceBounds(figure, stage.view)
-        : motionBounds(figure, poses, stage.view, focus === 'chest');
+        : motionBounds(figure, poses, stage.view, focus === 'chest', selected);
     const w = crop.w * surface.width,
       h = crop.h * surface.height;
     const scale = Math.min((width - 8) / w, (height - 4) / h);

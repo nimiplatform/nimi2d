@@ -407,8 +407,14 @@
   height: 100%;
   object-fit: contain;
 }
-.rig-workspace .viewport :is(#rig-film, #rig-detailsView) { padding: 56px 12px 12px; }
-.rig-workspace #rig-detailsView { width: 100%; height: 100%; overflow: auto; }
+.rig-workspace .viewport #rig-film { padding: 56px 12px 12px; }
+.rig-workspace #rig-detailsView {
+  width: 100%;
+  height: calc(100% - 56px);
+  align-self: flex-end;
+  padding: 0 12px 12px;
+  overflow: auto;
+}
 .rig-workspace #rig-detailsView canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .rig-workspace #rig-filmViews {
   position: absolute;
@@ -650,13 +656,23 @@
   border-top: 1px solid var(--border);
   padding-top: 16px;
 }
-.rig-workspace #rig-jobFindings {
+.rig-workspace :is(#rig-jobFindings, #rig-issues, #rig-review) {
   margin: 0;
   padding-inline-start: 1.2em;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.rig-workspace :is(#rig-job, #rig-jobFindings):empty {
+.rig-workspace #rig-diagnostic details {
+  padding: 0;
+  border: 0;
+}
+.rig-workspace #rig-diagnostic summary {
+  color: #ead9c8;
+}
+.rig-workspace #rig-issues { color: #efbb91; }
+.rig-workspace #rig-review { color: #ead9c8; }
+.rig-workspace #rig-jobFindings:not(:empty) + #rig-jobReason { margin-top: 12px; }
+.rig-workspace :is(#rig-job, #rig-jobFindings, #rig-issues, #rig-review):empty {
   display: none;
 }
 .rig-workspace .models {
@@ -683,7 +699,8 @@
   #rig-choosePNG { order: 2; }
   .models { order: 1; }
   &:has(#rig-send[hidden]) #rig-choice { display: none; }
-  &:has(#rig-making[hidden]) :is(#rig-job, #rig-jobFindings, #rig-adopt, #rig-jobDetails, #rig-usage) { order: -1; }
+  &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-job, #rig-adopt, #rig-resume, #rig-jobDetails, #rig-usage) { order: -1; }
+  &:has(#rig-send:not([hidden])) #rig-resume { display: none; }
 }
 .rig-workspace #rig-generate:has(#rig-making:not([hidden])) > :is(#rig-makingTitle, #rig-choosePNG, .models, #rig-allowance, #rig-autoChoice, #rig-choice, #rig-intent, #rig-verify) {
   display: none;

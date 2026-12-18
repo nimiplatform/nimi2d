@@ -1012,21 +1012,48 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
   }
 
+  function showList(key: string, items: readonly string[]) {
+    el(key).replaceChildren(
+      ...items.map((item) => {
+        const row = document.createElement('li');
+        row.textContent = item;
+        return row;
+      }),
+    );
+  }
   function showChecks(work: Active) {
     const { figure, doc } = work;
-    const review = [...(doc.referenceReview ?? []), ...reviewFigure(figure)];
-    el('review').hidden = !review.length;
-    el('review').textContent = review.join('。');
-    el('issues').classList.toggle('warn', !!figure.issues.length);
+    const review = [...new Set([...(doc.referenceReview ?? []), ...reviewFigure(figure)])];
+    const { issues } = figure;
     el('info').textContent =
       figure.parts.length +
       ' 个部件 · ' +
       figure.parts.reduce((n, p) => n + p.mesh.triangles.length / 3, 0) +
       ' 个三角面';
-    el('diagnostic').hidden = !figure.issues.length && !review.length;
-    el('issues').hidden = !figure.issues.length;
-    el('issues').textContent = (work === trial ? '试放 · ' : '') + figure.issues.join(' · ');
-    return [...figure.issues, ...review];
+    const findings = [...issues, ...review];
+    el('diagnostic').hidden = !findings.length;
+    const detail = el<HTMLDetailsElement>('checkDetails');
+    detail.hidden = findings.length < 2;
+    if (detail.hidden) detail.open = false;
+    const faceUncut =
+      issues.length &&
+      figure.parts.some(({ joint }) => joint.role === 'face') &&
+      !figure.parts.some(({ joint }) =>
+        ['eye', 'white', 'iris', 'blink', 'mouth', 'lips'].includes(joint.role),
+      );
+    const lead = faceUncut ? '请先把眼睛和嘴唇从脸部分出来' : findings[0];
+    el('checkSummary').textContent = findings.length
+      ? (work === trial ? '试放 · ' : '') + (issues.length ? '暂时无法导出动画。' : '请核对画面。') + lead
+      : '';
+    detail.querySelector('summary')!.textContent = [
+      issues.length && issues.length + ' 项需修正',
+      review.length && review.length + ' 项建议核对',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    showList('issues', issues);
+    showList('review', review);
+    return findings;
   }
   function refresh() {
     if (!current) return;
@@ -1647,15 +1674,23 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
       el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
     } else if (r.status === 'review') {
-      job('请先核对候选，再决定是否保存。', undefined, r.result);
+      const findings = r.findings ?? [];
+      job(
+        r.needsFace
+          ? '已保留分层。眼睛和嘴唇还没分开，暂时无法导出动画。可以打开工程自己改，或让助手继续。'
+          : findings.length
+            ? '请先核对候选。' + findings[0]
+            : '请先核对候选，再决定是否保存。',
+        undefined,
+        r.result,
+      );
       const details = el<HTMLDetailsElement>('jobDetails');
-      details.querySelector('summary')!.textContent = '制作助手的观察';
-      details.open = !r.findings?.length;
-      for (const finding of r.findings ?? []) {
-        const row = document.createElement('li');
-        row.textContent = finding;
-        el('jobFindings').append(row);
-      }
+      details.hidden = !findings.length && !r.result;
+      details.querySelector('summary')!.textContent = findings.length
+        ? '查看检查结果' + (r.result ? '和助手的说明' : '')
+        : '制作助手的观察';
+      details.open = !findings.length;
+      showList('jobFindings', findings);
     } else job(r.result || '已保留当前进度。');
   }
   function updateGenerationMode() {

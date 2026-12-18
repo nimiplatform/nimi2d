@@ -217,6 +217,9 @@ test('one fixed crop follows the union of authored poses on a wide page without 
   const poses = times.map((t) => sample(f.structure.motion, t));
   const view = { x: -0.1, y: -0.1, span: 1.2 };
   const crop = motionBounds(f, poses, view, false);
+  const selected = new Set(['p3']);
+  const isolated = motionBounds(f, poses, view, true, selected);
+  assert.ok(isolated.w < crop.w && isolated.h < crop.h);
   assert.ok(crop.w < 0.5);
   assert.ok(crop.x > 0.5);
   for (const { layer, mesh, joint } of f.parts)
@@ -224,6 +227,11 @@ test('one fixed crop follows the union of authored poses on a wide page without 
       const points = poseMesh(mesh, layer, joint, state, f.structure.motion.leftCorrection);
       for (let i = 0; i < points.length; i += 2) {
         const x = (points[i] / wide.w - view.x) / view.span;
+        if (selected.has(layer.id)) {
+          const v = (points[i + 1] / wide.h - view.y) / view.span;
+          assert.ok(x >= isolated.x && x <= isolated.x + isolated.w);
+          assert.ok(v >= isolated.y && v <= isolated.y + isolated.h);
+        }
         const y = (points[i + 1] / wide.h - view.y) / view.span;
         assert.ok(x >= crop.x && x <= crop.x + crop.w && y >= crop.y && y <= crop.y + crop.h);
       }
