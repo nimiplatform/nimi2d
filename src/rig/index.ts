@@ -1213,9 +1213,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     jobAbort: AbortController | undefined,
     raw: Uint8Array<ArrayBuffer> | undefined;
   let completedFor: string | undefined;
-  function job(text: string, documentId?: string) {
+  function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
     el('job').textContent = text;
+    const details = el<HTMLDetailsElement>('jobDetails');
+    details.hidden = !diagnostic;
+    details.open = false;
+    el('jobReason').textContent = diagnostic ?? '';
   }
   function updateGenerationMode() {
     const mode = ai.generationMode(
@@ -1376,7 +1380,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           const path = ai.requestPath(r.id);
           history.prepend(requestOption(path, new Date(r.time)));
           history.value = path;
-          job('正在分层。离开后可按原请求找回结果。');
+          job('正在提交分层请求…');
         });
         submitted = submission.job;
       }
@@ -1388,6 +1392,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       signal.throwIfAborted();
       button('stop').disabled = true;
       if (!svg) throw new Error('找不到已完成的 SVG');
+      job('正在检查图层和绑定…');
       raw = svg;
       button('raw').hidden = false;
       if (submitted) await ai.storeResult(s, submissionId, svg);
@@ -1423,13 +1428,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       );
     } catch (e) {
       if (!signal.aborted) {
-        const hint =
-          submissionId || resume ? '。请按原请求核对结果和实际费用，不会自动重试。' : '。未提交生成。';
-        job(
-          (submissionId ? '请求 ' + submissionId.slice(0, 8) + ' · ' : '') +
-            message(e).replace(/。$/, '') +
-            hint,
-        );
+        if (e instanceof ai.ArtworkIssue) job(e.message, undefined, e.diagnostic);
+        else if (!raw && (submissionId || resume))
+          job('暂时无法确认分层结果。请从「找回上次结果」查找原请求并核对用量，不会自动重试。');
+        else job(message(e).replace(/。$/, '') + (raw ? '。可下载原稿检查。' : '。未提交生成。'));
       }
     } finally {
       if (op.signal.aborted) {
@@ -1439,8 +1441,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             : resume
               ? '已停止查找，请按原请求核对作业和费用。'
               : '已停止，未提交生成。';
-        if (!lifetime.signal.aborted)
-          job((submissionId ? '请求 ' + submissionId.slice(0, 8) + ' · ' : '') + text);
+        if (!lifetime.signal.aborted) job(text);
       }
       // A failed local save must leave the reviewed candidate accessible.
       if (!signal.aborted && candidate) button('redrawAi').hidden = button('adopt').hidden = false;

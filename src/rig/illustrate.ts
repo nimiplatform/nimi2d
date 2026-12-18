@@ -166,9 +166,51 @@ export async function recover(scope: NimiAppScope, path: string) {
 export type ArtworkJob = Awaited<ReturnType<typeof submit>>['job'];
 const pending = (job: ArtworkJob) => ['submitted', 'queued', 'running'].includes(job.status);
 
+function waiting(job: ArtworkJob) {
+  const stage =
+    job.status === 'submitted' ? '已提交，等待处理' : job.status === 'queued' ? '正在排队' : '正在分层';
+  const { progressPercent: percent, progressCurrentStep: step, progressTotalSteps: total } = job;
+  if (percent > 0 && percent < 100) return stage + ' · ' + percent + '%';
+  if (job.status === 'running' && percent === 100) return '正在等待分层结果…';
+  if (step > 0 && step < total) return stage + ' · 第 ' + step + ' 步，共 ' + total + ' 步';
+  return stage + '…';
+}
+
+// Provider detail, upstream messages and identifiers can contain private inputs.
+// Only known SDK reason tokens and numeric HTTP statuses belong in diagnostics.
+const remedies: Record<string, string> = {
+  'ai-provider-rate-limited': '绘图服务暂时限流，请稍后再查看原请求。',
+  'ai-provider-unavailable': '绘图服务暂不可用，请检查模型连接。',
+  'ai-provider-auth-failed': '绘图服务认证失败，请在 Nimi 中检查模型凭据。',
+  'ai-model-not-ready': '绘图模型尚未就绪，请在 Nimi 中检查模型状态。',
+  'ai-input-invalid': '绘图服务未接受输入，请核对参考图和制作要求。',
+  'ai-output-invalid': '绘图结果不可用，请检查模型是否支持分层 SVG。',
+  'ai-content-filter-blocked': '绘图服务未接受本次内容，请检查参考图和制作要求。',
+  'ai-provider-timeout': '绘图服务响应超时，请先查找原请求。',
+};
+export class ArtworkIssue extends Error {
+  constructor(
+    message: string,
+    readonly diagnostic: string,
+  ) {
+    super(message);
+  }
+}
+function jobIssue(job: ArtworkJob, message?: string) {
+  const reason = Object.hasOwn(remedies, job.reasonCode) ? job.reasonCode : '';
+  const status = job.diagnostic?.upstreamStatus;
+  const http = status && Number.isInteger(status) && status >= 100 && status <= 599 ? 'HTTP ' + status : '';
+  return new ArtworkIssue(
+    message ??
+      remedies[reason] ??
+      (job.status === 'timeout' ? '分层超时，请先查找原请求。' : '分层失败，请检查绘图模型和参考图。'),
+    [job.status, reason, http].filter(Boolean).join(' · '),
+  );
+}
+
 const unconfirmed = '取消未获确认，作业可能仍在运行或计费，请按原请求核对。';
 function stopMessage(job: ArtworkJob) {
-  if (job.status === 'completed') return '作业已完成，请按原请求找回结果并核对实际费用。';
+  if (job.status === 'completed') return '绘图服务已完成处理，请按原请求取回并检查结果，核对实际费用。';
   if (job.status === 'failed' || job.status === 'timeout')
     return '作业失败或超时，请按原请求核对结果和实际费用。';
   if (job.stopOutcome === 'not-dispatched') return '已取消，任务尚未发往绘图服务。';
@@ -198,9 +240,22 @@ export async function result(
   progress: (value: string) => void,
 ) {
   const { scenarioJobs, artifacts } = scope.client.ai;
+  signal.throwIfAborted();
   if (pending(job)) {
-    if (!job.jobId) throw new Error('提交结果不明，请按原请求找回');
-    const events = await scenarioJobs.subscribe(job.jobId);
+    const id = job.jobId;
+    if (!id) throw jobIssue(job, '未取得分层回执，请从「找回上次结果」查找原请求。');
+    let last = '';
+    function observe(next: ArtworkJob) {
+      signal.throwIfAborted();
+      if (next.jobId !== id) throw jobIssue(job, '分层回执不匹配，请从「找回上次结果」查找原请求。');
+      job = next;
+      if (!pending(job)) return;
+      const text = waiting(job);
+      if (text !== last) progress(text);
+      last = text;
+    }
+    observe(job);
+    const events = await scenarioJobs.subscribe(id);
     let detached = false;
     const stop = () => {
       if (detached) return;
@@ -210,13 +265,10 @@ export async function result(
     try {
       signal.throwIfAborted();
       signal.addEventListener('abort', stop, { once: true });
-      job = (await scenarioJobs.get(job.jobId)).job;
-      signal.throwIfAborted();
+      observe((await scenarioJobs.get(id)).job);
       if (pending(job))
         for await (const event of events) {
-          signal.throwIfAborted();
-          job = event.job;
-          progress('正在制作 · ' + job.progressPercent + '%');
+          observe(event.job);
           if (!pending(job)) break;
         }
     } finally {
@@ -225,13 +277,15 @@ export async function result(
     }
   }
   signal.throwIfAborted();
-  if (job.status === 'canceled') throw new Error(stopMessage(job));
-  if (job.status !== 'completed')
-    throw new Error([job.status, job.reasonCode, job.reasonDetail].filter(Boolean).join(' · '));
+  if (job.status === 'canceled') throw jobIssue(job, stopMessage(job));
+  if (pending(job)) throw jobIssue(job, '分层结果尚未确认，请从「找回上次结果」查找原请求。');
+  if (job.status !== 'completed') throw jobIssue(job);
   const primary = job.artifacts.find((a) => a.mimeType === mime && a.artifactRole !== 'preview');
-  if (!primary) throw new Error('作业结束，未收到分层 SVG');
+  if (!primary) throw jobIssue(job, '未收到分层 SVG，请检查绘图模型的输出格式。');
+  progress('正在读取分层结果…');
   const art = await artifacts.read(primary.artifactId);
+  signal.throwIfAborted();
   if (art.mimeType !== mime || art.bytes.length !== art.sizeBytes)
-    throw new Error('作业结果类型错误或不完整');
+    throw jobIssue(job, '分层文件格式错误或不完整，请按原请求重新读取。');
   return new Uint8Array(art.bytes);
 }

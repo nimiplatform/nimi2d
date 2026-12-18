@@ -157,6 +157,7 @@ export const layout = `
     <button id="raw" hidden>下载 AI 原稿文本</button>
     <button id="adopt" hidden>将候选作为新工程打开</button>
     <p id="job" role="status"></p>
+    <details id="jobDetails" hidden><summary>查看诊断</summary><p id="jobReason"></p></details>
 
   </section>
   </div>
