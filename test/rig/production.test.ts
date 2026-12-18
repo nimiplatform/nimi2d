@@ -479,6 +479,31 @@ test('a later iris preview cannot silently include a jaw edit in the same approv
   assert.deepEqual(submits, []);
 });
 
+test('a proposed repair cannot pass off its own claims as confirmed progress', async () => {
+  const { job, choice, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.draft = async () => work;
+  const reason = '静止帧与原画完全一致，已修好所有问题';
+  const invalid = await invoke(job, choice, 1, 'patch_layer', {
+    id: 'p1',
+    mode: 'over',
+    path: 'M0 0H10V10Z',
+    reason,
+  });
+  assert.ok(invalid.isError);
+  const stale = await invoke(job, choice, 2, 'keep_patch', { id: 'p1', previewId: 1, reason });
+  assert.ok(stale.isError);
+  assert.deepEqual(
+    (await reopen()).current.steps.map((s) => s.label),
+    ['未完成 · 对照局部修改', '未完成 · 保存局部修改到候选'],
+  );
+  await job.update({ calls: job.current.maxCalls - 4 });
+  assert.ok(available(job, 'patch_layer'));
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'patch_layer'), false);
+});
+
 test('a paint comparison never authorizes a stale patch after reopening or switching layers', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();

@@ -148,7 +148,8 @@ export function available(job: Production, name: string, choice?: Choice) {
     );
   if (name === 'keep_patch')
     return !!job.paintReview && job.paintReview.task === r.steps.at(-1)?.task && r.maxCalls - r.calls >= 3;
-  if (name === 'patch_layer') return r.maxCalls - r.calls >= 3;
+  // Preview, accept, inspect the changed take and finish.
+  if (name === 'patch_layer') return remaining >= 4;
   if (name === 'refine_edges')
     return (
       !!job.edgeReview &&
@@ -1130,11 +1131,12 @@ export function productionTools(
       ),
       reason,
     }),
-    execute: ({ id, path, color, mode, sampleOffset, covers, preserveTone, reason }, api) =>
-      act(api.taskId, reason, async () => {
+    execute: ({ id, path, color, mode, sampleOffset, covers, preserveTone }, api) =>
+      act(api.taskId, '对照局部修改', async () => {
         const base = await current();
         job.paintReview = undefined;
-        const proposed = await patch(base, part(base, id), path, {
+        const target = part(base, id);
+        const proposed = await patch(base, target, path, {
           color,
           mode,
           sampleOffset,
@@ -1151,11 +1153,13 @@ export function productionTools(
         signal.throwIfAborted();
         if (!change && (mode === 'restore' || sampleOffset))
           throw new ToolProblem('试放没有看到取样笔触，未保存。请检查图层和遮挡。');
-        if (!change) return save(proposed);
+        const layer = target.name.slice(0, 64);
+        if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
         const { sample, ms, rest, motion } = change;
         const previewId = offerPatch(api.taskId, id, base, proposed);
         show?.(sample, '原画笔触对照');
         return {
+          step: '试放 · ' + layer + (rest.pixels ? '（静止画面也有变化）' : ''),
           text: {
             take: job.current.candidate!.number,
             layer: id,
@@ -1187,8 +1191,8 @@ export function productionTools(
     description:
       'Save only the visible repair or iris calibration just previewed. Use its layer and previewId. Reject it by using another tool. Never cover original strokes with flat colour.',
     parameters: obj({ id, previewId: int({ minimum: 0 }), reason }),
-    execute: ({ id, previewId, reason }, api) =>
-      act(api.taskId, reason, async () => {
+    execute: ({ id, previewId }, api) =>
+      act(api.taskId, '保存局部修改到候选', async () => {
         const review = job.paintReview;
         job.paintReview = undefined;
         if (
@@ -1202,7 +1206,10 @@ export function productionTools(
           throw new ToolProblem(
             'This preview no longer matches the current layer or take. No paint changed.',
           );
-        return save(review.proposed);
+        return {
+          ...(await save(review.proposed)),
+          step: '已将「' + part(review.proposed, id).name.slice(0, 64) + '」的修改存入候选',
+        };
       }),
   });
   const hold = defineTool({
