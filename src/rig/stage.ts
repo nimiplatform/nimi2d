@@ -6,6 +6,7 @@ import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
+import { bindEyeSurfaces } from './eye-surface';
 import {
   type Layer,
   type Box,
@@ -170,6 +171,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     return { layer, joint, mesh, map };
   });
   foldMouth(parts, structure);
+  if (face) bindEyeSurfaces(parts, face);
   const lids = new Map<Layer, Float32Array>();
   for (const { joint } of parts) {
     const closed = joint.closed;

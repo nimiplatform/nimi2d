@@ -509,6 +509,7 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;
+  eyeSurface?: { left: number; right: number; texel: number; travel: number; gain: number };
   lipLine?: Float32Array;
   jaw?: { rest: number[]; travel: number[] };
   mount?: { rest: Float32Array; frame: ReturnType<typeof surfaceFrame> };
@@ -737,6 +738,46 @@ function armBend(
   };
 }
 
+export function gazeTravel({ white, iris, gain = 1 }: Joint) {
+  if (!white || !iris) return 0;
+  const travel = Math.max(0, white.w - iris.w) * 0.27;
+  // Keep projection monotone: the derivative of 4u(1-u) reaches ±4.
+  return Math.min(gain * Math.min(travel, white.w * 0.2), white.w * 0.24);
+}
+
+const skinDepth = 0.075,
+  featureDepth = 0.095,
+  curvature = 3.1,
+  shear = 0.046;
+
+// Constrain only the projection added on top of the moving face. Reserve
+// gaze travel first, so the pupil, its reflection and both lids agree.
+function eyeProjection(j: Joint, turn: number, gaze: number) {
+  const support = j.eyeSurface;
+  if (!support) return;
+  const { left, right, texel, travel, gain: skin } = support;
+  const gain = j.gain ?? 1;
+  const extra = j.head.w * turn * (featureDepth * gain - skinDepth * skin);
+  const span = Math.abs(extra) + j.head.w * turn * turn * shear * 0.5 * Math.abs(gain - skin);
+  // Lower bound on horizontal scale across the curved cheek, from the
+  // derivative of the same projection used for the head vertices.
+  const scale = 1 - skin * Math.abs(turn) * (curvature * skinDepth + shear * Math.abs(turn));
+  const marginLeft = Math.max(0, left - texel),
+    marginRight = Math.max(0, right - texel);
+  const freeLeft = Math.max(0, marginLeft - Math.max(0, -gaze) * travel) * scale;
+  const freeRight = Math.max(0, marginRight - Math.max(0, gaze) * travel) * scale;
+  const follow = span ? clamp(1 - (extra < 0 ? freeLeft : freeRight) / span) : 0;
+  // A bilinear sample straddles half a texel. Move the whole eye together
+  // only if its outer edge runs out of backing and the opposite edge has room.
+  const guard = (push: number, room: number, opposite: number) =>
+    Math.min(texel * 0.5, opposite) * clamp((push - room) / texel);
+  const sweep = (margin: number) => Math.min(travel, Math.max(0, texel - margin));
+  const inset =
+    guard(-extra + sweep(marginLeft) * Math.max(0, -gaze), freeLeft, freeRight) -
+    guard(extra + sweep(marginRight) * Math.max(0, gaze), freeRight, freeLeft);
+  if (follow || inset) return { follow, inset, skin };
+}
+
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
   if (j.role === 'stationary') return new Float32Array(mesh.rest);
   // Consumers transform their result into render or inspection coordinates.
@@ -767,6 +808,8 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
   const gain = j.gain ?? 1;
   const blink = clamp(pose.blink + (dir > 0 ? correction * pose.turn * pose.blink * (1 - pose.blink) : 0));
   const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
+  const surface = j.eyeSurface ? eyeProjection(j, pose.turn, pose.gaze * (1 - blink)) : undefined;
+  const travel = isEye ? gazeTravel(j) : 0;
   const stroke = isEye ? ease((blink - 0.68) / 0.32) : 0;
   const opening = j.closed ? (1 - blink) * (1 - ease((blink - 0.8) / 0.2)) : 1 - 0.91 * blink;
   // Once covered by the closed stroke, return the hidden surface to
@@ -774,6 +817,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
   // Correcting a single eye must not extend the authored closed interval.
   const follow = stroke * (1 - ease((Math.min(blink, pose.blink) - 0.95) / 0.05));
   const isHead = isEye || ['mouth', 'lips', 'hair', 'features', 'face'].includes(role);
+  const tiltGain = surface ? gain + surface.follow * (surface.skin - gain) : gain;
   const limb = role === 'sleeve' || role === 'arm';
   const mouthScale = (role === 'mouth' || role === 'lips') && j.mouth ? mouthWeight(role, pose) : 1;
   const inward = (dir > 0 ? pose.leftInward : pose.rightInward) ?? 0;
@@ -799,11 +843,7 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
       if (white && iris && (role === 'white' || role === 'lash')) {
         const u = clamp((x - white.x) / white.w);
-        const travel = Math.max(0, white.w - iris.w) * 0.27;
-        // Keep projection monotone even at maximum gain. The derivative of
-        // 4u(1-u) reaches ±4 at the canthi, so travel must stay below ¼ width.
-        const shift = Math.min(gain * Math.min(travel, white.w * 0.2), white.w * 0.24);
-        x += pose.gaze * shift * 4 * u * (1 - u);
+        x += pose.gaze * travel * 4 * u * (1 - u);
       }
       const scale = role === 'blink' ? stroke : opening;
       y = lid + (y - lid) * scale;
@@ -848,11 +888,17 @@ export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correctio
     }
     if (isHead) {
       const u = (x - headX) / head.w;
-      const projection = Math.max(0, 1 - 3.1 * u * u);
-      const depth = role === 'hair' ? 0.045 : role === 'face' || j.jaw ? 0.075 : 0.095;
-      x += head.w * pose.turn * gain * (depth * projection - 0.046 * u * pose.turn);
+      const projection = Math.max(0, 1 - curvature * u * u);
+      const depth = role === 'hair' ? 0.045 : role === 'face' || j.jaw ? skinDepth : featureDepth;
+      const dx = head.w * pose.turn * gain * (depth * projection - shear * u * pose.turn);
+      x += dx;
+      if (surface) {
+        const faceShift =
+          head.w * pose.turn * surface.skin * (skinDepth * projection - shear * u * pose.turn);
+        x += surface.inset + surface.follow * (faceShift - dx);
+      }
       const tilt = u * aperture + ((axis - headX) / head.w) * (1 - aperture);
-      y += head.h * pose.turn * gain * tilt * 0.018;
+      y += head.h * pose.turn * tiltGain * tilt * 0.018;
       if (role === 'hair') x += pose.sway * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
     }
     if (role !== 'fixed') {
