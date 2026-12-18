@@ -92,9 +92,85 @@ function joinIslands(page: Page, labels: Uint8Array, guide: Uint8Array, solid: b
   }
 }
 
+// Hair crossing an eye can look like a loose eyelash. Follow the connected
+// foreground strand on either side of the upper lash line. Keep the guide's
+// own strokes and only change ownership where a strand crossed a false lash.
+function followFringe(
+  page: Page,
+  roles: Role[],
+  labels: Uint8Array,
+  owners: Uint8Array,
+  source: Uint8ClampedArray,
+  guide: Uint8ClampedArray,
+  radius: number,
+) {
+  const { w, h } = page,
+    offsets = around(w);
+  let fringe: Uint8Array | undefined;
+  const close = (a: number, b: number, rgba: Uint8ClampedArray, tolerance: number) => {
+    const i = 4 * a,
+      j = 4 * b;
+    return (
+      (source[i] - rgba[j]) ** 2 + (source[i + 1] - rgba[j + 1]) ** 2 + (source[i + 2] - rgba[j + 2]) ** 2 <=
+      tolerance ** 2
+    );
+  };
+  for (const [index, eye] of page.layers.entries()) {
+    if (roles[index + 1] !== 'white' && roles[index + 1] !== 'eye') continue;
+    const left = Math.max(0, Math.floor(eye.x - eye.w / 2)),
+      right = Math.min(w, eye.x + 1.5 * eye.w);
+    const top = Math.max(0, Math.floor(eye.y - 0.75 * eye.h)),
+      bottom = Math.min(h, eye.y + 1.6 * eye.h);
+    const changed: [number, number][] = [];
+    let edge: number[] = [],
+      crossed = false;
+    for (let y = top; y < bottom; y++)
+      for (let x = left; x < right; x++) if (roles[labels[y * w + x]] === 'hair') edge.push(y * w + x);
+    for (let step = 0; step < radius / 2 && edge.length; step++) {
+      const next: number[] = [];
+      for (const i of edge)
+        for (const d of offsets) {
+          const j = i + d,
+            id = labels[j],
+            role = roles[id];
+          if (id >= labels[i] || (role !== 'face' && role !== 'features' && role !== 'lash')) continue;
+          const x = j % w,
+            y = Math.floor(j / w);
+          if (x < left || x >= right || y < top || y >= bottom || Math.abs(x - (i % w)) > 1) continue;
+          if (y >= eye.y && y <= eye.y + (eye.h * 2) / 3) continue;
+          if (!close(i, j, source, 60)) continue;
+          if (id === owners[j] && (role === 'lash' || close(j, j, guide, 30))) continue;
+          if (role === 'lash') crossed = true;
+          changed.push([j, id]);
+          labels[j] = labels[i];
+          next.push(j);
+        }
+      edge = next;
+    }
+    if (crossed) {
+      // A strand can be just one pixel wide. Exempt only this eye's
+      // foreground hair from the subsequent surface cleanup.
+      fringe ??= new Uint8Array(labels.length);
+      for (let y = top; y < bottom; y++)
+        for (let x = left; x < right; x++) {
+          const i = y * w + x;
+          if (roles[labels[i]] === 'hair') fringe[i] = 1;
+        }
+    } else for (const [i, id] of changed) labels[i] = id;
+  }
+  return fringe;
+}
+
 // Include the anti-aliased strokes and shadow of each feature. Floating a
 // cutout without its edges leaves an open lash or lip contour on the skin.
-function carryInk(page: Page, labels: Uint8Array, roles: Role[], solid: boolean[], pad: number) {
+function carryInk(
+  page: Page,
+  labels: Uint8Array,
+  roles: Role[],
+  solid: boolean[],
+  pad: number,
+  fringe?: Uint8Array,
+) {
   const { w, h } = page;
   // Remove single-texel spikes at joints without smoothing away a thin
   // authored highlight. Count only neighbours on the foreground.
@@ -103,7 +179,7 @@ function carryInk(page: Page, labels: Uint8Array, roles: Role[], solid: boolean[
   const offsets = around(w);
   for (let i = w + 1; i < map.length - w - 1; i++) {
     const own = map[i];
-    if (!own || !solid[own] || i % w === 0 || i % w === w - 1) continue;
+    if (!solid[own] || fringe?.[i] || i % w === 0 || i % w === w - 1) continue;
     for (const j of offsets) {
       const n = map[i + j];
       if (n !== 0 && n !== own && ++votes[n] >= 5) {
@@ -183,10 +259,17 @@ function carryInk(page: Page, labels: Uint8Array, roles: Role[], solid: boolean[
   }
 }
 
-// Continue the painted neckline under the chin, fading into the supplied
-// hidden fabric and skin. The original contours remain intact.
+// Continue the painted neckline beneath the chin and the cheek under a
+// corrected fringe. Keep the supplied skin under the eyelids and lips.
 type Plane = { imageData: ImageData; top: number; left: number };
-function underpaint(l: Plane, id: number, labels: Uint8Array, stride: number, pad: number) {
+function underpaint(
+  l: Plane,
+  id: number,
+  labels: Uint8Array,
+  stride: number,
+  pad: number,
+  cover?: Uint8Array,
+) {
   const { width: w, height: h, data } = l.imageData;
   const index = (p: number) => (Math.floor(p / w) + l.top) * stride + (p % w) + l.left;
   const dist = new Int16Array(w * h).fill(-1),
@@ -206,6 +289,7 @@ function underpaint(l: Plane, id: number, labels: Uint8Array, stride: number, pa
         dist[v] !== -1 ||
         Math.abs((v % w) - (i % w)) > 1 ||
         labels[index(v)] <= id ||
+        (cover && !cover[index(v)]) ||
         data[v * 4 + 3] < 180
       )
         continue;
@@ -252,8 +336,9 @@ export function separatePixels(
   const roles: Role[] = ['fixed', ...page.layers.map((l) => classify(l.name))];
   const solid = roles.map((role) => surfaces.includes(role));
   joinIslands(page, labels, owners, solid, radius);
-  carryInk(page, labels, roles, solid, radius);
-  return labels;
+  const fringe = followFringe(page, roles, labels, owners, source, guide, radius);
+  carryInk(page, labels, roles, solid, radius, fringe);
+  return { labels, roles, fringe };
 }
 
 // Bilinear filtering mixes transparent black into an unassociated texture.
@@ -306,8 +391,9 @@ export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
   const guide = pixels(plate).data;
   const source = subjectPixels(original, guide);
   if (!source) return;
-  const labels = separatePixels(page, source, guide, owners, radius);
-  if (!labels) return;
+  const result = separatePixels(page, source, guide, owners, radius);
+  if (!result) return;
+  const { labels, roles, fringe } = result;
   for (const [number, layer] of layers.entries()) {
     if (layer.hidden) continue;
     const { data, width, height } = layer.imageData;
@@ -323,7 +409,9 @@ export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
         }
         // Behind another layer, keep the guide's hidden paint.
       }
-    if (classify(layer.name) === 'body') underpaint(layer, number + 1, labels, w, radius);
+    const role = roles[number + 1];
+    if (role === 'body') underpaint(layer, number + 1, labels, w, radius);
+    if (role === 'face' && fringe) underpaint(layer, number + 1, labels, w, Math.ceil(radius / 2), fringe);
     feather(layer, number + 1, labels, source, w);
   }
   ctx.clearRect(0, 0, w, h);
