@@ -152,11 +152,11 @@ test('alpha contact check detects a hole hidden inside geometrically overlapping
   };
   const cheek = patch('face', crop),
     shirt = patch('body', body);
-  assert.equal(neckGap(crop, [cheek, shirt]), 0);
+  assert.equal(neckGap(crop, [cheek, shirt]).rows, 0);
   shirt.image.data.fill(0, 0, 4 * body.w * 32);
-  assert.ok(neckGap(crop, [cheek, shirt]) >= 10);
+  assert.ok(neckGap(crop, [cheek, shirt]).rows >= 10);
   const collar = patch('collar', { ...crop, y: 94, h: 20 });
-  assert.equal(neckGap(crop, [cheek, shirt, collar]), 0);
+  assert.equal(neckGap(crop, [cheek, shirt, collar]).rows, 0);
 });
 
 test('a portable work resumes corrections, redo and hand timing, rejects damaged source', async () => {
@@ -349,9 +349,9 @@ test('a narrow neck remains attached at either turn extreme while a real gap is 
         xy: poseMesh(mesh, l, rig.bind(l), pose, 0),
       };
     });
-    assert.equal(neckGap(head, patches, pose), 0);
+    assert.equal(neckGap(head, patches, pose).rows, 0);
     patches[1].image.data.fill(0, 0, 4 * neck.w * 26);
-    assert.ok(neckGap(head, patches, pose) > 4);
+    assert.ok(neckGap(head, patches, pose).rows > 4);
   }
 });
 

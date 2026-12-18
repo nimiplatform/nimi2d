@@ -7,6 +7,7 @@ import {
 import { arr, bool, int, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { sha256 } from '../../glb';
 import { patch, PatchIssue } from './patch';
+import { sourceStroke } from './source-stroke';
 import { cutPart, CutIssue } from '../cut';
 import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
@@ -1184,7 +1185,7 @@ export function productionTools(
   const paint = defineTool({
     name: 'patch_layer',
     description:
-      'Paint one closed SVG path in unposed document pixels. Use behind to extend material or over to replace a mark. Choose sampleOffset for texture or color for flat paint. Use restore to bring back missing original strokes behind a restorable layer, erase to trim. Neither takes a sample or color. Inspect rest and motion before accepting.',
+      'Preview one closed SVG path in unposed document pixels. For omitted strokes use reference on an aligned cut (garment, prop or hair). Copies the original PNG only into missing paint. Optional covers extend that paint under named upper layers. Leave real openings clear. Use restore for ink erased from a layer, erase to trim. Only behind or over require sampleOffset or color. Compare rest and motion before keep_patch.',
     parameters: obj({
       id,
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+$', maxLength: 3000 }),
@@ -1204,7 +1205,7 @@ export function productionTools(
           }),
         }),
       ),
-      mode: oneOf(['behind', 'over', 'erase', 'restore']),
+      mode: oneOf(['behind', 'over', 'erase', 'restore', 'reference']),
       preserveTone: opt(
         bool({
           description:
@@ -1216,7 +1217,7 @@ export function productionTools(
           minItems: 1,
           maxItems: 64,
           description:
-            'For over with sampleOffset on a revealed patch, use its covers to restrict the stroke to paint hidden by those layers at rest.',
+            'For reference, extend repaired edges behind these layers inside the path. For over with sampleOffset, restrict to paint hidden by these layers at rest.',
         }),
       ),
       reason,
@@ -1226,6 +1227,12 @@ export function productionTools(
         const base = await current();
         job.paintReview = undefined;
         const target = part(base, id);
+        if (mode === 'reference') {
+          if (!job.current.candidate?.fitted || color || sampleOffset || preserveTone !== undefined)
+            throw new ToolProblem('请在已对齐的分区稿上选择原画范围，不要指定颜色、取样或阴影。');
+          const proposed = await sourceStroke(base, target, source, path, covers ?? []);
+          return comparePatch(api.taskId, id, base, proposed, true);
+        }
         const proposed = await patch(base, target, path, {
           color,
           mode,

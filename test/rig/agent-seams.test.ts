@@ -25,6 +25,23 @@ function layer(id: string, name: string, x: number, y: number, w: number, h: num
 }
 
 const lift = { ...defaultMotion, arm: 1, turn: 0, drag: 0 };
+test('a gap already open at rest is visible in the contact sheet even without an arm', () => {
+  const page: Page = {
+    w: 200,
+    h: 200,
+    warnings: [],
+    layers: [layer('p0', 'body', 50, 100, 100, 100), layer('p1', 'face', 60, 10, 80, 80)],
+  };
+  const figure = buildFigure(page, structure(page, []));
+  const [gap] = inspectSeams(figure);
+  assert.equal(gap.kind, 'gap');
+  assert.deepEqual(gap.layers, ['p0', 'p1']);
+  assert.equal(gap.ms, 0);
+  assert.ok(Math.abs(gap.magnitude - 10) <= 1);
+  const [x, y, w, h] = gap.bounds;
+  assert.ok(x <= 100 && x + w > 100 && y <= 90 && y + h >= 100);
+});
+
 test('a wrist can leave the torso without detaching from the cuff', () => {
   const figure = picture({
     extras: [layer('p3', 'glove', 128, 132, 21, 20)],

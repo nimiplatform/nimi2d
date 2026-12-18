@@ -54,7 +54,7 @@ export function rasterize(
 
 // Check the actual deformed contact strip. Keep hair and decorative shadows
 // out of this raster; they can conceal a hole in the neck in a full render.
-export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral): number {
+export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral) {
   const [dx, dy] = upperBodyShift(head, pose);
   const w = Math.min(96, Math.max(6, Math.ceil(head.w * 0.15)));
   const h = Math.min(256, Math.max(12, Math.ceil(head.h * 0.54)));
@@ -77,7 +77,10 @@ export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral): n
     while (next < h && !torso[next * w + x]) next++;
     widest = Math.max(widest, next - chin - 1);
   }
-  return widest;
+  // Decisions use the same sampled strip at every resolution. Show its
+  // height in artwork pixels, with room to see both sides of the joint.
+  const bounds: [number, number, number, number] = [head.x, head.y + 0.68 * head.h, head.w, head.h * 0.54];
+  return { rows: widest, pixels: (widest * bounds[3]) / h, bounds };
 }
 
 type Surface = { layer: Box; image: SeamLayer['image'] };

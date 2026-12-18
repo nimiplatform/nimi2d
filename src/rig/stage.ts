@@ -35,6 +35,7 @@ export type Figure = {
   parts: Part[];
   basis: Basis;
   issues: string[];
+  neck?: { layers: string[]; ms: number; gap: ReturnType<typeof neckGap> };
   page: Page;
   structure: Structure;
   changed: number;
@@ -272,30 +273,29 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   }
   if (parts.some((p) => p.joint.grip))
     mountGrips({ parts, page, structure, issues }, poseTimes(structure.motion));
+  let neck: Figure['neck'];
   if (face && body) {
-    for (const [label, pose] of [
-      ['起始姿态', restPose(structure.motion)],
-      [
-        '眨眼 · ' + (blinkHoldStart(structure.motion) - 53) + ' ms',
-        sample(structure.motion, blinkHoldStart(structure.motion) - 53),
-      ],
-      ['转头 · 950 ms', sample(structure.motion, 950)],
-      ['摆臂 · 1460 ms', sample(structure.motion, 1460)],
-      ['收臂 · 2200 ms', sample(structure.motion, 2200)],
+    for (const [name, ms] of [
+      ['起始姿态', 0],
+      ['眨眼', blinkHoldStart(structure.motion) - 53],
+      ['转头', 950],
+      ['摆臂', 1460],
+      ['收臂', 2200],
     ] as const) {
+      const pose = ms === 0 ? restPose(structure.motion) : sample(structure.motion, ms);
       const gap = neckGap(
         face,
-        contact.map(
-          ({ mesh, joint, layer, image }): SeamLayer => ({
-            part: joint.role as SeamLayer['part'],
-            mesh,
-            image,
-            xy: poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection),
-          }),
-        ),
+        contact.map(({ mesh, joint, layer, image }): SeamLayer => ({
+          part: joint.role as SeamLayer['part'],
+          mesh,
+          image,
+          xy: poseMesh(mesh, layer, joint, pose, structure.motion.leftCorrection),
+        })),
         pose,
       );
-      if (gap > 1) {
+      if (gap.rows > 1) {
+        neck = { ms, gap, layers: contact.map((p) => p.layer.id) };
+        const label = ms ? name + ' · ' + ms + ' ms' : name;
         issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
         break;
       }
@@ -339,7 +339,16 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     part.lens = children;
     part.map = lens;
   }
-  return { page, basis, parts: parts.filter((p) => !merged.has(p)), structure, issues, changed, missedMasks };
+  return {
+    page,
+    basis,
+    parts: parts.filter((p) => !merged.has(p)),
+    structure,
+    issues,
+    neck,
+    changed,
+    missedMasks,
+  };
 }
 
 type SurfaceSource = Pick<Figure, 'page' | 'structure'>;

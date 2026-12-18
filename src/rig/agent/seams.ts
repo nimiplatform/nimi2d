@@ -8,7 +8,7 @@ export type SeamRisk = {
   layers: string[];
   ms: number;
   bounds: [number, number, number, number];
-  // Mean opening / separation in artwork pixels, or exposed folded area in px².
+  // Opening or separation in artwork pixels, or exposed folded area in px².
   magnitude: number;
 };
 
@@ -51,8 +51,21 @@ export function inspectSeams(figure: Figure, overlaps?: Overlap[]): SeamRisk[] {
     parts,
     structure: { motion },
   } = figure;
+  // The moving-edge detector starts from intact neighbours. A break
+  // already present at rest must also be shown on the comparison sheet.
+  const structural: SeamRisk[] = [];
+  if (figure.neck) {
+    const { ms, layers, gap } = figure.neck;
+    structural.push({
+      kind: 'gap',
+      layers,
+      ms,
+      magnitude: Math.round(gap.pixels * 10) / 10,
+      bounds: gap.bounds,
+    });
+  }
   const moving = parts.map(({ joint }) => !!joint.follow || joint.role === 'arm' || joint.role === 'sleeve');
-  if (!moving.some(Boolean)) return [];
+  if (!moving.some(Boolean)) return structural;
   const scale = Math.min(1, 512 / Math.max(page.w, page.h));
   const w = Math.ceil(page.w * scale),
     h = Math.ceil(page.h * scale);
@@ -219,7 +232,7 @@ export function inspectSeams(figure: Figure, overlaps?: Overlap[]): SeamRisk[] {
   const first = (kind: SeamRisk['kind']) => ranked.find((entry) => entry.risk.kind === kind);
   for (const entry of [first('fold'), first('gap'), ...ranked]) {
     if (entry && !selected.some((chosen) => samePlace(chosen.risk, entry.risk))) selected.push(entry);
-    if (selected.length === 5) break;
+    if (selected.length + structural.length === 5) break;
   }
-  return selected.sort((a, b) => b.score - a.score).map(({ risk }) => risk);
+  return [...structural, ...selected.sort((a, b) => b.score - a.score).map(({ risk }) => risk)];
 }

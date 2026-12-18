@@ -479,6 +479,25 @@ test('a later iris preview cannot silently include a jaw edit in the same approv
   assert.deepEqual(submits, []);
 });
 
+test('original ink and user-supplied paint cannot be mixed in a source repair', async () => {
+  const { job, choice, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.draft = async () => work;
+  const before = job.current.candidate;
+  const invalid = await invoke(job, choice, 1, 'patch_layer', {
+    id: 'p1',
+    mode: 'reference',
+    color: '#00ff11',
+    path: 'M0 0H10V10Z',
+    reason: '试放补笔',
+  });
+  assert.ok(invalid.isError);
+  assert.match(JSON.stringify(invalid.output), /不要指定颜色/);
+  assert.equal(available(job, 'keep_patch'), false);
+  assert.deepEqual((await reopen()).current.candidate, before);
+});
+
 test('a proposed repair cannot pass off its own claims as confirmed progress', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();
