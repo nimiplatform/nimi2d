@@ -71,6 +71,19 @@ function check(page: Page, history: Edit[]) {
   return reviewFigure({ page, parts, structure: controls });
 }
 
+test('closed artwork checks the original lids at rest and the iris after the eyes open', () => {
+  const page = art();
+  const take: Edit = { kind: 'motion', motion: { ...defaultMotion, closedAtRest: true } };
+  assert.match(check(page, [take]).join(), /左眼闭眼线在 0 ms 不可见/);
+  assert.deepEqual(check(page, [reorder, take]), []);
+  const moved = { ...page, layers: page.layers.map((p) => (p.id === 'p5' ? { ...p, x: p.x + 5 } : p)) };
+  assert.match(checkAlignment(page, moved, true)!, /眼睛/);
+  assert.equal(checkAlignment(page, moved), undefined);
+  const iris = page.layers.find((l) => l.name === 'eye_R_iris')!;
+  iris.x += 27;
+  assert.match(check(page, [reorder, take]).join(), /右眼虹膜/);
+});
+
 test('an opaque face hides the closed eyelid only in motion; reorder keeps the binding and is reversible', async () => {
   const page = art();
   const { doc } = await start(new Uint8Array([1]), 'Drawing', 'svg');
@@ -92,6 +105,20 @@ test('a crossing arm retains its anatomical side without concealing a genuinely 
   assert.match(check(missing, [reorder, side]).join(), /未识别角色左臂/);
   const sleeve: Edit = { kind: 'bind', layer: 'p3', settings: { role: 'sleeve', side: 'left' } };
   assert.match(check(page, [reorder, side, sleeve]).join(), /仅识别一侧衣袖/);
+});
+
+test('a tilted face does not hide a leg, and two fragments on one side do not establish a pair', () => {
+  const page = art();
+  page.layers.find((l) => l.name === 'face_base')!.x = 40;
+  assert.doesNotMatch(check(page, [reorder]).join(), /未识别角色.腿|左右命名与画面位置不符，请复核 leg/);
+  const right = page.layers.find((l) => l.name === 'leg_R')!;
+  page.layers = page.layers.filter((l) => l.name !== 'leg_L');
+  assert.match(check(page, [reorder]).join(), /未识别角色左腿/);
+  page.layers.push({ ...right, id: 'p89', name: 'shoe_R', x: right.x + 5, y: 137 });
+  assert.match(check(page, [reorder]).join(), /未识别角色左腿/);
+  const crossed: Edit = { kind: 'bind', layer: 'p89', settings: { role: 'leg', side: 'left' } };
+  assert.doesNotMatch(check(page, [reorder, crossed]).join(), /未识别角色.腿/);
+  assert.match(check(page, [reorder, crossed]).join(), /左右命名与指定侧别不符/);
 });
 
 test('highlight on white, not on iris, has no visible contrast; missing limbs and detached joints are flagged', () => {

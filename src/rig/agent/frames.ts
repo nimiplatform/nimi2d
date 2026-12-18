@@ -1,5 +1,5 @@
 import { canvas, pixels, tint } from '../artwork';
-import { duration, poseMesh, sample, neutral, type Pose } from '../rig';
+import { duration, poseMesh, sample, neutral, eyeTimes, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
 import { inspectSeams, type Overlap } from './seams';
@@ -145,7 +145,8 @@ function faceBounds(figure: Figure, view: Stage['view']) {
 
 export type Preview = (frame: Uint8Array<ArrayBuffer>, name?: string, details?: HTMLCanvasElement) => void;
 
-export const playback = [0, 807, 890, 1460, 2220, 3200];
+export const playback = (motion: Motion) =>
+  motion.closedAtRest ? eyeTimes(motion) : [0, 807, 890, 1460, 2220, 3200];
 
 export function motionDetails(work: Active, original: HTMLCanvasElement) {
   const overlaps: Overlap[] = [];
@@ -160,7 +161,7 @@ export async function reviewMotion(
   original: HTMLCanvasElement,
   show?: Preview,
   focus: Focus = 'all',
-  times = playback,
+  times = playback(work.figure.structure.motion),
 ) {
   const details = motionDetails(work, original);
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { paintChanges } from '../../src/rig/agent/paint-preview';
+import { paintChanges, paintFocus } from '../../src/rig/agent/paint-preview';
 
 function raster(width: number, height: number) {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -45,4 +45,38 @@ test('a single alpha change has nonempty bounds, even at the canvas origin', () 
   assert.equal(changes.maxDelta, 1);
   assert.equal(changes.pixels, 1);
   assert.throws(() => paintChanges(current, raster(1, 4)), /尺寸/);
+});
+
+test('choose the most overlapping exposure on this layer and include the moving brush in the view', () => {
+  const box = paintFocus(800, 640, 'p1', [200, 210, 30, 25], [
+    { base: 'p2', ms: 800, restBounds: [200, 210, 30, 25], bounds: [270, 160, 30, 25] },
+    { base: 'p1', ms: 840, restBounds: [225, 210, 22, 25], bounds: [220, 230, 22, 25] },
+    { base: 'p1', ms: 890, restBounds: [200, 210, 21, 25], bounds: [310, 140, 21, 25] },
+  ]);
+  assert.equal(box.ms, 890);
+  assert.ok(box.x <= 200 && box.y <= 140);
+  assert.ok(box.x + box.w >= 340 && box.y + box.h >= 235);
+});
+
+test('an unrelated or touching exposure cannot choose the frame and a clipped view stays inside the canvas', () => {
+  const box = paintFocus(300, 220, 'p1', [285, 200, 15, 20], [
+    { base: 'p2', ms: 800, restBounds: [285, 200, 15, 20], bounds: [110, 90, 15, 20] },
+    { base: 'p1', ms: 890, restBounds: [265, 200, 20, 20], bounds: [285, 200, 20, 20] },
+  ]);
+  assert.equal(box.ms, 1460);
+  assert.equal(box.x + box.w, 300);
+  assert.equal(box.y + box.h, 220);
+});
+
+test('full-frame differences remain counted even when a tiny brush preview excludes a distant mark', () => {
+  const current = raster(320, 210), proposed = raster(320, 210);
+  const focus = paintFocus(320, 210, 'p1', [90, 120, 8, 8], []);
+  assert.equal(paintChanges(current, proposed, focus), undefined);
+  proposed.put(91, 126, [50, 70, 80, 230]);
+  proposed.put(317, 6, [10, 0, 0, 255]);
+  const moved = paintChanges(current, proposed, focus)!;
+  assert.equal(moved.pixels, 2);
+  assert.equal(moved.outside, 1);
+  assert.equal(moved.changed[126 * 320 + 91], 230);
+  assert.deepEqual(moved.bounds, [91, 6, 227, 121]);
 });

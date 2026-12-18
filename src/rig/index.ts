@@ -26,6 +26,7 @@ import {
 import * as ai from './illustrate';
 import {
   Production,
+  canRequestEyes,
   canReviewMap,
   correctionLimit,
   listProductions,
@@ -36,7 +37,7 @@ import {
 } from './agent/record';
 import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
-import { faceDetail } from './agent/portrait';
+import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
 import { inspectFringe, previewFringe } from './agent/fringe';
 import { readMap } from './agent/partition';
@@ -1082,6 +1083,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     refreshTitle();
     const { motion } = current.figure.structure;
     showChecks(current);
+    const closed = input('closedAtRest');
+    el('restEyes').hidden = ![-1, 1].every((side) =>
+      ['white', 'blink'].every((role) =>
+        current!.figure.parts.some((p) => p.joint.role === role && p.joint.dir === side),
+      ),
+    );
+    closed.checked = !!motion.closedAtRest;
+    closed.onchange = () => {
+      const next = { ...motion };
+      if (closed.checked) next.closedAtRest = true;
+      else delete next.closedAtRest;
+      commit({ kind: 'motion', motion: next });
+    };
     const curves = el('curves');
     curves.replaceChildren();
     for (const [channel, color] of [
@@ -1544,7 +1558,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const history = select('history');
   const requestOption = (path: string, created: Date) =>
     new Option(
-      { png: '分区图', svg: 'SVG', patch: '遮挡补画' }[ai.requestKind(path)] +
+      { png: '分区图', svg: 'SVG', patch: '局部补画' }[ai.requestKind(path)] +
         ' · ' +
         created.toLocaleString(),
       path,
@@ -1976,11 +1990,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     updateGenerationMode();
   };
   function resumeOption(r: Receipt) {
+    button('underpaint').textContent = r.needsFace ? '为闭眼原稿补画睁眼' : '检查并补画遮挡处';
     button('underpaint').hidden =
       !r.candidate?.fitted ||
       !!r.painting ||
       !!r.partition ||
-      !!r.needsFace ||
+      (!!r.needsFace && !canRequestEyes(r)) ||
       !!r.waiting ||
       r.id !== runs.value;
     button('newReview').hidden =
@@ -1998,7 +2013,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const [work, source] = await Promise.all([record.draft(), record.source()]);
     const selection =
       work && record.current.needsFace && !record.current.partition && !current
-        ? await faceDetail(work, await decodeCanvas(source), await previousSelection(record))
+        ? await portraitPreview(record, work, await decodeCanvas(source), await previousSelection(record))
         : undefined;
     return { record, work, source, selection };
   }
@@ -2039,7 +2054,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('intro').hidden = true;
     }
     el('preview').hidden = !current;
-    if (selection) showFilm(selection.sample, '眼口选区');
+    if (selection) showFilm(selection.sample, record.current.opening ? '睁眼试稿' : '眼口选区');
     input('compare').disabled = false;
     input('compare').parentElement!.hidden = false;
     const r = record.current;
@@ -2124,19 +2139,21 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     choice = verified;
     previousRun = prior?.id ?? '';
     extension = prior && !seed ? correctionLimit(prior) : undefined;
-    if (seed === 'occlusion' && !verified.illustrator.mask) {
+    if ((seed === 'occlusion' || seed === 'eyes') && !verified.illustrator.mask) {
       choice = undefined;
       throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
     }
     const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
     const remaining = seed ? plan.maxDrawings : plan.maxDrawings - (prior?.drawings ?? 0);
     el('choice').textContent =
-      (seed === 'occlusion'
-        ? '只补画被遮住的部分。另存候选，保留当前动作、绑定和原稿。'
-        : seed
-          ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') +
-            '这次检查另存为新候选，原记录不会改变。'
-          : '') +
+      (seed === 'eyes'
+        ? '仅适合原稿双眼闭合的角色。补画睁眼时的样子，另存候选供你核对眼形和瞳色。'
+        : seed === 'occlusion'
+          ? '只补画被遮住的部分。另存候选，保留当前动作、绑定和原稿。'
+          : seed
+            ? (prior?.waiting ? '上次请求结果不明，仍可能计费。' : '') +
+              '这次检查另存为新候选，原记录不会改变。'
+            : '') +
       verified.director.provider +
       ' 会查看原画、要求和动作画面，最多再调用 ' +
       (seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0)) +
@@ -2149,11 +2166,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             ? ' 会收到原画、绘图要求和补画选区，最多再绘图 '
             : ' 会收到原画和绘图要求，最多再绘图 ') +
           remaining +
-          ' 次。'
+          ' 次。' +
+          (verified.illustrator.mask && !seed && !prior?.restoreOnly
+            ? '双眼闭合时，可在此额度内补画睁眼特写。新增眼形和瞳色留给你确认。'
+            : '')
         : '沿用已有分层，不重新绘图。') +
       '请仅提交获准的素材。按服务实际用量计费，金额未知，停止后仍可能计费。';
     button('send').textContent =
-      seed === 'occlusion'
+      seed === 'occlusion' || seed === 'eyes'
         ? '同意检查，最多补画一次'
         : seed
           ? '同意并开始检查'
@@ -2168,7 +2188,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('verify').onclick = () => void run(() => verify(false));
   button('resume').onclick = () => void run(() => verify(true));
   button('newReview').onclick = () => void run(() => verify(true, 'candidate'));
-  button('underpaint').onclick = () => void run(() => verify(true, 'occlusion'));
+  button('underpaint').onclick = () =>
+    void run(() => verify(true, production?.current.needsFace ? 'eyes' : 'occlusion'));
   async function make() {
     if (jobAbort || !choice) return;
     const authorized = choice;
@@ -2289,7 +2310,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           fmt === 'png' ? '下载分区图 PNG' : fmt === 'patch' ? '下载补画参考图' : '下载 AI 原稿文本';
         if (fmt === 'patch') {
           if (!current && reference) showFilm(raw, '补画参考');
-          job('已找回补画参考图。继续原制作任务时，只会将选区内的补画合入对应候选。');
+          job('已找回局部补画。请回到原制作任务核对效果。只会使用选区内的笔触。');
           return;
         }
         if (fmt === 'png') {

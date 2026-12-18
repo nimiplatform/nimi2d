@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { makeRedraw } from '../redraw';
-import { mouthReviewTime, poseMesh, sample, triangulate, type Redraw } from '../rig';
+import { eyeTimes, mouthReviewTime, poseMesh, sample, triangulate, type Redraw } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 
@@ -71,7 +71,9 @@ function inspect(figure: Figure, part: Part, requested?: string[]) {
   const owner = new Uint8Array(mask.length);
   const exposed = new Uint16Array(mask.length);
   const inks = new Map<Part, ImageData>();
-  const times = [0, mouthReviewTime(motion), 775, 807, 860, 860 + motion.blinkMs, 1030, 1460, 2200];
+  const times = motion.closedAtRest
+    ? [...eyeTimes(motion), mouthReviewTime(motion), 1460, 2200]
+    : [0, mouthReviewTime(motion), 775, 807, 860, 860 + motion.blinkMs, 1030, 1460, 2200];
 
   for (const ms of times) {
     const pose = sample(motion, ms);

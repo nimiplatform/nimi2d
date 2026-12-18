@@ -40,6 +40,7 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
   );
   assert.deepEqual(lastMarks([action('finish_take'), first, action('assign_regions')]), boxes);
   assert.equal(lastMarks([action('assign_regions'), first]), undefined);
+  assert.equal(lastMarks([action('paint_open_eyes'), first]), undefined);
   assert.equal(
     lastMarks([action('mark_features', { ...boxes, mouth: [100, 0, 1200, 230] }), first]),
     undefined,

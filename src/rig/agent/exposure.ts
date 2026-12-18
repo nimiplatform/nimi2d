@@ -1,6 +1,6 @@
 import { pixels } from '../artwork';
 import type { Active } from '../project';
-import { neutral, poseMesh, sample } from '../rig';
+import { restPose, poseMesh, sample, blinkHoldStart, type Pose } from '../rig';
 import { rasterize } from '../seam';
 import { hiddenPixels } from './hidden-paint';
 import { restIndex } from './matte';
@@ -62,7 +62,7 @@ export function inspectExposure(work: Active): Exposure[] {
     n = w * h;
   const area = { x: 0, y: 0, w, h };
   const images = parts.map((part) => pixels(part.map));
-  const project = (k: number, pose: typeof neutral) => {
+  const project = (k: number, pose: Pose) => {
     const { mesh, layer, joint } = parts[k];
     const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
     if (scale === 1) return xy;
@@ -72,7 +72,7 @@ export function inspectExposure(work: Active): Exposure[] {
     }
     return xy;
   };
-  const rest = parts.map((_, k) => project(k, neutral));
+  const rest = parts.map((_, k) => project(k, restPose(motion)));
   const owners = new Uint8Array(n),
     front = new Uint8Array(n);
   for (const [k, { mesh }] of parts.entries()) {
@@ -97,7 +97,7 @@ export function inspectExposure(work: Active): Exposure[] {
     visited = new Uint8Array(n);
   const best: Region[] = [];
   const limit = 6;
-  for (const ms of [1460, 890, 2200]) {
+  for (const ms of [1460, blinkHoldStart(motion) + 30, 2200]) {
     const pose = sample(motion, ms);
     front.fill(0);
     visited.fill(0);

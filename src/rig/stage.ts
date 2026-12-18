@@ -14,7 +14,9 @@ import {
   type Mesh,
   type Joint,
   type Structure,
-  neutral,
+  blinkHoldStart,
+  openingMs,
+  restPose,
   lipTransitionKeys,
   mountAttachments,
   mouthWeight,
@@ -192,11 +194,13 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     const torso = contact.filter((p) => p.layer !== face);
     // A saved seam belongs to its original sleeve and contacting surfaces.
     // Motion and colour edits must not re-sample the SVG alpha threshold.
-    const contactsChanged = source && parts.some(({ layer, joint }, i) => {
-      const prior = source.layers[i]?.binding.role;
-      if (!layer.sourceBounds && prior === joint.role) return false;
-      return [prior, joint.role].some((r) => r === 'face' || r === 'body' || r === 'collar');
-    });
+    const contactsChanged =
+      source &&
+      parts.some(({ layer, joint }, i) => {
+        const prior = source.layers[i]?.binding.role;
+        if (!layer.sourceBounds && prior === joint.role) return false;
+        return [prior, joint.role].some((r) => r === 'face' || r === 'body' || r === 'collar');
+      });
     for (const [i, { joint, layer, mesh }] of parts.entries()) {
       if (joint.role !== 'sleeve') continue;
       const saved = source?.layers[i];
@@ -238,8 +242,11 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     mountGrips({ parts, page, structure, issues }, poseTimes(structure.motion));
   if (face && body) {
     for (const [label, pose] of [
-      ['中性', neutral],
-      ['半闭眼 · 807 ms', sample(structure.motion, 807)],
+      ['起始姿态', restPose(structure.motion)],
+      [
+        '眨眼 · ' + (blinkHoldStart(structure.motion) - 53) + ' ms',
+        sample(structure.motion, blinkHoldStart(structure.motion) - 53),
+      ],
       ['转头 · 950 ms', sample(structure.motion, 950)],
       ['摆臂 · 1460 ms', sample(structure.motion, 1460)],
       ['收臂 · 2200 ms', sample(structure.motion, 2200)],
@@ -324,7 +331,10 @@ function positions({ mesh, layer, joint }: Part, figure: SurfaceSource, pose: Po
 function makeMesh(part: Part, figure: SurfaceSource, z: number) {
   const geometry = new THREE.BufferGeometry();
   geometry.setIndex(part.mesh.triangles);
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions(part, figure, neutral, z), 3));
+  geometry.setAttribute(
+    'position',
+    new THREE.BufferAttribute(positions(part, figure, restPose(figure.structure.motion), z), 3),
+  );
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(part.mesh.uv, 2));
   const map = new THREE.CanvasTexture(part.map);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -521,7 +531,8 @@ export class Stage {
 }
 
 function poseTimes(clip: Structure['motion']) {
-  const end = 860 + clip.blinkMs;
+  const closed = blinkHoldStart(clip);
+  const end = closed + clip.blinkMs;
   return [
     ...new Set([
       0,
@@ -532,6 +543,7 @@ function poseTimes(clip: Structure['motion']) {
       510,
       600,
       700,
+      ...(clip.closedAtRest ? [openingMs, closed - 105, closed - 52, closed, duration - openingMs] : []),
       755,
       790,
       817,
@@ -621,7 +633,7 @@ export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
   const speech = part.joint.jaw ? 'mouth' : role === 'lips' || role === 'mouth' ? role : null;
   let delta: Float32Array | undefined;
   if (speech) {
-    const open = positions(part, f, { ...neutral, mouth: 1 }, z);
+    const open = positions(part, f, { ...restPose(motion), mouth: 1 }, z);
     delta = new Float32Array(base.length);
     for (let i = 0; i < base.length; i++) {
       delta[i] = speech === 'lips' ? base[i] - open[i] : open[i] - base[i];
@@ -652,7 +664,7 @@ export function bakeSurface(part: Part, f: SurfaceSource, z: number) {
   }
   geometry.morphAttributes.position = targets;
   mesh.updateMorphTargets();
-  if (speech) mesh.morphTargetInfluences![count] = mouthWeight(speech, neutral);
+  if (speech) mesh.morphTargetInfluences![count] = mouthWeight(speech, restPose(motion));
   const track = new THREE.NumberKeyframeTrack(
     mesh.name + '.morphTargetInfluences',
     times.map((t) => t / 1000),
@@ -670,9 +682,10 @@ function cover(f: Figure) {
   const painted = new Uint16Array(size * size);
   const result = new ImageData(size, size);
   const dest = result.data;
+  const pose = restPose(f.structure.motion);
   for (const [i, part] of f.parts.entries()) {
     const { mesh, layer, joint, map } = part;
-    const xy = poseMesh(mesh, layer, joint, neutral, f.structure.motion.leftCorrection);
+    const xy = poseMesh(mesh, layer, joint, pose, f.structure.motion.leftCorrection);
     const image = pixels(map);
     const src = image.data;
     rasterize(

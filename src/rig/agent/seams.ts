@@ -1,5 +1,5 @@
 import { pixels } from '../artwork';
-import { poseMesh, sample, type Mesh } from '../rig';
+import { poseMesh, sample, blinkHoldStart, type Mesh } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 
@@ -104,7 +104,7 @@ export function inspectSeams(figure: Figure, overlaps?: Overlap[]): SeamRisk[] {
 
   const rest = frame(0);
   const best = new Map<string, { risk: SeamRisk; score: number }>();
-  for (const ms of [1460, 890, 2200]) {
+  for (const ms of [1460, blinkHoldStart(motion) + 30, 2200]) {
     const now = frame(ms);
     if (overlaps && rest.overlap && now.overlap) {
       for (const [pair, n] of rest.overlap) {

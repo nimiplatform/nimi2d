@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AnimationClip, AnimationMixer, Vector3 } from 'three';
+import { edit, pack, start, unpack } from '../../src/rig/document';
 import {
   defaultMotion,
+  eyeTimes,
+  motion,
   neutral,
   poseMesh,
+  restPose,
   sample,
   structure,
   type Layer,
   type Page,
 } from '../../src/rig/rig';
-import { bakePart, buildFigure } from '../../src/rig/stage';
+import { bakePart, bakeSurface, buildFigure } from '../../src/rig/stage';
 import { eyelidOffsets } from '../../src/rig/seam';
 
 function layer(id: string, name: string, x: number, y: number, w: number, h: number, stroke = false): Layer {
@@ -41,6 +46,75 @@ const page: Page = {
 };
 const f = buildFigure(page, structure(page, []));
 const [, white, lash, closed] = f.parts;
+
+test('a closed original wakes independently of its blink amplitude and survives save, undo and redo', async () => {
+  const source = await start(Uint8Array.of(4, 1, 8), 'eyes.psd', 'psd');
+  const closedClip = { ...defaultMotion, closedAtRest: true as const };
+  const doc = edit(source.doc, { kind: 'motion', motion: closedClip });
+  const saved = await unpack(pack({ ...source, doc, basis: f.basis }));
+  const before = edit(saved.doc, 'undo');
+  assert.deepEqual(restPose(structure(page, before.past).motion), neutral);
+  const restored = structure(page, edit(before, 'redo').past).motion;
+  assert.deepEqual(restored, closedClip);
+  assert.equal(motion.safeParse({ ...defaultMotion, closedAtRest: 'yes' }).success, false);
+  assert.deepEqual(eyeTimes(defaultMotion), [0, 807, 890, 1025, 1460, 3200]);
+  for (const blinkMs of [40, 120, 420]) {
+    const clip = { ...restored, blinkMs };
+    assert.deepEqual(
+      eyeTimes(clip).map((t) => sample(clip, t).blink),
+      [1, 0.5, 0, 1, 0, 1],
+    );
+    for (const t of [0, 3200]) {
+      assert.equal(sample({ ...clip, blink: 0 }, t).blink, 1);
+      assert.equal(sample(clip, t).blink, restPose(clip).blink);
+    }
+    assert.equal(sample({ ...clip, blink: 0 }, 1530).blink, 0);
+    assert.notEqual(sample(clip, 720).gaze, 0);
+    for (let t = 1; t <= 720; t++) {
+      assert.ok(sample(clip, t).blink < sample(clip, t - 1).blink);
+      assert.ok(sample(clip, 2480 + t).blink > sample(clip, 2479 + t).blink);
+    }
+    assert.ok(sample(clip, 1499).blink < 1);
+    assert.equal(sample(clip, 1500 + blinkMs).blink, 1);
+    assert.ok(sample(clip, 1501 + blinkMs).blink < 1);
+  }
+});
+
+test('the baked mesh starts and stops on the original eyelid, even before the animation runs', () => {
+  const clip = { ...defaultMotion, closedAtRest: true as const, blinkMs: 40, turn: -1, leftCorrection: 1 };
+  const figure = buildFigure(page, structure(page, [{ kind: 'motion', motion: clip }]));
+  for (const p of figure.parts.slice(1)) {
+    const { mesh, track } = bakeSurface(p, figure, 0);
+    const mixer = new AnimationMixer(mesh),
+      action = mixer.clipAction(new AnimationClip('Listening', 3.2, [track]));
+    const point = new Vector3();
+    const check = (ms: number) => {
+      const pose = sample(clip, ms);
+      const target = poseMesh(p.mesh, p.layer, p.joint, pose, clip.leftCorrection);
+      const folded = p.joint.role === 'blink' ? pose.blink === 0 : pose.blink === 1;
+      const rows = [];
+      for (let i = 0; i < target.length; i += 2) {
+        mesh.getVertexPosition(i / 2, point);
+        const x = (point.x * page.h + page.w) / 2,
+          y = ((1 - point.y) * page.h) / 2;
+        assert.ok(Math.hypot(x - target[i], y - target[i + 1]) < 0.21, p.layer.name + ' at ' + ms);
+        rows.push(y);
+      }
+      if (folded) assert.ok(Math.max(...rows) - Math.min(...rows) < 0.001);
+      if (!ms && p.joint.role === 'blink') assert.deepEqual(target, Float32Array.from(p.mesh.rest));
+    };
+    check(0);
+    action.play();
+    for (const ms of [1, 120, 360, 720, 1395, 1450, 1500, 1520, 1540, 1700, 2480, 2840, 3199]) {
+      mixer.setTime(ms / 1000);
+      check(ms);
+    }
+    action.stop();
+    check(0);
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  }
+});
 
 test('a separate crease does not pull the closing stroke away from the curved lash', () => {
   const width = 25,

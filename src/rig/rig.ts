@@ -24,7 +24,8 @@ export const roles = {
   stationary: '场景道具',
 } as const;
 export type Role = keyof typeof roles;
-export const supportsSide = (role: Role) => role === 'arm' || role === 'sleeve';
+export const supportsSide = (role: Role) => role === 'arm' || role === 'sleeve' || role === 'leg';
+const sideMessage = '只有手臂、衣袖和腿部可以指定角色左右侧。';
 export type Box = { x: number; y: number; w: number; h: number };
 export type Layer = Box & {
   id: string;
@@ -59,7 +60,7 @@ export const slot = z
     gain: z.number().min(0).max(1.5).optional(),
     attachment: value.optional(),
   })
-  .refine(({ role, side }) => !side || supportsSide(role), { message: '只有手臂和衣袖可以指定角色左右侧。' });
+  .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
   shade: z.number().min(0.15).max(1.5),
@@ -72,6 +73,7 @@ export const motion = z.strictObject({
   mouth: value,
   reduceLipOverlap: z.boolean().optional(),
   blink: value,
+  closedAtRest: z.literal(true).optional(),
   arm: value,
   leftInward: value.optional(),
   rightInward: value.optional(),
@@ -135,9 +137,26 @@ export const defaultMotion: Motion = {
   blinkMs: 120,
   leftCorrection: 0,
 };
-export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection'> & { sway: number; cloth: number };
+export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection' | 'closedAtRest'> & {
+  sway: number;
+  cloth: number;
+};
 export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0, cloth: 0 };
 export const duration = 3200;
+
+export function restPose(m: Motion): Pose {
+  return m.closedAtRest ? { ...neutral, blink: 1 } : neutral;
+}
+
+export const openingMs = 720;
+export const blinkHoldStart = (m: Motion) => (m.closedAtRest ? 1500 : 860);
+
+export function eyeTimes(m: Motion): number[] {
+  const closed = blinkHoldStart(m);
+  return m.closedAtRest
+    ? [0, openingMs / 2, openingMs, closed + 30, closed + m.blinkMs + 160, duration]
+    : [0, 807, closed + 30, closed + m.blinkMs + 45, 1460, duration];
+}
 
 function clamp(n: number) {
   return Math.max(0, Math.min(1, n));
@@ -206,10 +225,14 @@ export function sample(m: Motion, ms: number): Pose {
   const turn = (t: number) => windowed(t, 150, 760, 870, 880);
   const lift = (t: number) => windowed(t, 380, 650, 540, 900);
   const head = turn(ms);
+  // The source expression and the later blink are independent. Setting
+  // blink to zero must not expose the hidden eyes at rest.
+  const blink = m.blink * windowed(ms, blinkHoldStart(m) - 105, 105, m.blinkMs, 160);
+  const open = m.closedAtRest ? windowed(ms, 0, openingMs, duration - 2 * openingMs, openingMs) : 1;
   return {
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
-    blink: m.blink * windowed(ms, 755, 105, m.blinkMs, 160),
+    blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
     mouth: aperture(m, ms),
     ...(m.reduceLipOverlap ? { reduceLipOverlap: true } : {}),
     arm: m.arm * lift(ms),
@@ -361,7 +384,7 @@ export function structure(
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
     if (binding.side !== undefined && (!supportsSide(binding.role) || !['left', 'right'].includes(binding.side)))
-      throw new Error('只有手臂和衣袖可以指定角色左右侧。');
+      throw new Error(sideMessage);
     if (binding.cut && (binding.follow || !['arm', 'sleeve'].includes(binding.role)))
       throw new Error('只有独立绑定的手臂和衣袖能保持画面下缘平齐。');
     if (binding.follow && (!canFollow(binding.role) || !validFollow(bindings, id, binding.follow)))
@@ -383,6 +406,7 @@ export function skeleton(page: Page, structure: Structure) {
   const face = group('face').sort((a, b) => b.w * b.h - a.w * a.h)[0];
   const body = group('body').sort((a, b) => b.h - a.h)[0];
   const headX = face ? center(face)[0] : page.w / 2;
+  const hipX = body ? center(body)[0] : page.w / 2;
   const eyes = group('eye', 'white');
   const whites = group('white');
   // A turned face can put both eyes on the same half of the silhouette.
@@ -392,11 +416,12 @@ export function skeleton(page: Page, structure: Structure) {
   const mid =
     pair.length === 2 && pair[0].x + pair[0].w <= pair[1].x ? (pair[0].x + pair[0].w + pair[1].x) / 2 : headX;
   const ocular = new Set<Box>([...eyes, ...group('iris', 'light', 'lash', 'blink')]);
-  // A hand can cross the body's centre while it holds something. Keep
-  // the chosen anatomy attached to the layer ID even after a local recut.
+  // A leaning head can sit beyond both legs. Classify each leg against
+  // the torso independently: two pieces need not be opposite limbs.
   const side = (layer: Layer, bounds: Box = layer) => {
-    const selected = bindings.get(layer.id)?.side;
-    if (selected) return selected === 'left' ? 1 : -1;
+    const selected = bindings.get(layer.id)!;
+    if (selected.side) return selected.side === 'left' ? 1 : -1;
+    if (selected.role === 'leg') return center(bounds)[0] >= hipX ? 1 : -1;
     return center(bounds)[0] >= (ocular.has(layer) ? mid : headX) ? 1 : -1;
   };
   const arms = group('sleeve', 'arm');

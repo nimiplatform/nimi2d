@@ -183,6 +183,40 @@ test('the selected arm keeps its side across the centreline, recuts, save and un
   );
 });
 
+test('a crossing leg keeps its selected anatomy through save and undo without moving the take', async () => {
+  const page = coat(255);
+  page.layers[0].x = 100;
+  const leg = { ...page.layers[1], id: 'p4', name: 'leg', x: 67, y: 110, w: 30, h: 69 };
+  page.layers.push(leg);
+  const original = buildFigure(page, structure(page, []));
+  const work = await start(Uint8Array.of(1, 7, 3), 'pose.svg', 'svg');
+  assert.equal(original.parts[4].joint.dir, -1);
+  const settings = slot.parse({ role: 'leg', side: 'left' });
+  const doc = edit(work.doc, { kind: 'bind', layer: 'p4', settings });
+  const saved = await unpack(pack({ ...work, doc, basis: original.basis }));
+  const restored = restore(page, saved.basis);
+  const take = buildRevision(restored, saved.doc.past, new Map());
+  assert.equal(take.parts[4].joint.dir, 1);
+  const pose = { ...neutral, turn: -0.7, arm: 0.6, leftInward: 0.35 };
+  for (const [i, p] of original.parts.entries()) {
+    const next = take.parts[i];
+    assert.deepEqual(
+      poseMesh(next.mesh, next.layer, next.joint, pose, 0),
+      poseMesh(p.mesh, p.layer, p.joint, pose, 0),
+    );
+  }
+  const undo = edit(saved.doc, 'undo');
+  assert.equal(buildRevision(restored, undo.past, new Map()).parts[4].joint.dir, -1);
+  assert.equal(buildRevision(restored, edit(undo, 'redo').past, new Map()).parts[4].joint.dir, 1);
+  assert.throws(
+    () =>
+      structure(page, [
+        { kind: 'bind', layer: 'p4', settings: { role: 'leg', side: 'left', cut: 'bottom' } },
+      ]),
+    /画面下缘/,
+  );
+});
+
 test('changing the sleeve side recomputes only that shoulder and keeps the original basis intact', () => {
   const page = coat(255);
   const original = buildFigure(page, structure(page, []));

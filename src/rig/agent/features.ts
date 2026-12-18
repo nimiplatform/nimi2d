@@ -433,6 +433,60 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
   return [...layers, lash.finish(), closed.finish()];
 }
 
+// The resting lid is a real stroke in the supplied portrait. Keep a narrow
+// rim of its own surrounding colour for filtering against the filled skin.
+export function restingLid(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'): Piece {
+  const line = read(source, box, false);
+  const { w, h, start, end, path, at, range, low } = line;
+  const lid = surface(line, 'eye_' + side + '_closed');
+  const limit = low + 0.57 * range;
+  for (let x = start; x <= end; x++) {
+    let top = path[x],
+      bottom = path[x];
+    while (top && at(x, top - 1) < limit) top--;
+    while (bottom + 1 < h && at(x, bottom + 1) < limit) bottom++;
+    for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++)
+      for (let v = Math.max(0, top - 1); v <= Math.min(h - 1, bottom + 1); v++) lid.put(u, v, v * w + u);
+  }
+  return lid.finish();
+}
+
+export function openedEyeLayers(
+  source: HTMLCanvasElement,
+  opened: HTMLCanvasElement,
+  lid: Piece,
+  box: Box,
+  side: 'L' | 'R',
+  hint?: Box,
+): Piece[] {
+  const parts = eyeLayers(opened, box, side, hint);
+  const [white, iris] = parts;
+  const overlap = Math.min(white.x + white.w, lid.x + lid.w) - Math.max(white.x, lid.x);
+  if (
+    overlap * 2 < Math.max(white.w, lid.w) ||
+    lid.y + lid.h / 2 < box.y ||
+    lid.y + lid.h / 2 > box.y + box.h
+  )
+    throw new Error('新的眼孔与原闭眼线错位，请核对内外眼角。');
+  // A closed line can have enough contrast to resemble a thin pupil.
+  // Require new dark pigment with both width and depth inside the iris.
+  const prior = source.getContext('2d')!.getImageData(iris.x, iris.y, iris.w, iris.h).data;
+  const next = opened.getContext('2d')!.getImageData(iris.x, iris.y, iris.w, iris.h).data;
+  const coverage = pixels(iris.texture).data;
+  const darker = (p: number) => {
+    const i = p * 4;
+    const shade = (a: Uint8ClampedArray) => a[i] + 2 * a[i + 1] + a[i + 2];
+    return coverage[i + 3] && shade(prior) - shade(next) >= 4 * 24;
+  };
+  for (let y = 1; y < iris.h; y++)
+    for (let x = 1; x < iris.w; x++) {
+      const i = y * iris.w + x;
+      if (darker(i) && darker(i - 1) && darker(i - iris.w) && darker(i - iris.w - 1))
+        return [...parts.slice(0, -1), lid];
+    }
+  throw new Error('没有看到区别于原闭眼线的新瞳孔，请检查补绘结果。');
+}
+
 function smileEdge(c: Region, x: number, bottom: number) {
   const seam = c.path[x];
   let peak = 0,

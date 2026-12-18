@@ -2,7 +2,7 @@ import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
 import { revise, type Active } from '../project';
 import { makeRedraw } from '../redraw';
-import { neutral, poseMesh, type Layer, type Redraw } from '../rig';
+import { restPose, poseMesh, type Layer, type Redraw } from '../rig';
 import { rasterize, sleeveSeamRows } from '../seam';
 import { Stage, type Figure } from '../stage';
 
@@ -175,7 +175,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
   const area = { x: 0, y: 0, w, h };
   const local = (l: Layer, p: number) => (Math.floor(p / w) - l.y) * l.w + (p % w) - l.x;
   for (const [index, { mesh, joint, layer, map }] of parts.entries()) {
-    const xy = poseMesh(mesh, layer, joint, neutral, structure.motion.leftCorrection);
+    const xy = poseMesh(mesh, layer, joint, restPose(structure.motion), structure.motion.leftCorrection);
     rasterize(
       { mesh, xy, image: pixels(map) },
       area,
@@ -328,7 +328,7 @@ async function compare(before: Figure, after: Figure, selections: Selection[]) {
   try {
     for (const [index, figure] of [before, after].entries()) {
       stage.load(figure);
-      stage.draw(neutral);
+      stage.draw(restPose(figure.structure.motion));
       const { w, h } = figure.page;
       for (const [row, { marks, info }] of selections.entries()) {
         const [x, y] = detail(marks, w);

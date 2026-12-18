@@ -1,7 +1,7 @@
 import { faceOf, faceWindow, featureEdits, SelectionProblem } from './agent/portrait';
 import { canvas } from './artwork';
 import { revise, type Active } from './project';
-import { neutral, type Box, type Point } from './rig';
+import { neutral, operations, type Box, type Point } from './rig';
 import { Stage, type Figure } from './stage';
 
 export function extractedEye(work: Active, id: string) {
@@ -15,14 +15,44 @@ export function extractedEye(work: Active, id: string) {
 
 // Use the pre-cut face from the project. Reopening an NRIG needs neither the
 // production job nor a new copy of the original uploaded photograph.
-export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: Figure['parts'][number]) {
+export function irisSource(work: Active, eye: Figure['parts'][number]) {
   const face = faceOf(work);
   const original = work.original.page.layers.find((p) => p.id === face.id);
   if (!original) throw new Error('找不到分层时的原稿，请先核对脸部图层。');
   const { w, h } = work.page;
-  const crop = faceWindow(face, w, h);
   const source = canvas(w, h);
-  source.getContext('2d')!.drawImage(original.texture, original.x, original.y, original.w, original.h);
+  const g = source.getContext('2d')!;
+  // The source is determined by how this eye was drawn, not by the
+  // currently selected resting pose, which the artist can change.
+  const opened = work.doc.past.some(
+    (edit) =>
+      edit.kind === 'group' &&
+      edit.changes.some((op) => op.kind === 'motion' && op.motion.closedAtRest) &&
+      edit.changes.some((op) => op.kind === 'redraw' && op.fromSelection && op.layer === eye.layer.id),
+  );
+  if (!opened) {
+    g.drawImage(original.texture, original.x, original.y, original.w, original.h);
+    return source;
+  }
+  // Reconstruct the first accepted opening from archived unshaded paint.
+  // Later gaze adjustments and colour edits must not become the next source.
+  g.drawImage(face.texture, face.x, face.y, face.w, face.h);
+  const ids = new Set([eye.layer.id, ...(eye.lens ?? []).map((p) => p.layer.id)]);
+  for (const part of work.figure.parts)
+    if (part.joint.role === 'lash' && part.joint.dir === eye.joint.dir) ids.add(part.layer.id);
+  for (const op of operations(work.doc.past)) {
+    if (op.kind !== 'redraw' || !op.fromSelection || !ids.delete(op.layer)) continue;
+    const ink = work.textures.get(op.digest);
+    if (!ink) throw new Error('缺少已保存的睁眼笔触。');
+    g.drawImage(ink, ...op.bounds);
+  }
+  if (ids.size) throw new Error('找不到完整的睁眼图层，请检查当前眼睛。');
+  return source;
+}
+
+export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: Figure['parts'][number]) {
+  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const source = irisSource(work, eye);
   const at = <T extends HTMLElement = HTMLElement>(id: string) => dialog.querySelector<T>('#rig-' + id)!;
   const input = at<HTMLCanvasElement>('irisSource');
   const result = at<HTMLCanvasElement>('irisView');
@@ -200,7 +230,7 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
   dialog.returnValue = '';
   try {
     dialog.showModal();
-    change('框线标出了当前会移动的部分。请在原稿上拖框选中虹膜。');
+    change('框线标出了当前会移动的部分。请在睁眼图上拖框选中虹膜。');
     await new Promise<void>((resolve) => dialog.addEventListener('close', () => resolve(), { once: true }));
     if (dialog.returnValue === 'apply' && !confirm.disabled) return candidate;
   } finally {

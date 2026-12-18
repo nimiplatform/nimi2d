@@ -13,7 +13,13 @@ import { bakeSurface, buildFigure } from '../../src/rig/stage';
 import { rasterize } from '../../src/rig/seam';
 import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
-import { eyeLayers, irisLayers, mouthLayers } from '../../src/rig/agent/features';
+import {
+  eyeLayers,
+  irisLayers,
+  mouthLayers,
+  openedEyeLayers,
+  restingLid,
+} from '../../src/rig/agent/features';
 
 // This node-only canvas boundary copies actual pixels. Check the complete
 // layer masks rather than just their labels or a nonempty data URL.
@@ -119,6 +125,34 @@ test('both views keep real off-center iris ink, the sclera under every pupil pix
     assert.deepEqual(reflections, [[box.x + center - 2, box.y + 7, ...glint]]);
     assert.ok(layers[4].h < box.h);
   }
+});
+
+test('a closed drawing keeps its own stroke while the accepted opening supplies separate pupil and reflection ink', () => {
+  const closed = raster(60, 40, (x, y) => {
+    const curve = Math.round(15 + 3 * Math.sin(((x - 5) / 42) * Math.PI));
+    return x >= 7 && x < 45 && Math.abs(y - curve) <= 1 ? [60, 28, 38, 255] : [218, 190, 166, 255];
+  });
+  const lid = restingLid(closed, box, 'L');
+  let line = 0;
+  scan(lid, (x, y, ink) => {
+    assert.deepEqual(ink, [...closed.getContext('2d')!.getImageData(x, y, 1, 1).data]);
+    if (ink[0] === 60) line++;
+  });
+  assert.equal(line, 38 * 3);
+  const open = eye(25, true);
+  const parts = openedEyeLayers(closed, open, lid, box, 'L');
+  assert.deepEqual(
+    parts.map((p) => classify(p.name)),
+    ['white', 'iris', 'light', 'lash', 'blink'],
+  );
+  assert.equal(parts.at(-1), lid);
+  const highlights: number[][] = [];
+  scan(parts[2], (_x, _y, ink) => highlights.push(ink));
+  assert.deepEqual(highlights, [glint]);
+  assert.throws(() => openedEyeLayers(closed, closed, lid, box, 'L'));
+  assert.throws(() => openedEyeLayers(open, open, lid, box, 'L'), /新瞳孔/);
+  assert.throws(() => openedEyeLayers(closed, open, { ...lid, x: lid.x + lid.w }, box, 'L'), /错位/);
+  assert.throws(() => openedEyeLayers(closed, open, { ...lid, y: box.y + box.h }, box, 'L'), /错位/);
 });
 
 test('a local iris selection reuses real ink, respects the opening and cannot generate a reflection', () => {

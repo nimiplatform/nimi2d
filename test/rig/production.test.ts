@@ -5,12 +5,19 @@ import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
-import { canReviewMap, correctionLimit, listProductions, Production } from '../../src/rig/agent/record';
-import { available, faceTimes, productionTools } from '../../src/rig/agent/tools';
+import {
+  canRequestEyes,
+  canReviewMap,
+  correctionLimit,
+  listProductions,
+  Production,
+} from '../../src/rig/agent/record';
+import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
+import { available, productionTools } from '../../src/rig/agent/tools';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import { revise, type Active } from '../../src/rig/project';
-import { defaultMotion, sample, structure, type Page } from '../../src/rig/rig';
+import { defaultMotion, eyeTimes, sample, structure, type Page } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
 
 const source = { width: 48, height: 64 } as HTMLCanvasElement;
@@ -509,7 +516,7 @@ test('the tool set follows fitting, binding, a new edit and the last remaining d
 test('face checks capture different poses on either side of a short or long closed hold', () => {
   for (const blinkMs of [40, 230, 420]) {
     const motion = { ...defaultMotion, blinkMs };
-    const [start, closing, closed, opening, turned, end] = faceTimes(blinkMs).map((ms) => sample(motion, ms));
+    const [start, closing, closed, opening, turned, end] = eyeTimes(motion).map((ms) => sample(motion, ms));
     assert.equal(start.blink, 0);
     assert.ok(closing.blink > 0 && closing.blink < 1);
     assert.equal(closed.blink, 1);
@@ -561,6 +568,73 @@ test('a long production history stays readable under a single open stream and is
   assert.equal(entries.length, 24);
   assert.equal(entries.filter((x) => x.record).length, 23);
   assert.equal(entries.find((x) => x.id === job.current.id)!.record, undefined);
+});
+
+test('an eye study fits its own face, including off-centre and cropped portraits', () => {
+  assert.deepEqual(eyeFrame({ x: 48, y: 14, w: 36, h: 48 }, 100, 80), { x: 42, y: 14, side: 48 });
+  assert.deepEqual(eyeFrame({ x: 77, y: 34, w: 20, h: 41 }, 100, 80), { x: 59, y: 34, side: 41 });
+  assert.deepEqual(eyeFrame({ x: 0, y: 4, w: 56, h: 28 }, 120, 40), { x: 0, y: 0, side: 56 });
+});
+
+test('closed lids cannot stand in for a visible iris and an eye drawing cannot move across takes', async () => {
+  const { job, choice, reopen, submits } = await session();
+  const work = await candidate();
+  const slot: Choice = {
+    ...choice,
+    formats: ['png'],
+    mask: { role: 'reference', baseLimit: 1e6, limit: 1e6 },
+  };
+  await job.checkpoint(work, true, { needsFace: true, originalEyes: 'closed' });
+  assert.equal(available(job, 'mark_features', slot), false);
+  assert.equal(available(job, 'paint_open_eyes', slot), true);
+  assert.equal(available(job, 'paint_open_eyes', choice), false);
+  await job.update({ originalEyes: 'obscured' });
+  assert.equal(available(job, 'mark_features', slot), false);
+  assert.equal(available(job, 'paint_open_eyes', slot), false);
+  await job.update({ originalEyes: 'open' });
+  assert.equal(available(job, 'mark_features', slot), true);
+  assert.equal(available(job, 'paint_open_eyes', slot), false);
+  await job.update({ originalEyes: 'closed', calls: 5 });
+  assert.equal(available(job, 'paint_open_eyes', slot), false);
+  await job.update({ calls: 2, status: 'review' });
+  assert.equal(canRequestEyes(job.current), true);
+  job.draft = async () => work;
+  const review = await job.reviewFrom(
+    'eyes',
+    { director: { provider: '视觉', revision: '1' }, illustrator: slot },
+    noop,
+  );
+  assert.equal(review.current.maxDrawings, 1);
+  assert.equal(available(review, 'paint_open_eyes', slot), true);
+  for (const op of [
+    'mark_features',
+    'draw_layers',
+    'separate_ink',
+    'restore_hidden',
+    'adjust_parts',
+    'direct_motion',
+  ])
+    assert.equal(available(review, op, slot), false);
+  await assert.rejects(draw(review, 9, source, slot, '新分层', job.scope.signal, noop), /只允许补画睁眼/);
+  const request = crypto.randomUUID();
+  const opening = {
+    target: job.current.candidate!.digest,
+    eyes: { viewerLeft: [20, 30, 100, 180], viewerRight: [25, 237, 103, 400] },
+  };
+  await job.update({ painting: { task: 6, request, opening }, drawings: 1 });
+  const reloaded = await reopen();
+  assert.equal(canRequestEyes(reloaded.current), false);
+  assert.deepEqual(reloaded.current.painting?.opening, opening);
+  assert.equal(available(reloaded, 'paint_open_eyes', slot), false);
+  const proposed = { ...opening, request, digest: '3'.repeat(64) };
+  await reloaded.update({ painting: undefined, opening: proposed });
+  const resumed = await reopen();
+  assert.equal(available(resumed, 'paint_open_eyes', slot), false);
+  assert.equal(available(resumed, 'mark_features', slot), true);
+  await resumed.checkpoint(work, true);
+  assert.equal(resumed.current.opening, undefined);
+  await assert.rejects(readOpening(review, work, source), /分层不符/);
+  assert.deepEqual(submits, []);
 });
 
 test('hidden paint requires a fitted target, a mask-capable slot and a matching saved take', async () => {

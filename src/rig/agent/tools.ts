@@ -11,14 +11,15 @@ import { cutPart, CutIssue } from '../cut';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
-import { type Operation, type Layer, type Point, roles, type Role, supportsSide } from '../rig';
+import { type Operation, type Layer, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition } from './partition';
 import { regionView, mapBytes } from './artwork';
-import { faceDetail, featureEdits, SelectionProblem, type Marks } from './portrait';
+import { featureEdits, openEyeEdits, SelectionProblem, type Marks } from './portrait';
+import { portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
   filmstrip,
@@ -41,8 +42,8 @@ import type { Production } from './record';
 const id = str({ pattern: '^p[0-9]+$', description: 'Stable part ID in the current take.' });
 const partRole = oneOf(Object.keys(roles) as Role[]);
 const sideNote =
-  'For arm or sleeve only. Anatomical side of the character, not image side. Follow the shoulder when a hand crosses the torso.';
-const armSide = opt(oneOf(['left', 'right'], { description: sideNote }));
+  'For arm, sleeve or leg only. Anatomical side of the character. Follow the shoulder or hip when a limb crosses the torso.';
+const limbSide = opt(oneOf(['left', 'right'], { description: sideNote }));
 const unit = num({ minimum: 0, maximum: 1 });
 const signed = num({ minimum: -1, maximum: 1 });
 const focus = oneOf(['all', 'face', 'chest']);
@@ -51,12 +52,6 @@ const reason = str({
   maxLength: 160,
   description: 'Describe this change in one short sentence in the author’s language. At most 160 characters.',
 });
-
-// Check the actual transition, hold, return and neutral frame. Sampling
-// the same closed pose repeatedly cannot satisfy this observation.
-export function faceTimes(hold: number) {
-  return [0, 807, 890, 860 + hold + 45, 1460, 3200];
-}
 
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
@@ -74,7 +69,28 @@ export function available(job: Production, name: string, choice?: Choice) {
   }
   if (name === 'assign_regions') return false;
   if (r.candidate && r.maxCalls - r.calls === 1) return name === 'finish_take';
+  if (name === 'paint_open_eyes')
+    return (
+      !!r.needsFace &&
+      (r.eyesOnly || r.originalEyes === 'closed') &&
+      !!r.candidate?.fitted &&
+      !r.opening &&
+      !r.restoreOnly &&
+      !!choice?.mask &&
+      !r.painting &&
+      r.failedDrawing !== 'patch' &&
+      r.maxCalls - r.calls >= 4 &&
+      r.drawings < r.maxDrawings
+    );
   if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && r.maxCalls - r.calls >= 3;
+  if (r.eyesOnly) {
+    if (r.needsFace) return name === 'finish_take' || (name === 'mark_features' && !!r.opening);
+    return (
+      name === 'finish_take' ||
+      name === 'view_motion' ||
+      (name === 'check_face' && r.checked !== r.candidate?.number)
+    );
+  }
   if (r.restoreOnly && name !== 'restore_hidden')
     return (
       name === 'view_motion' ||
@@ -91,6 +107,8 @@ export function available(job: Production, name: string, choice?: Choice) {
       r.failedDrawing !== 'patch' &&
       !job.unbound.length
     );
+  if (r.needsFace && r.originalEyes && r.originalEyes !== 'open')
+    return name === 'finish_take' || (name === 'mark_features' && !!r.opening);
   if (name === 'complete_underlap' && !job.repairable) return false;
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
@@ -103,8 +121,9 @@ export function available(job: Production, name: string, choice?: Choice) {
     );
   }
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
-  if (name === 'mark_features') return job.faceInView;
-  if (name === 'inspect_portrait') return !!r.candidate?.fitted && !r.guide && !job.faceInView;
+  if (name === 'mark_features') return job.faceInView && !job.closedAtRest;
+  if (name === 'inspect_portrait')
+    return !job.closedAtRest && !!r.candidate?.fitted && !r.guide && !job.faceInView;
   if (name === 'fit_source') return !!r.guide && !r.candidate?.fitted;
   if (!r.candidate) return false;
   if (name === 'hold_object') return job.canGrip && r.candidate.fitted && r.maxCalls - r.calls >= 3;
@@ -156,7 +175,7 @@ export function plots(figure: Active['figure']) {
     .map((p) => [p.id, p.name]);
   return {
     canvas: [figure.page.w, figure.page.h],
-    armSides: figure.parts.flatMap(({ joint, layer }) =>
+    limbSides: figure.parts.flatMap(({ joint, layer }) =>
       supportsSide(joint.role)
         ? [
             [
@@ -199,6 +218,7 @@ export function issues(work: Active, source: HTMLCanvasElement, fitted: boolean,
   const arms = armResponse(work.figure);
   if (arms.left === 0) findings.push('左臂内收不能带动网格，请检查跟随关系。');
   if (arms.right === 0) findings.push('右臂内收不能带动网格，请检查跟随关系。');
+  if (work.figure.structure.motion.closedAtRest) findings.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
   if (work.figure.missedMasks.size) findings.push('调色没有命中目标，请检查材质。');
   return [...new Set(findings)];
 }
@@ -256,24 +276,26 @@ export function productionTools(
   job.paintReview = undefined;
   let edgeReview: { work: Active; layers: string[]; adjusted: Active } | undefined;
   const current = async () => requireDraft((take ??= await job.draft()));
-  const portrait = async (marks?: Marks) => {
-    const view = await faceDetail(await current(), source, marks);
+  const portrait = async (marks?: Partial<Marks>) => {
+    const view = await portraitPreview(job, await current(), source, marks);
     job.faceInView = true;
-    show?.(view.sample, '眼口选区');
+    show?.(view.sample, job.current.opening ? '睁眼试稿' : '眼口选区');
     return view;
   };
   const summary = async (
     view: 'all' | 'face' | 'chest' | 'first' | 'final',
-    times = playback,
+    times?: number[],
     layers?: string[],
     detail?: number,
   ) => {
     const work = await current();
     const { candidate } = job.current;
+    times ??= playback(work.figure.structure.motion);
     const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
       view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times) : undefined;
     const report = review ?? (detail ? motionDetails(work, source) : undefined);
+    if (report && candidate) job.revealed = { digest: candidate.digest, areas: report.revealed };
     const spot = detail ? report?.contacts[detail - 1] : undefined;
     if (detail && !spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
     const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, spot?.bounds));
@@ -385,7 +407,13 @@ export function productionTools(
           : r.partition
             ? 'Read the map. Use assign_regions with the printed numbers and check any proposed repairs.'
             : r.needsFace
-              ? 'Identify both eyes and the lips on this crop with mark_features.'
+              ? r.opening
+                ? 'Inspect the new open eyes, then mark_features or return review.'
+                : r.eyesOnly || r.originalEyes === 'closed'
+                  ? 'Use paint_open_eyes only for closed eyes if available. Otherwise report review. Never use a lid as an iris.'
+                  : r.originalEyes === 'obscured'
+                    ? 'The eyes are obscured. Report this limitation for review.'
+                    : 'Identify both eyes and the lips on this crop with mark_features.'
               : !r.candidate?.fitted
                 ? 'The visible ink has not been extracted. Correct the guide or request review.'
                 : job.unbound.length
@@ -458,6 +486,10 @@ export function productionTools(
     description:
       'Map the observed flat colours to moving parts, in back-to-front order. Use each visible region number once. Combine decorations with their owner when they share a colour. No background. Include exactly one face (all eyes and lips still in it) and a body. Last picture returned is the tight face crop of the original.',
     parameters: obj({
+      originalEyes: oneOf(['open', 'closed', 'obscured'], {
+        description:
+          'Inspect the original face. Open requires two visible irises. Closed means two closed eyelids without visible irises. Choose obscured for a missing eye, heavy occlusion or uncertainty.',
+      }),
       acceptCrop: opt(
         bool({
           description:
@@ -485,7 +517,7 @@ export function productionTools(
             description: 'Short Chinese name of the part, including the anatomical side if relevant.',
           }),
           role: oneOf(maskRoles),
-          side: armSide,
+          side: limbSide,
           overlap: int({
             minimum: 0,
             maximum: 100,
@@ -496,7 +528,7 @@ export function productionTools(
       ),
       reason,
     }),
-    execute: ({ parts, reason, acceptCrop, restore }, api) =>
+    execute: ({ parts, reason, acceptCrop, restore, originalEyes }, api) =>
       act(api.taskId, reason, async () => {
         if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
         const plan = planSchema.safeParse(
@@ -533,6 +565,7 @@ export function productionTools(
         await job.checkpoint(take, true, {
           partition: undefined,
           needsFace: true,
+          originalEyes,
           guide: undefined,
           acceptCrop: !!(job.mapReview?.crop && acceptCrop),
         });
@@ -553,10 +586,54 @@ export function productionTools(
     maxItems: 4,
     description: '[top_y,left_x,bottom_y,right_x] in the latest tight face crop (0..1000).',
   });
+  const drawEyes = defineTool({
+    name: 'paint_open_eyes',
+    replay: 'safe',
+    description:
+      'One paid masked drawing, exclusively for a source with BOTH eyes closed. Do not use to replace open eyes or hair. In the original face crop select the two closed lids including room for their natural open shapes, excluding brows. Returns a proposal to inspect before cutting. Its new colours require artist review. The motion begins and ends with the original closed eyes.',
+    parameters: obj({
+      viewerLeft: mark,
+      viewerRight: mark,
+      instruction: str({
+        minLength: 4,
+        maxLength: 480,
+        description: 'Natural gaze and materials for the new eyes only. At most 480 characters.',
+      }),
+      reason,
+    }),
+    execute: ({ viewerLeft, viewerRight, instruction, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        if (job.current.steps.some((s) => s.task === api.taskId)) return portrait();
+        const eyes = { viewerLeft, viewerRight };
+        let paid;
+        try {
+          paid = await draw(job, api.taskId, source, illustrator, { eyes, instruction }, signal, () =>
+            progress('正在补画睁眼时的样子…'),
+          );
+        } catch (error) {
+          if (!(error instanceof SelectionProblem) || job.current.painting) throw error;
+          const view = await portrait(eyes);
+          return {
+            ...view,
+            error: true,
+            text: {
+              ...view.text,
+              message: error.message,
+              correction:
+                'No drawing was submitted. Correct only the failed lid box on this crop. Do not include brow, hair, or backdrop.',
+            },
+          };
+        }
+        await completeDrawing(job, source, paid, reason);
+        if (job.current.opening?.request !== paid.id)
+          throw new ToolProblem('The eye study could not be used. The original is unchanged. Return review.');
+        return portrait();
+      }),
+  });
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Locate both eyes (including lids, no brows) and lips in the last original FACE CROP. Viewer left means image left. Use [top,left,bottom,right] in 0–1000 per box. For an already open smile with upper teeth, include mouthGap. If needed, tightly box a visible iris. On a previously cut face extra marks change only the indicated irises or the mouth. Omit extra marks for a full recut.',
+      'Locate both eyes (including lids, no brows) and lips in the latest FACE CROP. Viewer left means image left. Use [top,left,bottom,right] in 0–1000 per box. For an already open smile with upper teeth, include mouthGap. If needed, tightly box a visible iris. On a previously cut face extra marks change only the indicated irises or the mouth. Omit extra marks for a full recut.',
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
@@ -578,7 +655,18 @@ export function productionTools(
         const w = await current();
         let next: Active;
         try {
-          const changes = await featureEdits(w, source, boxes);
+          const study = job.current.opening;
+          if (
+            !study &&
+            job.current.needsFace &&
+            (job.current.eyesOnly ||
+              job.current.originalEyes === 'closed' ||
+              job.current.originalEyes === 'obscured')
+          )
+            throw new SelectionProblem('原稿未显示完整双眼，不能把闭眼线或遮挡当作虹膜。');
+          const changes = study
+            ? await openEyeEdits(w, source, await readOpening(job, w, source), boxes, study.eyes)
+            : await featureEdits(w, source, boxes);
           next = await revise(w, changes);
         } catch (error) {
           const view = await portrait(boxes);
@@ -686,7 +774,7 @@ export function productionTools(
     execute: ({ reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
-        const result = await summary('final', faceTimes(work.figure.structure.motion.blinkMs));
+        const result = await summary('final', eyeTimes(work.figure.structure.motion));
         await job.update({ checked: job.current.candidate!.number });
         return result;
       }),
@@ -849,7 +937,7 @@ export function productionTools(
       }),
       name: str({ minLength: 1, maxLength: 60 }),
       role: oneOf(['body', 'hair', 'arm', 'sleeve', 'leg', 'skirt', 'collar', 'fixed', 'stationary']),
-      side: armSide,
+      side: limbSide,
       follow: opt(id),
       overlap: int({ minimum: 0, maximum: 96, description: 'Underpaint depth in pixels.' }),
       reason,
@@ -877,7 +965,7 @@ export function productionTools(
   const paint = defineTool({
     name: 'patch_layer',
     description:
-      'Fill one closed SVG path in document pixels. Use behind for missing skin or cloth, over for stray ink and erase to trim. Hidden paint is saved. Any change visible at rest returns a comparison only. Keep it in the next step only if the original drawing is preserved.',
+      'Fill one closed SVG path in document pixels. Use behind for missing skin or cloth, over for stray ink and erase to trim. A change visible at rest or in motion returns a comparison before saving. Inspect both rows. Keep it in the next step only if the original drawing is preserved.',
     parameters: obj({
       id,
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+$', maxLength: 3000 }),
@@ -890,10 +978,16 @@ export function productionTools(
         const base = await current();
         job.paintReview = undefined;
         const proposed = await patch(base, part(base, id), path, color, mode);
-        const change = await previewPaint(base.figure, proposed.figure);
+        const revealed = job.revealed;
+        const change = await previewPaint(
+          base.figure,
+          proposed.figure,
+          id,
+          revealed?.digest === job.current.candidate?.digest ? revealed?.areas : undefined,
+        );
         signal.throwIfAborted();
         if (!change) return save(proposed);
-        const { sample, pixels, bounds, maxDelta } = change;
+        const { sample, ms, rest, motion } = change;
         const canKeep = job.current.maxCalls - job.current.calls >= 3;
         if (canKeep) job.paintReview = { task: api.taskId, layer: id, base, proposed };
         show?.(sample, '原画笔触对照');
@@ -902,10 +996,12 @@ export function productionTools(
             take: job.current.candidate!.number,
             layer: id,
             applied: false,
-            pixels,
-            bounds,
-            maxDelta,
-            columns: ['current at rest', 'proposed at rest', 'changed pixels'],
+            rest,
+            motionChanges: motion,
+            ms,
+            rows: ['at rest', ms + ' ms'],
+            columns: ['current', 'proposed', 'changed pixels'],
+            outside: 'Number of changes outside this crop. Inspect the full take after applying.',
             previewId: canKeep ? api.taskId : undefined,
             ...plots(base.figure),
           },
@@ -1082,7 +1178,7 @@ export function productionTools(
   const finish = defineTool({
     name: 'finish_take',
     description:
-      'End this attempt. Report visible results and remaining problems in the artist’s language. Use ready only after examining the complete take and the matching face frames including rest and 890 ms. Otherwise use review. Only the author can adopt a work.',
+      'End this attempt. Report visible results and remaining problems in the artist’s language. Use ready only after examining the complete take and the matching face frames including open and closed eyes, the turn and the return to rest. Otherwise use review. Only the author can adopt a work.',
     parameters: obj({ verdict: oneOf(['ready', 'review']), summary: str({ minLength: 1, maxLength: 480 }) }),
     execute: ({ verdict, summary: report }, api) =>
       act(api.taskId, '检查可编辑工程和独立动画', async () => {
@@ -1121,6 +1217,7 @@ export function productionTools(
         create,
         align,
         inspectFace,
+        drawEyes,
         extract,
         inspect,
         checkFace,

@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { paperDistance } from '../foreground';
-import { neutral, poseMesh, sample } from '../rig';
+import { restPose, poseMesh, sample, blinkHoldStart, type Pose } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 
@@ -58,7 +58,7 @@ export function inspectMatte(figure: Figure, source: HTMLCanvasElement): MatteRi
   if (reference !== source) reference.getContext('2d')!.drawImage(source, 0, 0, w, h);
   const original = pixels(reference);
   const images = parts.map((part) => pixels(part.map));
-  const xyAt = (index: number, pose: typeof neutral) => {
+  const xyAt = (index: number, pose: Pose) => {
     const { mesh, layer, joint } = parts[index];
     const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
     for (let i = 0; i < xy.length; i += 2) {
@@ -67,7 +67,7 @@ export function inspectMatte(figure: Figure, source: HTMLCanvasElement): MatteRi
     }
     return xy;
   };
-  const rest = parts.map((_, i) => xyAt(i, neutral));
+  const rest = parts.map((_, i) => xyAt(i, restPose(motion)));
   const owners = new Uint8Array(n),
     texels = new Uint32Array(n);
   for (const [k, { mesh }] of parts.entries()) {
@@ -110,7 +110,7 @@ export function inspectMatte(figure: Figure, source: HTMLCanvasElement): MatteRi
     return [left, top, Math.ceil((right * page.w) / w) - left, Math.ceil((bottom * page.h) / h) - top];
   }
 
-  for (const ms of [0, 1460, 890, 2200]) {
+  for (const ms of [0, 1460, blinkHoldStart(motion) + 30, 2200]) {
     if (!ms) {
       front.set(owners);
       for (let i = 0; i < n; i++) origin[i] = i;

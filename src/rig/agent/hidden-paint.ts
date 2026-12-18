@@ -2,7 +2,7 @@ import { canvas, pixels } from '../artwork';
 import { covered } from '../occlusion';
 import type { Active } from '../project';
 import { makeRedraw } from '../redraw';
-import { neutral, poseMesh, type Redraw } from '../rig';
+import { restPose, poseMesh, type Redraw } from '../rig';
 import { rasterize } from '../seam';
 
 // One document pixel can contain several texels, including transparent
@@ -40,7 +40,7 @@ function selection(work: Active, base: string, covers: string[]) {
   const front = new Uint8ClampedArray(w * h * 4);
   const surface = (p: (typeof parts)[number], image = pixels(p.map)) => ({
     mesh: p.mesh,
-    xy: poseMesh(p.mesh, p.layer, p.joint, neutral, structure.motion.leftCorrection),
+    xy: poseMesh(p.mesh, p.layer, p.joint, restPose(structure.motion), structure.motion.leftCorrection),
     image,
   });
   for (const [i, part] of above.entries()) {

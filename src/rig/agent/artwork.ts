@@ -7,6 +7,8 @@ import type { Production } from './record';
 import { maskBrief, readMap, numberedMap, type Plan } from './partition';
 import { sha256 } from '../../glb';
 import { mapReview } from './map-review';
+import { encodePNG, eyeInputs, openView } from './eye-art';
+import type { ClosedEyeMarks } from './portrait';
 
 // Preserve the source composition. The director, not a fixed character
 // template, specifies the parts, pose, overlaps and visual landmarks.
@@ -49,9 +51,9 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
     !error.terminal
   )
     return false;
-  const format = pending.patch ? 'patch' : pending.map ? 'png' : 'svg';
+  const format = pending.patch || pending.opening ? 'patch' : pending.map ? 'png' : 'svg';
   const label = error.invalidOutput
-    ? pending.patch
+    ? pending.patch || pending.opening
       ? '绘图服务未返回有效补画'
       : pending.map
         ? '绘图服务未返回有效分区图'
@@ -67,6 +69,7 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
 }
 
 export type PaintPlan = { base: string; covers: string[]; instruction: string };
+export type EyePlan = { eyes: ClosedEyeMarks; instruction: string };
 
 function fitCanvas(input: HTMLCanvasElement, w: number, h: number, mask = false) {
   if (input.width === w && input.height === h) return input;
@@ -84,7 +87,7 @@ export async function draw(
   task: number,
   source: HTMLCanvasElement,
   choice: drawing.Choice,
-  plan: string | Plan | PaintPlan,
+  plan: string | Plan | PaintPlan | EyePlan,
   signal: AbortSignal,
   progress: (status: string) => void,
 ) {
@@ -94,7 +97,9 @@ export async function draw(
   if (pending && task !== pending.task) throw new Error('上一份分层仍待核对。请先找回原请求。');
   const map = pending ? pending.map : Array.isArray(plan) ? plan : undefined;
   const taskPlan = !pending && typeof plan === 'object' && !Array.isArray(plan) ? plan : undefined;
-  const format = taskPlan || pending?.patch ? 'patch' : map ? 'png' : 'svg';
+  if (current.eyesOnly && !(pending ? pending.opening : taskPlan && 'eyes' in taskPlan))
+    throw new Error('这次只允许补画睁眼。');
+  const format = taskPlan || pending?.patch || pending?.opening ? 'patch' : map ? 'png' : 'svg';
   let id: string | undefined, bytes: Uint8Array<ArrayBuffer>;
   try {
     if (pending) {
@@ -108,16 +113,35 @@ export async function draw(
         throw new Error('已用完本次绘图次数。请使用现有分层修正，或交给作者检查。');
       let mask: Blob | undefined;
       let instruction: string;
+      let portrait: Blob | undefined;
+      let opening: NonNullable<Production['current']['painting']>['opening'];
       let patch: NonNullable<Production['current']['painting']>['patch'];
-      if (taskPlan) {
+      if (taskPlan && 'eyes' in taskPlan) {
+        if (
+          !current.needsFace ||
+          (!current.eyesOnly && current.originalEyes !== 'closed') ||
+          !current.candidate?.fitted ||
+          current.opening ||
+          current.restoreOnly ||
+          !choice.mask ||
+          current.failedDrawing === 'patch'
+        )
+          throw new Error('当前工程不能补画睁眼。');
+        const eyes = taskPlan.eyes;
+        const prepared = await eyeInputs(requireDraft(await job.draft()), source, eyes);
+        portrait = prepared.portrait;
+        mask = prepared.selection;
+        opening = { eyes, target: current.candidate.digest };
+        instruction =
+          'Edit only the two white eye openings in this portrait. Paint the same character with both eyes naturally open, matching the original head angle, individual lid shapes, perspective, lighting and brushwork. Keep the corners in place. Include the actual iris, pupil and visible whites. Do not alter eyebrows, lips or the face outside these areas. Keep the exact square framing. ' +
+          taskPlan.instruction;
+      } else if (taskPlan) {
         const draft = requireDraft(await job.draft());
         if (!choice.mask || !current.candidate?.fitted || current.needsFace)
           throw new Error('当前图层或模型不支持局部补画。');
         const { base, covers } = taskPlan;
         const selected = fitCanvas(hiddenMask(draft, base, covers), source.width, source.height, true);
-        mask = await new Promise<Blob>((resolve, reject) =>
-          selected.toBlob((b) => (b ? resolve(b) : reject(new Error('无法生成补画选区。'))), 'image/png'),
-        );
+        mask = await encodePNG(selected);
         patch = { base, covers, target: current.candidate.digest };
         instruction =
           'Restore only the underlying surface inside the white selection. Remove the occluding parts there. Continue the strokes, material, lighting and contours of the surrounding painting at identical scale. Preserve everything outside the selection. ' +
@@ -127,16 +151,22 @@ export async function draw(
       const result = await drawing.submit(
         scope,
         choice,
-        await job.source(),
+        portrait ?? (await job.source()),
         instruction,
         signal,
         (r) =>
           job.update({
-            painting: { task, request: r.id, ...(map ? { map } : {}), ...(patch ? { patch } : {}) },
+            painting: {
+              task,
+              request: r.id,
+              ...(map ? { map } : {}),
+              ...(patch ? { patch } : {}),
+              ...(opening ? { opening } : {}),
+            },
             drawings: current.drawings + 1,
           }),
         format === 'patch' ? 'png' : format,
-        mask ? { w: source.width, h: source.height } : { w, h },
+        opening ? { w: 1024, h: 1024 } : mask ? { w: source.width, h: source.height } : { w, h },
         mask,
       );
       id = result.request.id;
@@ -164,10 +194,23 @@ export async function completeDrawing(
   const steps = (label: string) => [...job.current.steps, { task: pending.task, label, time: Date.now() }];
   const parts = pending.map;
   const patch = pending.patch;
-  if (patch && patch.target !== job.current.candidate?.digest)
+  const opening = pending.opening;
+  const edit = patch ?? opening;
+  if (edit && edit.target !== job.current.candidate?.digest)
     throw new Error('补画对应的候选已经改变，未覆盖新稿。');
   let take;
   try {
+    if (opening) {
+      const work = requireDraft(await job.draft());
+      await openView(work, source, opening.eyes, receipt.bytes);
+      await job.update({
+        painting: undefined,
+        opening: { ...opening, request: receipt.id, digest: await sha256(receipt.bytes) },
+        failedDrawing: undefined,
+        steps: steps(label),
+      });
+      return;
+    }
     if (patch) {
       const work = requireDraft(await job.draft());
       const picture = await decodeCanvas(new Blob([receipt.bytes], { type: 'image/png' }));
@@ -191,6 +234,7 @@ export async function completeDrawing(
       await job.update({
         painting: undefined,
         partition: receipt.id,
+        opening: undefined,
         failedDrawing: undefined,
         steps: steps(label),
       });
@@ -201,9 +245,9 @@ export async function completeDrawing(
     if (job.halted) throw new Error(job.halted);
     await job.update({
       painting: undefined,
-      failedDrawing: patch ? 'patch' : parts ? 'png' : 'svg',
+      failedDrawing: edit ? 'patch' : parts ? 'png' : 'svg',
       steps: steps(
-        patch ? '没有可合入的遮挡补画，保留上个候选。' : parts ? '分区图无法对应原画' : '分层稿无法导入',
+        edit ? '没有可合入的局部补画，保留上个候选。' : parts ? '分区图无法对应原画' : '分层稿无法导入',
       ),
     });
     return;

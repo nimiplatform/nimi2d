@@ -1,16 +1,19 @@
 import { z } from 'zod';
 import { readPsd } from 'ag-psd';
 import { planSchema } from './partition';
+import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
 import { prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
+import type { Exposure } from './exposure';
 
 const index = 'rig/production/index/';
 const receiptPath = (id: string) => index + id + '.json';
 const base = (id: string) => 'rig/production/' + id + '/';
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const eyePair = z.strictObject({ eyes: eyesSelection, target: digest });
 const count = z.int().nonnegative();
 const timing = z.strictObject({
   step: z.int().positive(),
@@ -40,6 +43,8 @@ const receipt = z.strictObject({
   maxCalls: z.int().min(1),
   maxDrawings: count,
   restoreOnly: z.literal(true).optional(),
+  eyesOnly: z.literal(true).optional(),
+  originalEyes: z.enum(['open', 'closed', 'obscured']).optional(),
   status: z.enum(['working', 'paused', 'review', 'ready']),
   submission: count.optional(),
   waiting: z.boolean(),
@@ -48,6 +53,7 @@ const receipt = z.strictObject({
       task: count,
       request: z.uuid(),
       map: planSchema.optional(),
+      opening: eyePair.optional(),
       patch: z
         .strictObject({
           base: z.string().regex(/^p\d+$/),
@@ -59,22 +65,25 @@ const receipt = z.strictObject({
         })
         .optional(),
     })
-    .refine((r) => !(r.patch && r.map))
+    .refine((r) => [r.patch, r.map, r.opening].filter(Boolean).length <= 1)
     .optional(),
   failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
+  opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
   partition: z.uuid().optional(),
   needsFace: z.boolean().optional(),
   // A successfully imported SVG remains available for local alignment or
   // a new fit, without asking the drawing model to paint it again.
   guide: z.uuid().optional(),
-  candidate: z.strictObject({
-    number: count,
-    digest,
-    fitted: z.boolean(),
-    // The reviewed crop belongs to this source and immutable PSD. An
-    // imported project or a new separation cannot grant this approval.
-    crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
-  }).optional(),
+  candidate: z
+    .strictObject({
+      number: count,
+      digest,
+      fitted: z.boolean(),
+      // The reviewed crop belongs to this source and immutable PSD. An
+      // imported project or a new separation cannot grant this approval.
+      crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
+    })
+    .optional(),
   undoable: z.literal(true).optional(),
   checked: count.optional(),
   steps: z.array(z.strictObject({ task: count, label: z.string().max(180), time: count })),
@@ -84,11 +93,25 @@ const receipt = z.strictObject({
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export type Change = (r: Receipt) => void;
-export type ReviewSource = 'candidate' | 'occlusion' | { partition: string };
+export type ReviewSource = 'candidate' | 'occlusion' | 'eyes' | { partition: string };
 export const reviewLimit = (source: ReviewSource) => ({
   maxCalls: 6,
-  maxDrawings: source === 'occlusion' ? 1 : 0,
+  maxDrawings: source === 'occlusion' || source === 'eyes' ? 1 : 0,
 });
+
+export function canRequestEyes(r: Receipt) {
+  return (
+    !!r.candidate?.fitted &&
+    !!r.needsFace &&
+    !r.guide &&
+    !r.opening &&
+    !r.partition &&
+    !r.painting &&
+    !r.waiting &&
+    r.status !== 'working' &&
+    !r.restoreOnly
+  );
+}
 
 // When the last decision is reserved for delivery, a take already returned
 // for review cannot be corrected with that decision alone. Ask for a new
@@ -125,15 +148,18 @@ export async function* listProductions(scope: NimiAppScope) {
 export class Production {
   halted = '';
   faceInView = false;
+  closedAtRest = false;
   repairable = false;
   edgeReview?: 'available' | 'previewed';
   // A comparison can be accepted only in the turn immediately after viewing it.
   // Resuming a job reopens the saved candidate, never an unapproved texture.
   paintReview?: { task: number; layer: string; base: Active; proposed: Active };
+  revealed?: { digest: string; areas: Exposure[] };
   mapReview?: { id: string; digest: string; crop: boolean };
   unbound: string[] = [];
   canGrip = false;
   inspect(work: Active) {
+    this.closedAtRest = !!work.figure.structure.motion.closedAtRest;
     this.edgeReview = undefined;
     this.paintReview = undefined;
     this.canGrip = work.figure.parts.some(
@@ -171,7 +197,14 @@ export class Production {
     onChange: Change,
     seed?:
       | { partition: string }
-      | { take: Active; review?: Production; guide?: string; needsFace?: boolean; restoreOnly?: true },
+      | {
+          take: Active;
+          review?: Production;
+          guide?: string;
+          needsFace?: boolean;
+          restoreOnly?: true;
+          eyesOnly?: true;
+        },
   ) {
     const id = crypto.randomUUID();
     const archive = new Archive(scope.client.storage.assets);
@@ -229,6 +262,7 @@ export class Production {
   // interrupted submission or writes to the author's previous project.
   async reviewFrom(source: ReviewSource, choice: Parameters<typeof Production.start>[3], onChange: Change) {
     const r = this.current;
+    if (source === 'eyes' && !canRequestEyes(r)) throw new Error('请先核对闭眼原稿及已有补画。');
     const [original, take] = await Promise.all([
       this.source(),
       typeof source === 'string' ? this.draft() : undefined,
@@ -249,6 +283,7 @@ export class Production {
             guide: r.guide,
             needsFace: r.needsFace,
             ...(source === 'occlusion' ? { restoreOnly: true as const } : {}),
+            ...(source === 'eyes' ? { eyesOnly: true as const } : {}),
           }
         : source,
     );
@@ -297,9 +332,14 @@ export class Production {
     const { candidate, source, partition, guide } = this.current;
     const crop = candidate?.crop;
     if (
-      candidate?.fitted && !partition && !guide && work.doc.kind === 'psd' &&
-      crop?.source === source && crop.original === work.doc.original
-    ) return crop;
+      candidate?.fitted &&
+      !partition &&
+      !guide &&
+      work.doc.kind === 'psd' &&
+      crop?.source === source &&
+      crop.original === work.doc.original
+    )
+      return crop;
   }
 
   // Only the original composite carries the reviewed silhouette before
@@ -355,6 +395,8 @@ export class Production {
     await this.update({
       undoable: undefined,
       ...patch,
+      opening: undefined,
+      originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
       candidate: { number, digest, fitted, ...(crop ? { crop } : {}) },
       checked: undefined,
     });

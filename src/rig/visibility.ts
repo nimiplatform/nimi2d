@@ -1,6 +1,6 @@
 import { canvas, pixels } from './artwork';
 import { mappedSubject } from './scene';
-import { center, classify, poseMesh, sample, type Box, type Page, type Role } from './rig';
+import { center, classify, eyeTimes, poseMesh, sample, type Box, type Page, type Role } from './rig';
 import { rasterize, type Raster } from './seam';
 import { bottomContact, brokenCut } from './crop';
 import type { Figure } from './stage';
@@ -137,8 +137,10 @@ export function reviewFigure(
   const sides = [1, -1] as const;
   const any = (role: Role, dir: number) => parts.some((p) => p.joint.role === role && p.joint.dir === dir);
   const name = (dir: number) => (dir > 0 ? '左' : '右');
+  const noArms = !parts.some((p) => p.joint.role === 'arm' || p.joint.role === 'sleeve');
+  if (noArms) warn('arms', '未分出手臂。若原画只到肩部，请核对裁切范围。若画中有手臂，请检查分层和绑定。');
   for (const dir of sides) {
-    if (!any('arm', dir)) warn('arm' + dir, '未识别角色' + name(dir) + '臂，请核对缺层与部位绑定');
+    if (!noArms && !any('arm', dir)) warn('arm' + dir, '未识别角色' + name(dir) + '臂，请核对缺层与部位绑定');
     if (any('sleeve', -dir) && !any('sleeve', dir))
       warn('sleeve' + dir, '仅识别一侧衣袖，请确认另一侧是否需要补层');
     const lens = parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir);
@@ -148,13 +150,16 @@ export function reviewFigure(
 
   const rest = new Map<number, number>();
   const crop = bottomContact(figure);
-  for (const ms of [0, 650, 807, 890, 1460, 2200]) {
+  const bodyTimes = [0, 650, 807, 890, 1460, 2200];
+  const times = motion.closedAtRest ? new Set([...bodyTimes, ...eyeTimes(motion)]) : bodyTimes;
+  for (const ms of times) {
+    const eyesOnly = !bodyTimes.includes(ms);
     const pose = sample(motion, ms);
     const posed = inputs.map((p) => ({
       ...p,
       xy: poseMesh(p.mesh, p.part.layer, p.part.joint, pose, motion.leftCorrection),
     }));
-    if (ms && crop?.targets.size && brokenCut(page, posed, crop.runs))
+    if (!eyesOnly && ms && crop?.targets.size && brokenCut(page, posed, crop.runs))
       warn('cut', '动作在 ' + ms + ' ms 时露出画面下缘的空隙，请检查衣袖与躯干的搭接。');
     const sampledGlints = new Set<number>();
     const visible = (area: Box, w: number, h: number, detail: boolean) => {
@@ -236,10 +241,10 @@ export function reviewFigure(
       const overlap = (mask: number) => occupied.some((n) => (n & mask) === mask);
       return { seen, overlap, exposed };
     };
-    const figureView = visible(full, 288, 384, false);
+    const figureView = eyesOnly ? undefined : visible(full, 288, 384, false);
     const close = visible(region, 288, 256, true);
     const label = '在 ' + ms + ' ms ';
-    if (!crop) {
+    if (!crop && figureView) {
       for (const dir of sides) {
         if (!any('leg', dir)) warn('leg' + dir, '未识别角色' + name(dir) + '腿，请核对全身范围与遮挡');
         else if (!figureView.seen('leg', dir))
@@ -251,12 +256,26 @@ export function reviewFigure(
       warn('hidden', '脸部' + label + '不可见，请检查头发与脸部画序');
       continue;
     }
-    if (pose.mouth > 0.35 && !close.seen('mouth'))
-      warn('mouth', '张口' + label + '不可见，请检查口部图层和画序');
-    if (!pose.mouth && !close.seen('lips')) warn('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
+    if (!eyesOnly) {
+      if (pose.mouth > 0.35 && !close.seen('mouth'))
+        warn('mouth', '张口' + label + '不可见，请检查口部图层和画序');
+      if (!pose.mouth && !close.seen('lips')) warn('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
+    }
     for (const dir of sides) {
-      const side = name(dir),
-        arm = dir > 0 ? leftArm : rightArm,
+      const side = name(dir);
+      if (pose.blink < 0.6) {
+        if (!close.seen('white', dir, 1))
+          warn('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
+        if (
+          !close.seen('white', dir, 2) &&
+          !findings.has('light' + dir) &&
+          (sampledGlints.has(dir) || !glintInEye(posed, dir, page, region))
+        )
+          warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
+      } else if (pose.blink === 1 && !close.seen('blink', dir))
+        warn('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
+      if (!figureView) continue;
+      const arm = dir > 0 ? leftArm : rightArm,
         sleeve = dir > 0 ? leftSleeve : rightSleeve;
       const distal = figureView.seen('arm', dir, 1);
       const visibleArm = figureView.seen('arm', dir) + distal;
@@ -271,17 +290,6 @@ export function reviewFigure(
           warn('joint' + dir, side + '肩袖' + label + '与躯干或手臂缺少搭接，请检查补绘和支点');
       } else if (any('arm', dir) && !figureView.overlap(body | arm))
         warn('joint' + dir, side + '臂' + label + '与躯干缺少搭接，请检查肩部');
-      if (pose.blink < 0.6) {
-        if (!close.seen('white', dir, 1))
-          warn('iris' + dir, side + '眼虹膜' + label + '不可见，请检查眼白遮罩和画序');
-        if (
-          !close.seen('white', dir, 2) &&
-          !findings.has('light' + dir) &&
-          (sampledGlints.has(dir) || !glintInEye(posed, dir, page, region))
-        )
-          warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
-      } else if (pose.blink === 1 && !close.seen('blink', dir))
-        warn('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
     }
   }
   return [...(page.review ?? []), ...findings.values()];
@@ -335,15 +343,13 @@ export function comparePixels(reference: Ink, art: Ink, head?: Box) {
   return notes;
 }
 
-// The open mouth and closed lids are hidden in the PNG. They stay where
-// the guide placed them. Check the corresponding visible parts after the
-// new PSD has been trimmed and read back, before accepting a neutral match.
-export function checkAlignment(guide: Page, result: Page) {
+// Only the eye variant visible in the original can be aligned to it.
+export function checkAlignment(guide: Page, result: Page, closedAtRest = false) {
   for (const [i, part] of guide.layers.entries()) {
     const next = result.layers[i];
     if (!next || next.name !== part.name) return '提取后图层发生变化，请检查分层稿';
     const role = classify(part.name);
-    if (role !== 'white' && role !== 'lips' && role !== 'eye') continue;
+    if (role !== 'lips' && (closedAtRest ? role !== 'blink' : role !== 'white' && role !== 'eye')) continue;
     const [x, y] = center(part),
       [u, v] = center(next);
     if (Math.hypot(x - u, y - v) > Math.max(1.5, part.w * 0.15))
@@ -361,10 +367,15 @@ export function compareReference(figure: Figure, reference: HTMLCanvasElement, g
     ctx = plate.getContext('2d')!;
   ctx.drawImage(reference, 0, 0, 216, 288);
   const before = pixels(plate);
+  const { closedAtRest } = figure.structure.motion;
   ctx.clearRect(0, 0, 216, 288);
   ctx.scale(216 / w, 288 / h);
   for (const { map, layer, joint } of figure.parts) {
-    if (joint.role === 'blink' || joint.role === 'mouth') continue;
+    if (
+      joint.role === 'mouth' ||
+      (closedAtRest ? ['eye', 'white', 'lash', 'iris', 'light'].includes(joint.role) : joint.role === 'blink')
+    )
+      continue;
     ctx.drawImage(map, layer.x, layer.y, layer.w, layer.h);
   }
   const guide = pixels(plate);
@@ -381,7 +392,7 @@ export function compareReference(figure: Figure, reference: HTMLCanvasElement, g
       h: (head.h * plate.height) / h,
     },
   );
-  const drift = guidePage && checkAlignment(guidePage, figure.page);
+  const drift = guidePage && checkAlignment(guidePage, figure.page, closedAtRest);
   if (drift) notes.push(drift);
   return notes;
 }

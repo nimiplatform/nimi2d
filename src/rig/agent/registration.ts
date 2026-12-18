@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { subjectPixels } from '../foreground';
-import { neutral, poseMesh } from '../rig';
+import { restPose, poseMesh } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 import { comparePixels } from '../visibility';
@@ -18,7 +18,7 @@ function composite({ page, parts, structure }: Figure): Ink {
   const data = new Uint8ClampedArray(width * height * 4);
   for (const { joint, mesh, layer, map } of parts) {
     if (joint.role === 'blink' || joint.role === 'mouth') continue;
-    const xy = poseMesh(mesh, layer, joint, neutral, structure.motion.leftCorrection);
+    const xy = poseMesh(mesh, layer, joint, restPose(structure.motion), structure.motion.leftCorrection);
     const image = pixels(map);
     rasterize(
       { xy, mesh, image },

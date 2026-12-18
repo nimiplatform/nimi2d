@@ -73,6 +73,7 @@ export const layout = `
   <div id="editing" hidden>
     <div class="block" id="animate">
       <h2>头部与眼口</h2>
+      <label id="restEyes" hidden><input type="checkbox" id="closedAtRest" /> 闭眼开始，睁眼后眨一次，再闭眼</label>
       <div id="motion"></div>
       <details><summary>动作信息</summary><p id="info"></p><p>发梢与袖摆随转头和摆臂变化。左眼补偿只影响转头时的半闭眼。</p></details>
     </div>
