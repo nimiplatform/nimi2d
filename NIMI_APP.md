@@ -33,6 +33,8 @@ If the original PNG is still linked to the current take, select one to four laye
 
 For a rigid object held in both hands, keep each hand, each cuff or forearm and the object on separate layers. Select the object, choose **双手握持** in **绑定**, then pick each hand and its cuff. Scrub and switch between the original and the preview at the same instant. Check the wrists and any paint revealed behind the object. Applying the grip replaces the object's previous attachment and preserves the motion curves. Choose **解除握持** to release it.
 
+Choose **场景道具（静止）** in **绑定** for furniture and other props that stay in place. Attach carried items to the moving part that holds them. A layer marked **未绑定** still needs a decision before animation export.
+
 If a glance looks off, select the white or iris of an eye cut from the source. Choose **校准虹膜** and draw a box around the iris. Move the gaze slider and compare both versions. Applying the change keeps the other eye, lids, lips and motion intact. You can do this locally after reopening an NRIG.
 
 The assistant inspects surfaces revealed during motion and can undo its most recent local edit. Submitted drawings still count against the drawing limit. **制作记录** keeps the assistant’s observations alongside the details you need to check.

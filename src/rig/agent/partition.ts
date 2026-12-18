@@ -2,7 +2,8 @@ import { writePsd } from 'ag-psd';
 import { regionTexture } from '../occlusion';
 import { z } from 'zod';
 import { canvas, decodeCanvas, pixels } from '../artwork';
-import { extractSubject } from '../foreground';
+import { mappedSubject } from '../scene';
+import { tolerance as colourNoise } from '../foreground';
 import { edit, start } from '../document';
 import { prepare, revise } from '../project';
 import { bottomCrop } from '../crop';
@@ -39,6 +40,7 @@ export const maskRoles = [
   'collar',
   'features',
   'fixed',
+  'stationary',
 ] as const;
 export const planSchema = z
   .array(
@@ -71,6 +73,7 @@ type Colour = { hex: string; area: number; background: number; center: [number, 
 export function readPalette(map: Ink, ink: Uint8ClampedArray) {
   const { width: w, height: h, data } = map;
   const bins = new Map<number, number[]>();
+  const flat = new Set<number>();
   const border = new Map<number, number>();
   const key = (p: number) =>
     Math.round(data[4 * p] / 51) * 36 +
@@ -81,6 +84,16 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
       const p = y * w + x,
         k = key(p);
       if (key(p - 1) !== k || key(p + 1) !== k || key(p - w) !== k || key(p + w) !== k) continue;
+      // A ramp between two labels can spend several pixels in one
+      // quantisation bin. Require a real flat interior somewhere in that
+      // colour. A tiny solid tab counts just as much as a large garment.
+      if (
+        !flat.has(k) &&
+        [p - 1, p + 1, p - w, p + w].every((q) =>
+          [0, 1, 2].every((c) => Math.abs(data[4 * p + c] - data[4 * q + c]) <= colourNoise),
+        )
+      )
+        flat.add(k);
       const b = bins.get(k) ?? [0, 0, 0, 0, 0, 0, 0];
       b[0]++;
       if (x === 1 || y === 1 || x === w - 2 || y === h - 2) border.set(k, (border.get(k) ?? 0) + 1);
@@ -93,7 +106,8 @@ export function readPalette(map: Ink, ink: Uint8ClampedArray) {
       bins.set(k, b);
     }
   const regions: Colour[] = [];
-  for (const [n, background, r, g, b, x, y] of [...bins.values()].sort((a, b) => b[0] - a[0])) {
+  const votes = Array.from(flat, (k) => bins.get(k)!);
+  for (const [n, background, r, g, b, x, y] of votes.sort((a, b) => b[0] - a[0])) {
     const rgb = [r, g, b].map((v) => Math.round(v / n));
     const hex = rgb
       .map((v) => v.toString(16).padStart(2, '0'))
@@ -197,7 +211,7 @@ export function mapLabels(
   let end = 0,
     common = 0,
     union = 0;
-  const raw = new Uint8Array(w * h);
+  const nearest = new Uint8Array(w * h);
   for (let i = 0; i < labels.length; i++) {
     const p = 4 * i;
     let cost = Infinity,
@@ -212,12 +226,13 @@ export function mapLabels(
           best = c;
         }
       }
-    raw[i] = best;
+    nearest[i] = best;
   }
   const subject = original
-    ? extractSubject(original, { regions: raw })
+    ? mappedSubject(original, { regions: nearest })
     : { ink: outline, strong: () => true };
   if (!subject) throw new Error('无法核对原画和分区图中的背景。');
+  const raw = ('aligned' in subject && subject.aligned) || nearest;
   const { ink, strong } = subject;
   for (let i = 0; i < raw.length; i++) {
     const visible = ink[i * 4 + 3] >= 128;
@@ -305,6 +320,47 @@ export function resolveMap(map: Ink, ink: Uint8ClampedArray<ArrayBuffer>, origin
 }
 
 type Piece = Omit<Layer, 'id'>;
+
+// A flat-colour drawing can reuse the hair swatch on an eyebrow or the
+// mouth line. These islands must remain on the face for feature extraction.
+// Never change an independent swatch, a strand connected to its parent,
+// a hole or a decoration deliberately assigned its own binding.
+export function faceDetails(labels: Uint8Array, width: number, parts: Assignment[]) {
+  const face = parts.find((p) => p.role === 'face')?.region;
+  if (!face) return;
+  const eligible = new Set(parts.filter((p) => p.role === 'hair' || p.role === 'body').map((p) => p.region));
+  const count = new Uint32Array(parts.length + 1);
+  for (const id of labels) count[id]++;
+  const seen = new Uint8Array(labels.length);
+  const queue = new Uint32Array(labels.length);
+  const offsets = [-1, 1, -width, width, -width - 1, -width + 1, width - 1, width + 1];
+  for (let start = 0; start < labels.length; start++) {
+    const id = labels[start];
+    if (!eligible.has(id) || seen[start]) continue;
+    queue[0] = start;
+    seen[start] = 1;
+    let end = 1,
+      surrounded = true;
+    for (let k = 0; k < end; k++) {
+      const p = queue[k];
+      for (const offset of offsets) {
+        const q = p + offset;
+        if (q < 0 || q >= labels.length || Math.abs((q % width) - (p % width)) > 1) {
+          surrounded = false;
+        } else if (labels[q] !== id) {
+          if (labels[q] !== face) surrounded = false;
+        } else if (!seen[q]) {
+          seen[q] = 1;
+          queue[end++] = q;
+        }
+      }
+    }
+    if (!surrounded || end * 2 >= count[id]) continue;
+    for (let k = 0; k < end; k++) labels[queue[k]] = face;
+    count[id] -= end;
+  }
+}
+
 export function toPsd(w: number, h: number, layers: Piece[], composite: HTMLCanvasElement) {
   const children = layers.map((l) => ({
     name: l.name,
@@ -343,6 +399,7 @@ export async function partition(
   )
     throw new Error('请给每个实测分区指定一个部件。');
   const order = [0, ...regions.map((_, k) => keys.indexOf(k + 1) + 1)];
+  faceDetails(labels, w, parts);
   const composite = canvas(w, h);
   composite.getContext('2d')!.putImageData(new ImageData(matte, w, h), 0, 0);
   const layers: Piece[] = [];

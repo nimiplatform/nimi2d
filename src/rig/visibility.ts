@@ -1,5 +1,5 @@
 import { canvas, pixels } from './artwork';
-import { subjectPixels } from './foreground';
+import { mappedSubject } from './scene';
 import { center, classify, poseMesh, sample, type Box, type Page, type Role } from './rig';
 import { rasterize, type Raster } from './seam';
 import { bottomContact, brokenCut } from './crop';
@@ -363,8 +363,8 @@ export function compareReference(figure: Figure, reference: HTMLCanvasElement, g
     ctx.drawImage(map, layer.x, layer.y, layer.w, layer.h);
   }
   const guide = pixels(plate);
-  const subject = subjectPixels(before, guide.data);
-  if (!subject) return ['无法可靠区分原画和背景，请使用透明或纯色背景并核对轮廓'];
+  const subject = mappedSubject(before, guide.data)?.ink;
+  if (!subject) return ['原画和分层稿的轮廓没有对齐，请核对画幅和角色边界'];
   const head = figure.parts.find((p) => p.joint.role === 'face')?.layer;
   const notes = comparePixels(
     { data: subject, width: before.width, height: before.height },

@@ -7,7 +7,7 @@ import { edit, pack, start, unpack } from './document';
 import { exportGLB, Stage, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
-  canFollow,
+  hasSurface,
   classify,
   followTargets,
   duration,
@@ -43,7 +43,7 @@ import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
 import { prepare, matchArtwork, buildRevision, revise, type Active } from './project';
-import { cutPart } from './cut';
+import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
@@ -676,7 +676,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       picking ||
       input('original').checked ||
       input('compare').checked ||
-      !current.figure.parts.some((p) => selected.has(p.layer.id) && canFollow(p.joint.role));
+      !current.figure.parts.some((p) => selected.has(p.layer.id) && hasSurface(p.joint.role));
   }
   checkFringe.onclick = async () => {
     const w = current;
@@ -788,8 +788,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('split').hidden =
       !rect ||
       !role ||
-      !canFollow(role) ||
-      role === 'face' ||
+      !canCut(role) ||
       !!rgb ||
       picking ||
       !!trial ||
@@ -894,7 +893,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         refresh();
         status('双手将一起带动物件。可以撤销这次调整。');
       });
-    role.onchange = () => commit({ kind: 'bind', layer: l.id, settings: { role: role.value as Role } });
+    role.onchange = () => {
+      const next = role.value as Role;
+      // Keep the committed role visible if a dependent layer blocks the change.
+      role.value = binding.role;
+      commit({ kind: 'bind', layer: l.id, settings: { role: next } });
+    };
     const keepBottom = input('keepBottom');
     el('cutRow').hidden =
       !binding.cut &&
@@ -1165,8 +1169,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   input('findLayer').oninput = filterLayers;
   button('none').onclick = () => choose();
   for (const [role, label] of Object.entries(roles)) {
-    select('role').add(new Option(label, role));
-    select('insertRole').add(new Option(label, role));
+    const title = role === 'stationary' ? label + '（静止）' : label;
+    select('role').add(new Option(title, role));
+    select('insertRole').add(new Option(title, role));
   }
 
   function cancelSample() {
@@ -1202,7 +1207,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const { w: width, h: height } = w.page;
       const [x, y, right, bottom] = range.map((value, i) => value * (i % 2 ? height : width));
       const source = w.figure.structure.bindings.get(layer.id)!;
-      const follow = source.role === 'fixed' && !source.follow ? undefined : layer.id;
+      const stationary = source.role === 'stationary';
+      const follow = stationary || (source.role === 'fixed' && !source.follow) ? undefined : layer.id;
       const changes = await cutPart(
         w,
         layer.id,
@@ -1213,7 +1219,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           [x, bottom],
         ],
         layerName(layer.name).slice(0, 64) + ' · 局部',
-        { role: 'fixed', follow },
+        stationary ? { role: 'stationary' } : { role: 'fixed', follow },
         Math.ceil(Math.min(right - x, bottom - y) / 10),
         false,
       );
@@ -1236,7 +1242,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       choose(changes[1].layer);
       refresh();
       editTool('bind');
-      status(follow ? '新图层跟随原层。可以改绑或撤销。' : '已拆出新图层，请为它选择部位。');
+      status(
+        stationary
+          ? '新图层仍是场景道具，位置不变。'
+          : follow
+            ? '新图层跟随原层。可以改绑或撤销。'
+            : '已拆出新图层，请为它选择部位。',
+      );
     });
   button('apply').onclick = () => {
     if (

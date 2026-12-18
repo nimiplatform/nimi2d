@@ -3,7 +3,7 @@ type Guide = Uint8ClampedArray | { regions: Uint8Array };
 
 // Paint on a flat matte often includes a few levels of colour noise.
 // Only a consistent perimeter can identify the background.
-const tolerance = 8;
+export const tolerance = 8;
 
 // Fit a gently varying sheet from the original pixels outside the guide.
 // Verify the fit on the perimeter and separately across the interior. A

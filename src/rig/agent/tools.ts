@@ -93,11 +93,13 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (!r.candidate) return false;
   if (name === 'hold_object') return job.canGrip && r.candidate.fitted && r.maxCalls - r.calls >= 3;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
+  // Checking the current face is read-only. Binding a prop later invalidates
+  // that inspection, and finish_take still rejects any unbound layer.
+  if (name === 'check_face') return r.checked !== r.candidate.number;
   if (job.unbound.length)
     return (
       name === 'adjust_parts' || name === 'view_motion' || name === 'finish_take' || name === 'split_part'
     );
-  if (name === 'check_face') return r.checked !== r.candidate.number;
   if (name === 'refine_edges')
     return (
       !!job.edgeReview &&
@@ -351,7 +353,7 @@ export function productionTools(
               : !r.candidate?.fitted
                 ? 'The visible ink has not been extracted. Correct the guide or request review.'
                 : job.unbound.length
-                  ? 'Assign real roles using adjust_parts for these unbound IDs first: ' +
+                  ? 'Use adjust_parts for unresolved layers. A support that stays in the scene can be stationary. Hand-held items should follow their carrier: ' +
                     job.unbound.join(',')
                   : !faceReviewed
                     ? 'Check the author request, make necessary edits then call check_face.'
@@ -754,7 +756,7 @@ export function productionTools(
         description: 'Flat [x1,y1,x2,y2,x3,y3,...] original canvas pixels.',
       }),
       name: str({ minLength: 1, maxLength: 60 }),
-      role: oneOf(['body', 'hair', 'arm', 'sleeve', 'leg', 'skirt', 'collar', 'fixed']),
+      role: oneOf(['body', 'hair', 'arm', 'sleeve', 'leg', 'skirt', 'collar', 'fixed', 'stationary']),
       follow: opt(id),
       overlap: int({ minimum: 0, maximum: 96, description: 'Underpaint depth in pixels.' }),
       reason,

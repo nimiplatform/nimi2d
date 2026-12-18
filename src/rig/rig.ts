@@ -20,7 +20,8 @@ export const roles = {
   blink: '闭眼线',
   lips: '闭唇',
   mouth: '张口',
-  fixed: '固定',
+  fixed: '未绑定',
+  stationary: '场景道具',
 } as const;
 export type Role = keyof typeof roles;
 export type Box = { x: number; y: number; w: number; h: number };
@@ -229,9 +230,13 @@ export function classify(name: string): Role {
 }
 
 // Expression variants collapse to a line, or are clipped into another
-// layer's texture. They cannot provide an independent attachment surface.
-export function canFollow(role: Role) {
+// layer's texture. They cannot provide an independent surface.
+export function hasSurface(role: Role) {
   return !['eye', 'white', 'iris', 'light', 'lash', 'blink', 'lips', 'mouth'].includes(role);
+}
+
+export function canFollow(role: Role) {
+  return role !== 'stationary' && hasSurface(role);
 }
 
 function validFollow(bindings: Map<string, Binding>, id: string, target: string) {
@@ -362,7 +367,7 @@ export function skeleton(page: Page, structure: Structure) {
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
   if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
   const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow && !bindings.get(l.id)?.grip);
-  if (unbound.length) issues.push(unbound.length + ' 个未绑定部件保持静止');
+  if (unbound.length) issues.push(unbound.length + ' 个部件未绑定，请在图层中选择绑定部位');
   for (const dir of [-1, 1]) {
     const label = dir === 1 ? '左' : '右';
     if (!eyes.some((l) => side(l) === dir)) issues.push('缺少' + label + '侧睁眼图层');
@@ -669,6 +674,7 @@ function armBend(
 }
 
 export function poseMesh(mesh: Mesh, layer: Box, j: Joint, pose: Pose, correction: number): Float32Array {
+  if (j.role === 'stationary') return new Float32Array(mesh.rest);
   // Consumers transform their result into render or inspection coordinates.
   // They must never mutate the shared two-hand solve for the same pose.
   if (j.held) return j.held(pose).slice();

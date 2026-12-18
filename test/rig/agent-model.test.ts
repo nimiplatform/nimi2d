@@ -636,6 +636,10 @@ test('only the newest tool pair is replayed, with its exact ID even when that to
       f.requests[i].tools?.map((t) => t.name),
       [enabled],
     );
+    assert.equal(
+      f.requests[i].messages[0].text.split('\n').at(-1),
+      'Use only a tool available for this step: ' + enabled + '.',
+    );
     const text = [inventory, JSON.stringify({ message: '袖口超出画布' }), '已检查最新动作'][i];
     if (text)
       messages.push(result, {
@@ -808,6 +812,20 @@ test('aborts and lost receipts never issue a second request or return a proposal
     assert.doesNotMatch(result.errorMessage!, /private/);
     assert.deepEqual(f.actions, ['before', 'submit']);
   }
+});
+
+test('a call outside the current turn is named safely without repeating the request', async () => {
+  const f = fixture(() => {
+    throw Object.assign(Error('private_tool'), {
+      reasonCode: 'AI_OUTPUT_INVALID',
+      diagnostic: { layer: 'wire_decode', field: 'tool_calls.undeclared' },
+    });
+  });
+  const { models } = await f.adapter();
+  const reply = await models.completeSimple(models.getModels()[0], context);
+  assert.match(reply.errorMessage!, /无法使用的操作/);
+  assert.doesNotMatch(reply.errorMessage!, /private_tool|tool_calls/);
+  assert.equal(f.requests.length, 1);
 });
 
 test('a size rejection is a safe new observation, not the argument contents or a retry', async () => {

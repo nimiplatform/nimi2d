@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { subjectPixels } from '../../src/rig/foreground';
 import {
+  faceDetails,
   mapLabels,
   maskBrief,
   numberedMap,
@@ -36,6 +37,26 @@ function strips(palette = [black, red, green, blue], shift = 0) {
   }
   return { map: { width, height, data, colorSpace: 'srgb' as const }, ink };
 }
+
+test('a closed facial mark sharing the hair colour stays on the face without absorbing real accessories', () => {
+  const w = 36,
+    h = 24,
+    labels = new Uint8Array(w * h);
+  const roles = ['body', 'face', 'hair', 'fixed'] as const;
+  const parts = roles.map((role, i) => ({ role, label: role, region: i + 1, overlap: 0 }));
+  const at = (x: number, y: number) => x + y * w;
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 2; x < w - 2; x++) labels[at(x, y)] = y < 4 ? 3 : y < 21 ? 2 : 1;
+  for (let x = 11; x <= 16; x++) labels[at(x, 11)] = 3;
+  for (let x = 8; x <= 12; x++) labels[at(x, 4 + x - 8)] = 3;
+  labels[at(25, 15)] = 4;
+  labels[at(15, 15)] = 0;
+  labels[at(16, 15)] = 3;
+  const expected = labels.slice();
+  for (let x = 11; x <= 16; x++) expected[at(x, 11)] = 2;
+  faceDetails(labels, w, parts);
+  assert.deepEqual(labels, expected);
+});
 
 test('matching paper inside an arm opens only where the colour map also shows empty space', () => {
   const { map, ink } = strips();
@@ -237,6 +258,20 @@ test('a blend matching a distant third part does not seed an island along a shar
     boxes.map((b) => b.visible),
     [512, 512, 512],
   );
+});
+
+test('a continuous colour ramp is not a new part but a small flat label survives', () => {
+  const { map, ink } = strips();
+  for (let y = 11; y < 32; y++)
+    for (let x = 22; x <= 26; x++) {
+      const value = 82 + (x - 22) * 10;
+      map.data.set([value, 255 - value, 0, 255], at(x, y) * 4);
+    }
+  const before = readPalette(map, ink);
+  assert.deepEqual(new Set(before.regions.map((v) => v.hex)), new Set([red, green, blue]));
+  for (let y = 14; y < 17; y++) for (let x = 12; x < 15; x++) map.data.set([255, 255, 0, 255], at(x, y) * 4);
+  const next = readPalette(map, ink);
+  assert.ok(next.regions.some((c) => c.hex === 'FFFF00'));
 });
 
 test('only usable regions are offered for assignment, including a plate with a transparent pinhole', () => {

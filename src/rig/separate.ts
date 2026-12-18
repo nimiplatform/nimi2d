@@ -1,6 +1,6 @@
 import { writePsd } from 'ag-psd';
 import { canvas, pixels } from './artwork';
-import { subjectPixels } from './foreground';
+import { mappedSubject } from './scene';
 import { classify, skeleton, structure, type Page, type Role } from './rig';
 
 const surfaces: Role[] = ['hair', 'body', 'arm', 'sleeve', 'collar', 'leg', 'face', 'skirt'];
@@ -445,7 +445,7 @@ export function separateArtwork(page: Page, reference: HTMLCanvasElement) {
     return { name: part.name, left: x, top: y, imageData: image, hidden };
   });
   const guide = pixels(plate).data;
-  const source = subjectPixels(original, guide);
+  const source = mappedSubject(original, guide)?.ink;
   if (!source) return;
   const result = separatePixels(page, source, guide, owners, radius);
   if (!result) return;

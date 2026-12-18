@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { armResponse, motionBounds } from '../../src/rig/agent/frames';
+import { canCut } from '../../src/rig/cut';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
 import {
   type Binding,
@@ -77,10 +78,59 @@ test('only an independent moving surface in this work can anchor a chain', () =>
   assert.throws(() => structure(page, [...links, bind('p2', { role: 'fixed' })]), /跟随/);
 });
 
+test('only an explicit scene prop stays still without an unresolved binding after undo and reopen', async () => {
+  const art = { ...page, layers: [...page.layers, layer('p8', 'stationary', 38, 33, 47, 86)] };
+  const source = await start(Uint8Array.of(7, 1), '街角', 'svg');
+  const before = buildFigure(art, structure(art, [...base, ...links]));
+  assert.equal(before.structure.bindings.get('p8')!.role, 'fixed');
+  assert.ok(before.issues.some((s) => s.includes('未绑定')));
+  const doc = edit(source.doc, bind('p8', { role: 'stationary' }));
+  const saved = await unpack(pack({ ...source, doc: edit(doc, 'undo'), basis: before.basis }));
+  const reopen = (changes: Edit[]) =>
+    buildFigure(art, structure(art, changes, matchBasis(art, saved.basis)), saved.basis);
+  assert.ok(reopen(saved.doc.past).issues.some((s) => s.includes('未绑定')));
+  const next = reopen(edit(saved.doc, 'redo').past);
+  assert.equal(next.structure.bindings.get('p8')!.role, 'stationary');
+  assert.deepEqual(next.issues, before.issues.filter((s) => !s.includes('未绑定')));
+  assert.deepEqual(armResponse(next), armResponse(before));
+  assert.equal(armResponse(next).right, undefined);
+  assert.ok(armResponse(next).left! > 0);
+  const rest = pose(before, 'p8', 0);
+  for (const ms of [0, 470, 890, 1460, 2220, duration]) {
+    assert.deepEqual(pose(next, 'p8', ms), rest);
+    for (const id of ['p1', 'p2', 'p3', 'p6']) assert.deepEqual(pose(next, id, ms), pose(before, id, ms));
+  }
+  for (const id of ['p1', 'p2', 'p3']) assert.notDeepEqual(pose(next, id, 0), pose(next, id, 1460));
+  const missing = reopen([...doc.past, bind('p1', { role: 'stationary' })]);
+  assert.ok(missing.issues.some((s) => s.includes('躯干')));
+});
+
+test('scene props neither attach nor drive movement or a two-hand hold', () => {
+  const scene = bind('p4', { role: 'stationary' });
+  const active = structure(page, [scene]);
+  assert.ok(canCut('stationary'));
+  assert.ok(!canCut('face') && !canCut('iris'));
+  assert.equal(canFollow('stationary'), false);
+  assert.deepEqual(followTargets(active, 'p4'), []);
+  assert.ok(!followTargets(active, 'p3').includes('p4'));
+  assert.throws(() => structure(page, [scene, bind('p3', { role: 'arm', follow: 'p4' })]), /跟随/);
+  assert.throws(() => structure(page, [bind('p4', { role: 'stationary', follow: 'p2' })]), /跟随/);
+  assert.throws(() => structure(page, [bind('p4', { role: 'stationary', cut: 'bottom' })]), /下缘/);
+  const grip: Binding['grip'] = [
+    { hand: 'p3', cuff: 'p2', contact: [109, 101], wrist: [100, 91] },
+    { hand: 'p5', cuff: 'p6', contact: [113, 105], wrist: [116, 110] },
+  ];
+  assert.throws(() => structure(page, [bind('p4', { role: 'stationary', grip })]), /持物/);
+  assert.throws(
+    () => structure(page, [bind('p6', { role: 'stationary' }), bind('p4', { role: 'fixed', grip })]),
+    /腕/,
+  );
+});
+
 test('a cuff tracks a real sleeve vertex, including bend and cloth lag, without stretching the held object', () => {
   const original = buildFigure(page, structure(page, base));
   const attached = buildFigure(page, structure(page, [...base, ...links]));
-  assert.ok(!attached.issues.some((s) => s.includes('保持静止')));
+  assert.ok(!attached.issues.some((s) => s.includes('未绑定')));
   const arm = pose(attached, 'p2', 0),
     cuff = pose(attached, 'p4', 0);
   const corner = arm.findIndex((x, i) => i % 2 === 0 && x === 107 && arm[i + 1] === 99);

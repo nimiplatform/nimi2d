@@ -1,10 +1,14 @@
 import { pixels } from './artwork';
 import { regionTexture } from './occlusion';
 import { makeRedraw } from './redraw';
-import { canFollow, restU, type Box, type Layer, type Binding, type Point, type Redraw } from './rig';
+import { hasSurface, restU, type Box, type Layer, type Binding, type Point, type Redraw, type Role } from './rig';
 import type { Active } from './project';
 
 export class CutIssue extends Error {}
+
+export function canCut(role: Role) {
+  return role !== 'face' && hasSurface(role);
+}
 
 // The mask is a selection, never a source of colour. Keep a single owner
 // for the antialiased edge to avoid a translucent seam at the neutral pose.
@@ -78,13 +82,7 @@ export async function cutPart(
   generated: boolean,
 ): Promise<Redraw[]> {
   const surface = work.figure.parts.find((p) => p.layer.id === id);
-  if (
-    !surface ||
-    !canFollow(surface.joint.role) ||
-    surface.joint.role === 'face' ||
-    !canFollow(binding.role) ||
-    binding.role === 'face'
-  )
+  if (!surface || !canCut(surface.joint.role) || !canCut(binding.role))
     throw new CutIssue('请选择一层衣物、头发、肢体或道具。眼口使用单独的选区。');
   const breadth = surface.joint.width ?? 1;
   const old = surface.layer;

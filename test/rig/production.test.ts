@@ -438,6 +438,12 @@ test('the tool set follows fitting, binding, a new edit and the last remaining d
   assert.ok(available(job, 'check_face'));
   job.unbound = ['p1'];
   assert.ok(available(job, 'adjust_parts'));
+  assert.ok(available(job, 'check_face'));
+  await job.update({ checked: job.current.candidate!.number });
+  const blocked = await invoke(job, choice, 8, 'finish_take', { summary: '只看了面部', verdict: 'ready' });
+  assert.ok(blocked.isError);
+  assert.match(JSON.stringify(blocked.output), /p1/);
+  assert.ok(!available(job, 'check_face'));
   assert.ok(!available(job, 'direct_motion'));
   await job.update({ calls: job.current.maxCalls - 1 });
   assert.ok(!available(job, 'adjust_parts'));

@@ -74,6 +74,7 @@ function disposition(error: unknown) {
 }
 
 const parameterIssues = new Map([
+  ['tool_calls.undeclared', '选择了这一步无法使用的操作'],
   ['tool_calls.parameters', '格式不符'],
   ['tool_calls.parameters.type', '类型不符'],
   ['tool_calls.parameters.required', '缺少必要内容'],
@@ -483,6 +484,15 @@ export function createDirector(
         return image;
       });
       if (!pictures.size) throw new DirectorIssue('没有收到可供检查的图片，请重新选择原画。');
+      // The stored transcript describes tools from past steps. The current
+      // declaration, including its drawing and editing limits, wins.
+      if (available && messages[0]?.role === 'system') {
+        const names = tools.map((tool) => tool.name).join(', ');
+        messages[0] = {
+          role: 'system',
+          text: messages[0].text + '\nUse only a tool available for this step: ' + names + '.',
+        };
+      }
       previous = pictures;
       const mode = chooseMode(current, messages);
       signal.throwIfAborted();
