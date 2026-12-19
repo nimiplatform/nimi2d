@@ -57,7 +57,7 @@ import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
 import { gazeStudy } from './agent/gaze-study';
-import { requirementSummary } from './agent/requirements';
+import { authorIntent, requirementSummary } from './agent/requirements';
 import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
 import { canCut, cutPart } from './cut';
@@ -2941,7 +2941,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     if (remaining > 0 && verified.illustrator?.mask && !seed && !prior?.restoreOnly)
       note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
-    for (const line of requirementSummary(prior?.intent ?? el<HTMLTextAreaElement>('intent').value)) note(line);
+    const goal = prior
+      ? authorIntent(prior.intent, prior.editBase?.dialogue)
+      : el<HTMLTextAreaElement>('intent').value;
+    for (const line of requirementSummary(goal)) note(line);
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
     const more = document.createElement('details'),
       title = document.createElement('summary');

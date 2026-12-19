@@ -66,6 +66,27 @@ const pins: FlexPin[] = [
   { target: 'p3', point: [131.5, 122.5] },
 ];
 
+test('an accepted short answer keeps its meaning through reopen, undo and redo', async () => {
+  const author = await drawing();
+  const dialogue = [{ request: '能自然些吗？', response: '是慢一点还是动得大一点？' }];
+  const turn = {
+    id: crypto.randomUUID(),
+    intent: '第一种',
+    result: '放慢了眨眼。',
+    editBase: { project: author.doc.id, original: author.doc.original, dialogue },
+  } as Receipt;
+  const next = await revise(author, [
+    { kind: 'motion', motion: { ...author.figure.structure.motion, blinkCloseMs: 175 } },
+  ]);
+  const accepted = await reopen(markAccepted(author, next, turn, false));
+  assert.deepEqual(pastDirections(accepted).at(-1)?.dialogue, dialogue);
+  assert.equal(pastDirections(accepted).at(-1)?.request, '第一种');
+  const undone = await reopen({ ...accepted, doc: edit(accepted.doc, 'undo') });
+  assert.deepEqual(directionContext(undone), directionContext(author));
+  const redone = await reopen({ ...undone, doc: edit(undone.doc, 'redo') });
+  assert.deepEqual(directionContext(redone).at(-1)?.dialogue, dialogue);
+});
+
 test('an accepted request and only its chosen effects travel with the project', async () => {
   let current = await drawing();
   const before = current;

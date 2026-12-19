@@ -186,6 +186,12 @@ const operation = z.discriminatedUnion('kind', [
   }),
 ]);
 export type Operation = z.infer<typeof operation>;
+const exchange = z.strictObject({
+  request: z.string().trim().min(1).max(1600),
+  response: z.string().max(1200),
+});
+export const dialogue = z.array(exchange);
+export type Dialogue = z.infer<typeof dialogue>;
 // One tool action can repaint several interdependent layers. Never expose
 // half of that action to undo, redo or a saved project.
 export const editSchema = z.discriminatedUnion('kind', [
@@ -194,13 +200,7 @@ export const editSchema = z.discriminatedUnion('kind', [
     .strictObject({
       kind: z.literal('group'),
       changes: z.array(operation).min(1).max(128),
-      direction: z
-        .strictObject({
-          turn: z.uuid(),
-          request: z.string().trim().min(1).max(1600),
-          response: z.string().max(1200),
-        })
-        .optional(),
+      direction: exchange.extend({ turn: z.uuid(), dialogue: dialogue.optional() }).optional(),
     })
     .refine((group) => group.changes.length > 1 || !!group.direction),
 ]);

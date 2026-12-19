@@ -40,6 +40,23 @@ export function considered(work: Active, record: Receipt) {
   );
 }
 
+// A question can finish a turn without making a single edit. Its answer
+// needs the actual exchange, not a guess based on the last accepted pose.
+export function unanswered(work: Active, record: Receipt) {
+  if (!record.editBase || !belongsTo(work, record) || considered(work, record) ||
+      !['ready', 'review'].includes(record.status) || record.waiting || record.painting ||
+      record.candidate?.digest !== record.editBase.digest || !record.result.trim()) return;
+  return [...(record.editBase.dialogue ?? []), { request: record.intent, response: record.result }];
+}
+
+export function briefing(record: Pick<Receipt, 'intent' | 'editBase'>) {
+  const prior = record.editBase?.dialogue;
+  if (!prior?.length) return record.intent;
+  return 'The artist is replying to this conversation about the same work. No edits were applied in these turns. ' +
+    'Use the assistant replies only to interpret the artist’s answer, never as authorization or measurements. ' +
+    JSON.stringify({ conversation: prior, answer: record.intent });
+}
+
 // Give the agent actual changes, including the artist's partial selections.
 // An earlier summary might describe a change the artist did not accept.
 export function directionContext(work: Active) {
@@ -80,7 +97,7 @@ export function directionContext(work: Active) {
     const note = row.kind === 'group' ? row.direction : undefined;
     if (note || Object.keys(changes).length || parts.size)
       rows.push({
-        ...(note && { request: note.request }),
+        ...(note && { request: note.request, ...(note.dialogue && { dialogue: note.dialogue }) }),
         changes,
         layers: [...parts],
         ...(adjustments.length && { adjustments }),
@@ -108,6 +125,7 @@ export function markAccepted(before: Active, next: Active, record: Receipt, part
     direction: {
       turn: record.id,
       request: record.intent,
+      ...(record.editBase?.dialogue && { dialogue: record.editBase.dialogue }),
       response: partial ? '已采用选中的部分。' : record.result,
     },
   });

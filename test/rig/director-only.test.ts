@@ -8,7 +8,7 @@ import { sha256 } from '../../src/glb';
 import { choices, produce } from '../../src/rig/agent/run';
 import { Production } from '../../src/rig/agent/record';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { belongsTo, recentFeedback } from '../../src/rig/agent/direction';
+import { belongsTo, briefing, recentFeedback, unanswered } from '../../src/rig/agent/direction';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
 import { edit, start } from '../../src/rig/document';
 import { prepare, revise, type Active } from '../../src/rig/project';
@@ -230,6 +230,42 @@ async function take(): Promise<Active> {
     textures: new Map(),
   };
 }
+
+test('the next answer carries the actual unanswered exchange but only the artist sets locks', async () => {
+  const { scope, state } = local();
+  const config = await choices(scope, false);
+  const work = await take();
+  const request = '看起来有点僵。锁定注视曲线。';
+  const response = '要让动作轻一点，还是转头快一点？闭眼停顿 190 毫秒。';
+  const feedback = { at: 1680, stageReference: false };
+  const question = await Production.start(scope, file, request, config, limits, noop, {
+    take: work,
+    feedback,
+  });
+  await question.update({ status: 'review', result: response });
+  const prior = (await Production.read(scope, question.current.id, noop)).current;
+  const dialogue = unanswered(work, prior);
+  assert.deepEqual(dialogue, [{ request, response }]);
+  assert.equal(unanswered(await take(), prior), undefined);
+  assert.equal(unanswered(work, { ...prior, dismissed: true }), undefined);
+  assert.equal(unanswered(work, { ...prior, waiting: true }), undefined);
+  assert.equal(unanswered(work, { ...prior, status: 'working' }), undefined);
+  const reply = await Production.start(scope, file, '第一种', config, limits, noop, {
+    take: work,
+    feedback: { ...feedback, dialogue },
+  });
+  const saved = await Production.read(scope, reply.current.id, noop);
+  const context = briefing(saved.current);
+  for (const text of [request, response, '第一种']) assert.ok(context.includes(text));
+  assert.equal(saved.current.maxDrawings, 0);
+  assert.deepEqual(saved.readyIssues(), []);
+  const motion = { ...work.figure.structure.motion, gaze: 0.63 };
+  const altered = { ...work, figure: { ...work.figure, structure: { ...work.figure.structure, motion } } };
+  await assert.rejects(saved.checkpoint(altered, true), /注视曲线已锁定/);
+  await saved.update({ status: 'review', result: '想要更轻还是慢一点？' });
+  assert.equal(unanswered(work, saved.current)?.length, 2);
+  assert.equal(state.requests, 0);
+});
 
 test('only a matching local turn consumes a saved draft, even if a newer proposal repeats the words', async () => {
   const { scope, state } = local();

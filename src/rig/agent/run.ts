@@ -10,7 +10,7 @@ import { openJournal } from './journal';
 import { createDirector, describeDirector, type DirectorChoice } from './model';
 import { available, edgeOptions, image, plots, productionTools } from './tools';
 import { filmstrip, playback, reviewMotion, type Preview } from './frames';
-import { directionContext } from './direction';
+import { briefing, directionContext } from './direction';
 import { inspectSeams } from './seams';
 import { inspectUnderlap } from './underlap';
 import { lastMarks } from './portrait';
@@ -167,7 +167,7 @@ export async function produce(job: Production, config: Choices, { signal, pause,
         findings: undefined,
         ...(state.status === 'paused' ? { checked: undefined } : {}),
       });
-      const initial = `Source canvas ${size.w} x ${size.h}. Intent: ${state.intent || '保留原画的角色和服装，制作自然的倾听动作。'} Maximum ${state.maxCalls} decisions including finish, ${state.maxDrawings} drawing calls.`;
+      const initial = `Source canvas ${size.w} x ${size.h}. Intent: ${briefing(state) || '保留原画的角色和服装，制作自然的倾听动作。'} Maximum ${state.maxCalls} decisions including finish, ${state.maxDrawings} drawing calls.`;
       const starting =
         !state.editBase && index === 1 && state.maxDrawings > 0 && !state.restoreOnly && !state.eyesOnly;
       const work = starting ? undefined : await job.draft();

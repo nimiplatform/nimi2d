@@ -1,14 +1,21 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { choices, produce, type Choices } from './agent/run';
 import { listProductions, Production } from './agent/record';
-import { belongsTo, considered, markAccepted, pastDirections, recentFeedback } from './agent/direction';
+import {
+  belongsTo,
+  considered,
+  markAccepted,
+  pastDirections,
+  recentFeedback,
+  unanswered,
+} from './agent/direction';
 import type { FeedbackDraft } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
-import { requirementSummary } from './agent/requirements';
+import { authorIntent, requirementSummary } from './agent/requirements';
 import { encodePNG } from './agent/eye-art';
 import { canvas } from './artwork';
 import { compareTakes } from './compare-takes';
-import { restPose } from './rig';
+import { restPose, type Dialogue } from './rig';
 import type { Active } from './project';
 import { Stage, type Figure } from './stage';
 
@@ -32,9 +39,18 @@ type Proposal = {
   confirmed: Map<string, Figure>;
   expanded?: boolean;
 };
-type Quote = { work: Active; models: Choices; request: string; source?: () => Promise<Blob>; at: number };
+type Discussion = { job: Production; turns: Dialogue };
+type Quote = {
+  work: Active;
+  models: Choices;
+  request: string;
+  source?: () => Promise<Blob>;
+  at: number;
+  reply?: Discussion;
+};
 type Session = {
   draft: FeedbackDraft;
+  reply?: Discussion;
   suggestion?: Proposal;
   progress: string;
   sending?: boolean;
@@ -66,6 +82,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
   const el = <T extends HTMLElement = HTMLElement>(name: string) => root.querySelector<T>('#rig-' + name)!;
   const button = (key: string) => el<HTMLButtonElement>(key);
   const input = el<HTMLTextAreaElement>('comment');
+  const placeholder = input.placeholder;
   const paint = el<HTMLInputElement>('allowPaint');
   const progress = el('turnProgress'),
     approve = button('approveChange');
@@ -128,6 +145,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
     el('pendingRequest').hidden = !running || ready;
     el('pendingRequest').textContent = state?.request ?? '';
     el('composer').hidden = ready || running || !!quoted;
+    el('prompt').textContent = state?.reply ? '接着说' : '想改哪里？';
+    input.placeholder = state?.reply ? '可以直接回答，也可以说说你的想法。' : placeholder;
+    button('newTopic').hidden = !state?.reply;
+    button('newTopic').disabled = !!state?.reading;
     el('turnQuote').hidden = !quoted;
     button('askForChange').disabled = !state?.draft?.text.trim() || !!active || !!state.reading;
     button('endTurn').hidden = !running;
@@ -218,7 +239,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
     const conversation = el('conversation');
     conversation.replaceChildren();
-    const prior = pastDirections(work);
+    const prior = pastDirections(work).flatMap((turn) => [...(turn.dialogue ?? []), turn]);
+    prior.push(...(state.reply?.turns ?? state.suggestion?.job.current.editBase?.dialogue ?? []));
     const old = document.createElement('details');
     if (prior.length > 1) {
       const summary = document.createElement('summary');
@@ -261,6 +283,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       editor.link(work, async () => png);
     }
     if (!considered(work, source.current)) await receive(state, source);
+    else state.reply = undefined;
   }
   function open() {
     const work = editor.current();
@@ -284,6 +307,25 @@ export function feedback(root: HTMLElement, editor: Editor) {
     shown.draft = input.value ? { id: shown.draft?.id ?? crypto.randomUUID(), text: input.value } : undefined;
     controls();
   };
+  button('newTopic').onclick = async () => {
+    const state = shown,
+      reply = state?.reply;
+    if (!state || !reply || state.sending || state.reading || quoted) return;
+    state.reading = true;
+    controls();
+    try {
+      await reply.job.update({ dismissed: true });
+      if (state.reply === reply) state.reply = undefined;
+    } catch (error) {
+      report(state, editor.message(error), true);
+    } finally {
+      state.reading = false;
+      if (isHere(state)) {
+        refresh();
+        input.focus();
+      }
+    }
+  };
   button('returnToInput').onclick = () => {
     quoted = undefined;
     controls();
@@ -299,6 +341,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       return;
     }
     const request = state.draft.text.trim(),
+      reply = state.reply,
       source = editor.source(work),
       withPaint = !!source && paint.checked;
     button('askForChange').disabled = true;
@@ -307,13 +350,15 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (
         !isHere(state) ||
         work !== editor.current() ||
+        state.reading ||
+        state.reply !== reply ||
         state.draft?.text.trim() !== request ||
         state.suggestion
       )
         return;
       if (withPaint && !models.illustrator?.mask)
         throw new Error('补画需要支持蒙版的绘图模型。也可以只调动作。');
-      quoted = { work, request, models, source, at: editor.time() };
+      quoted = { work, request, models, source, at: editor.time(), reply };
       el('requestScope').textContent = request;
       el('requestTerms').textContent =
         models.director.provider +
@@ -321,12 +366,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
         (withPaint ? 10 : 6) +
         ' 次。' +
         (source ? '发送原画' : '发送当前工程的画面') +
-        '、试放、近期修改和这次意见。' +
+        (reply ? '、试放、近期修改、上面的问答和这次回复。' : '、试放、近期修改和这次意见。') +
         (withPaint
           ? models.illustrator!.provider + ' 最多补画一次，会收到原画、要求和选区。'
           : '不调用绘图模型。') +
         '按实际用量计费，停止后仍可能计费。' +
-        requirementSummary(request).join('');
+        requirementSummary(authorIntent(request, reply?.turns)).join('');
       report(state, '');
       approve.disabled = false;
     } catch (e) {
@@ -337,6 +382,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   async function receive(state: Session, job: Production) {
     const r = job.current;
+    state.reply = undefined;
     state.unfinished = undefined;
     if (r.waiting || r.painting || r.status === 'working' || r.status === 'paused') {
       const pending = r.waiting || r.painting || r.status === 'working';
@@ -345,7 +391,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
       return;
     }
     if (!r.editBase || !r.candidate || r.candidate.digest === r.editBase.digest) {
-      if (r.status === 'review' || r.status === 'ready') report(state, r.result || '没有新的改动。');
+      const work = editor.current();
+      const turns = work && isHere(state) && unanswered(work, r);
+      if (turns) {
+        state.reply = { job, turns };
+        report(state, '');
+      } else if (r.status === 'review' || r.status === 'ready') report(state, r.result || '没有新的改动。');
       return;
     }
     const [base, take] = await Promise.all([job.editSource(), job.draft()]);
@@ -396,6 +447,14 @@ export function feedback(root: HTMLElement, editor: Editor) {
       const models = await choices(scope, drawing);
       if (JSON.stringify(models) !== JSON.stringify(q.models))
         throw new Error('模型配置已改变，请重新核对。');
+      if (q.reply) {
+        const prior = await Production.read(scope, q.reply.job.current.id, () => {});
+        if (
+          q.reply !== state.reply ||
+          JSON.stringify(unanswered(q.work, prior.current)) !== JSON.stringify(q.reply.turns)
+        )
+          throw new Error('上次问答已改变，请重新打开「一起改」核对。');
+      }
       const source = q.source ? await q.source() : await reference(q.work);
       if (q.work !== editor.current() || !isHere(state) || state.pause || editor.unavailable())
         throw new Error('工程或编辑状态已变化，未提交。');
@@ -409,7 +468,15 @@ export function feedback(root: HTMLElement, editor: Editor) {
         (r) => {
           if (r.status === 'working' && r.calls) report(state, '正在试做 · ' + r.calls + ' / ' + r.maxCalls);
         },
-        { take: q.work, feedback: { stageReference: !q.source, at: q.at, draftId: state.draft.id } },
+        {
+          take: q.work,
+          feedback: {
+            stageReference: !q.source,
+            at: q.at,
+            draftId: state.draft.id,
+            dialogue: q.reply?.turns,
+          },
+        },
       );
       state.draft = undefined;
       if (isHere(state)) {

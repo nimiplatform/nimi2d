@@ -84,6 +84,12 @@ function requirements(intent: string) {
   return { locks, hold: holds.size === 1 ? [...holds][0] : undefined, review: [...review] };
 }
 
+// Only the artist can set constraints. A possible timing mentioned by
+// the assistant in a question is not an instruction.
+export function authorIntent(intent: string, prior?: readonly { request: string }[]) {
+  return prior?.length ? [...prior.map((turn) => turn.request), intent].join('\n') : intent;
+}
+
 export function requirementSummary(intent: string) {
   const { locks, hold, review } = requirements(intent);
   return [

@@ -208,7 +208,10 @@ export const layout = `
     <button id="resumeChange" hidden>查看上轮进度</button>
     <button id="endTurn" hidden>完成这步后暂停</button>
     <div id="composer">
-      <label for="rig-comment">想改哪里？</label>
+      <div class="commentLabel">
+        <label id="prompt" for="rig-comment">想改哪里？</label>
+        <button id="newTopic" hidden>另提要求</button>
+      </div>
       <textarea id="comment" rows="3" maxlength="1600" placeholder="比如，眼睛睁小一点，保留现在的笑容。"></textarea>
       <label id="paintOption"><input type="checkbox" id="allowPaint"/> 必要时补画一处遮挡</label>
       <button id="askForChange" class="primary">试做一版</button>

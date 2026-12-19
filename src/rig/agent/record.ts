@@ -10,8 +10,8 @@ import { pack, unpack, withoutReview } from '../document';
 import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
-import { unbound } from '../rig';
-import { changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
+import { dialogue, unbound } from '../rig';
+import { authorIntent, changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
 import type { Cutout } from './openings';
@@ -27,6 +27,7 @@ const count = z.int().nonnegative();
 const editBase = z.strictObject({
   project: z.uuid(),
   draftId: z.uuid().optional(),
+  dialogue: dialogue.optional(),
   original: z.hash('sha256'),
   number: z.int().positive(),
   digest,
@@ -134,6 +135,7 @@ const receipt = z
     { message: '绘图配置与本次制作额度不符。' },
   );
 export type Receipt = z.infer<typeof receipt>;
+type Feedback = Pick<z.infer<typeof editBase>, 'draftId' | 'dialogue' | 'stageReference' | 'at'>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export const productionBudgets = [
   { maxCalls: 6, maxDrawings: 1 },
@@ -313,7 +315,7 @@ export class Production {
           needsFace?: boolean;
           restoreOnly?: true;
           eyesOnly?: true;
-          feedback?: { stageReference: boolean; at: number; draftId?: string };
+          feedback?: Feedback;
         },
   ) {
     if (
@@ -348,7 +350,9 @@ export class Production {
     );
     // Only the supplied revision can establish an existing curve. Reopening
     // a review must not silently promote an unchecked draft to the baseline.
-    const baseline = parent ? parent.lockBaseline : lockSnapshot(intent, input?.take.figure.structure);
+    const baseline = parent
+      ? parent.lockBaseline
+      : lockSnapshot(authorIntent(intent, input?.feedback?.dialogue), input?.take.figure.structure);
     const job = new Production(
       scope,
       {
@@ -394,6 +398,7 @@ export class Production {
             at: prior.at,
             stageReference: prior.stageReference,
             draftId: prior.draftId,
+            dialogue: prior.dialogue,
           };
         } else {
           // A new review owns both snapshots. Keep the author's project
@@ -469,7 +474,7 @@ export class Production {
   }
   readyIssues() {
     const { intent, lockBaseline, candidate } = this.current;
-    return readyIssues(intent, lockBaseline, candidate);
+    return readyIssues(authorIntent(intent, this.current.editBase?.dialogue), lockBaseline, candidate);
   }
   // @nimi-authority: rule.studio.artwork-judgment
   async finish(verdict: 'ready' | 'review', report: string, checks: TakeChecks) {
@@ -557,13 +562,17 @@ export class Production {
     }: Partial<Receipt> & {
       acceptCrop?: boolean;
       review?: Production;
-      editing?: { stageReference: boolean; project: string; at: number; draftId?: string };
+      editing?: Feedback & { project: string };
     } = {},
   ) {
     const { source, partition, lockBaseline } = this.current;
-    const motion = lockBaseline && lockSnapshot(this.current.intent, work.figure.structure);
+    const intent = authorIntent(
+      this.current.intent,
+      editing?.dialogue ?? patch.editBase?.dialogue ?? this.current.editBase?.dialogue,
+    );
+    const motion = lockBaseline && lockSnapshot(intent, work.figure.structure);
     if (lockBaseline) {
-      const conflict = changedLock(this.current.intent, lockBaseline, motion);
+      const conflict = changedLock(intent, lockBaseline, motion);
       if (conflict) throw new LockedCurve(conflict);
     }
     // A painting already present in the edit's starting point remains
