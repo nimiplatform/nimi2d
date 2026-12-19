@@ -165,6 +165,33 @@ test('a bright centre between supported rows gets a position diagnostic, not a r
   );
 });
 
+test('an unbroken upper lash at the crop edge is independent of stroke thickness', () => {
+  for (const h of [8, 12, 16, 20, 30]) {
+    const w = 2 * h;
+    const region = { x: 0, y: 0, w, h };
+    for (const slope of [-1, 1]) {
+      const cx = w * (0.5 + 0.08 * slope);
+      const lash = [34, 24, 33, 255], skin = [206, 162, 131, 255];
+      const draw = (kind: 'eye' | 'margin' | 'gap' | 'line') =>
+        raster(w, h, (x, y) => {
+          if (!y && kind === 'gap') return [0, 0, 0, 0];
+          if (!y && kind === 'margin') return skin;
+          if (y / h <= 0.17 + 0.09 * slope * (x / w - 0.5)) return lash;
+          if (kind === 'line') return skin;
+          if (((x - cx) / (0.17 * w)) ** 2 + ((y - 0.49 * h) / (0.33 * h)) ** 2 <= 1) return gaze;
+          return y / h <= 0.79 ? [232, 222, 220, 255] : skin;
+        });
+      for (const kind of ['eye', 'margin'] as const) {
+        const [white, pupil] = eyeLayers(draw(kind), region, 'R');
+        assert.ok(pupil.w < white.w);
+        assert.ok(Math.abs(pupil.x + pupil.w / 2 - cx) < 2);
+      }
+      assert.throws(() => eyeLayers(draw('gap'), region, 'R'), /上睫缘/);
+      assert.throws(() => eyeLayers(draw('line'), region, 'R'), /眼/);
+    }
+  }
+});
+
 test('both views keep real off-center iris ink, the sclera under every pupil pixel and the original reflection', () => {
   for (const [center, side] of [
     [16, 'R'],

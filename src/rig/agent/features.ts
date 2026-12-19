@@ -134,8 +134,13 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
       start = first;
       end = u;
     }
-    let above = eye && v === 0,
+    // The seam can run through the middle of a thick lash. Treat it as
+    // touching the top only when the entire strip there is visible ink.
+    // A gap, transparent samples or a bare crease cannot supply an iris.
+    let above = eye,
       below = false;
+    for (let q = 0; q < v && above; ++q)
+      above = data[4 * (q * w + u) + 3] === 255 && at(u, q) <= ink;
     for (let q = 0; q < h; q++)
       if (data[4 * (q * w + u) + 3] >= 128 && at(u, q) > mark + 0.23 * range) {
         if (q < v) above = true;
