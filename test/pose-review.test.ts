@@ -10,9 +10,11 @@ import {
   VRMLookAtQuaternionProxy,
 } from '@pixiv/three-vrm-animation';
 import { inspectBody, parseGLB, sha256 } from '../src/glb';
+import { reviewSelection } from '../src/editor';
 import { atTime, exportMotion, expressionAt, posturePreviewTime } from '../src/motion';
 import {
   createProject,
+  decide,
   edit,
   makeBlink,
   makeSuggestion,
@@ -20,6 +22,7 @@ import {
   pose,
   preview,
   projectSchema,
+  travel,
   type Patch,
   makeExpression,
   withExpression,
@@ -122,6 +125,126 @@ test('review measures the blink selection against the retimed eyelids', { skip: 
     { kind: 'hold', id: first.id, value: 30 },
   ]);
   assert.deepEqual(reviewChanges(vrm, body, longer.current.motion, closer, [0, 1], mix), [null, null]);
+});
+
+test('late blinks warn only where the proposed take loses an authored smile', { skip: !sample }, async () => {
+  const bytes = new Uint8Array(readFileSync(sample!));
+  const model = await loadGeometry(bytes),
+    body = inspectBody(bytes);
+  const original = createProject('Listening', await sha256(bytes));
+  const [first, last] = original.current.motion.blinks;
+  const base = edit(
+    original,
+    { ...original.current.motion, lean: 4, blinks: [first, { ...last, hold: 140 }] },
+    'linger',
+  );
+  const suggestion = makeSuggestion(base, 'Studio', 'linger a little longer', [
+    { kind: 'hold', id: last.id, value: 220 },
+    { kind: 'lean', value: 3 },
+    { kind: 'insert', blink: makeBlink(1370) },
+  ]);
+  const smile = {
+    ...makeExpression('happy', 2300),
+    preset: 'happy' as const,
+    enter: 50,
+    hold: 70,
+    leave: 40,
+    weight: 0.7,
+    protect: true,
+  };
+  const current = withExpression(base.current.motion, smile);
+  const pending = offer(edit(base, current, 'smile'), suggestion);
+  const overlay = { happy: 0, aa: 0, relaxSmile: false };
+  const review = (m: Motion, selected: number[]) => reviewChanges(model, body, m, suggestion, selected, overlay);
+  const visible = (m: Motion) => poseModel(model, body, m, 2420, 0, 0, false).happyMorph;
+  assert.ok(visible(current) > 0);
+  assert.equal(visible(preview(pending, suggestion, [0, 1, 2])), 0);
+  const [warning, lean, insert] = review(current, [0, 1, 2]);
+  assert.match(warning!, /2300 ms.*笑容/);
+  assert.equal(lean, null);
+  assert.equal(insert, null);
+  assert.deepEqual(review(current, [1, 2]), [warning, null, null]);
+  const safe = decide(pending, suggestion.id, [1, 2], false);
+  const reopened = projectSchema.parse(JSON.parse(JSON.stringify(safe)));
+  assert.equal(reopened.current.motion.lean, 3);
+  assert.equal(visible(reopened.current.motion), visible(current));
+  assert.deepEqual(travel(reopened, 'past').current.motion, current);
+  const deliberate = decide(pending, suggestion.id, [0], true);
+  assert.equal(visible(deliberate.current.motion), 0);
+  const restore = makeSuggestion(deliberate, 'Studio', 'restore the smile', [
+    { kind: 'hold', id: last.id, value: 140 },
+    { kind: 'lean', value: 3 },
+  ]);
+  assert.deepEqual(reviewChanges(model, body, deliberate.current.motion, restore, [0, 1], overlay), [null, null]);
+  assert.equal(reviewChanges(model, body, deliberate.current.motion, restore, [], overlay)[0], null);
+
+  const another = withExpression(current, {
+    ...smile,
+    id: crypto.randomUUID(),
+    start: 1460,
+    enter: 12,
+    hold: 21,
+    leave: 20,
+  });
+  const both = review(another, [0, 1, 2]);
+  assert.equal(both[0], warning);
+  assert.equal(both[1], null);
+  assert.match(both[2]!, /1460 ms.*笑容/);
+  assert.deepEqual(review(another, [1]), both);
+
+  // The start, midpoint and end of this long hold all land on closed
+  // eyelids. The smile still contributes between those blinks.
+  const sustained = withExpression(original.current.motion, { ...smile, start: 510, hold: 1740 });
+  const middle = makeSuggestion(original, 'Studio', 'another blink', [
+    { kind: 'insert', blink: makeBlink(1310) },
+  ]);
+  assert.deepEqual(reviewChanges(model, body, sustained, middle, [0], overlay), [null]);
+});
+
+test('gaze compensation must not silently displace a newer head pose', { skip: !sample }, async () => {
+  const bytes = new Uint8Array(readFileSync(sample!));
+  const model = await loadGeometry(bytes),
+    body = inspectBody(bytes);
+  const original = createProject('Listening', await sha256(bytes));
+  const base = { ...original.current.motion, lean: 4 };
+  const overlay = { happy: 0, aa: 0, relaxSmile: false };
+  const review = (before: Motion, current: Motion, lean: number, selected = [0, 2]) => {
+    const proposal = makeSuggestion(edit(original, before, 'start'), 'Studio', 'lean and nod', [
+      { kind: 'lean', value: lean },
+      { kind: 'nod', value: -2 },
+      { kind: 'hold', id: before.blinks[0].id, value: 140 },
+    ]);
+    return reviewChanges(model, body, current, proposal, selected, overlay);
+  };
+  const nod = { ...base, nod: 4 };
+  assert.equal(atTime(body, nod, nod.enter).head, 4);
+  assert.ok(atTime(body, { ...nod, lean: 10 }, nod.enter).head < 0);
+  const changed = review(base, nod, 10);
+  assert.match(changed[0]!, /注视.*抬头/);
+  assert.match(changed[1]!, /你已更改/);
+  assert.equal(changed[2], null);
+  assert.equal(review(base, nod, 10, [2])[0], changed[0]);
+  assert.equal(review(base, nod, 10, [0, 1])[0], null);
+  assert.equal(review(base, nod, 5)[0], null);
+  assert.equal(review(base, base, 10)[0], null);
+  assert.match(review(nod, base, 10)[0]!, /抬头/);
+  assert.match(review(base, { ...base, targetCm: 8 }, 10)[0]!, /注视/);
+  assert.equal(review(original.current.motion, { ...nod, lean: 10 }, 5)[0], null);
+  const raised = { ...original.current.motion, nod: -14, targetCm: -20 };
+  assert.match(review(original.current.motion, raised, 3)[0]!, /注视/);
+  assert.match(review(base, { ...nod, locked: pose(nod) }, 10)[0]!, /锁定/);
+
+  // The nod was feasible when requested. After the target moves, removing
+  // the warned nod leaves the lean alone competing with the new gaze.
+  const lifted = { ...base, targetCm: 8 };
+  const evaluate = (ids: number[]) => review(base, lifted, 10, ids);
+  const initial = reviewSelection([0, 1, 2], [], evaluate);
+  assert.deepEqual(initial.kept, [2]);
+  assert.match(initial.warnings[0]!, /前倾/);
+  assert.match(initial.warnings[1]!, /注视/);
+  const explicit = reviewSelection([0, 2], initial.warnings, evaluate);
+  assert.deepEqual(explicit.kept, [0, 2]);
+  assert.equal(explicit.warnings[0], initial.warnings[0]);
 });
 
 test('initial review measures reachable head pose and actual eyelid contribution', { skip: !sample }, async () => {
@@ -254,7 +377,8 @@ test(
           delta = 0;
         for (const mesh of bind.primitives) {
           const weight = mesh.morphTargetInfluences![bind.index];
-          const positions = mesh.geometry.morphAttributes.position[bind.index];
+          const positions = mesh.geometry.morphAttributes.position?.[bind.index];
+          assert.ok(positions);
           for (let i = 0; i < positions.count; i++) {
             const distance = Math.hypot(positions.getX(i), positions.getY(i), positions.getZ(i));
             if (distance > 0) amount = Math.max(amount, weight);
@@ -326,7 +450,8 @@ test(
       for (const bind of manager.getExpression(preset)!.binds) {
         if (!(bind instanceof VRMExpressionMorphTargetBind)) continue;
         for (const mesh of bind.primitives) {
-          const attr = mesh.geometry.morphAttributes.position[bind.index];
+          const attr = mesh.geometry.morphAttributes.position?.[bind.index];
+          assert.ok(attr);
           for (let i = 0; i < attr.count; i++) {
             if (Math.hypot(attr.getX(i), attr.getY(i), attr.getZ(i)) > 0.0001)
               points.push(mesh.getVertexPosition(i, new Vector3()));
@@ -369,8 +494,11 @@ test(
     const badMouth = manager
       .getExpression('aa')!
       .binds.find((b) => b instanceof VRMExpressionMorphTargetBind)!;
-    for (const mesh of badMouth.primitives)
-      mesh.geometry.morphAttributes.position[badMouth.index].array.fill(0);
+    for (const mesh of badMouth.primitives) {
+      const positions = mesh.geometry.morphAttributes.position?.[badMouth.index];
+      assert.ok(positions);
+      positions.array.fill(0);
+    }
     const absent = expressionSupport(model);
     assert.deepEqual(absent, { happy: false, aa: false });
     assert.throws(() => exportMotion(body, hash, mixed, absent), /形变/);
@@ -443,7 +571,9 @@ test(
     const bytes = new Uint8Array(readFileSync(sample!)),
       body = inspectBody(bytes);
     const model = await loadGeometry(bytes);
-    const smile = { ...makeExpression('happy', 100), preset: 'happy' as const, weight: 0.8, hold: 3000 };
+    const smile = { ...makeExpression('happy', 100), weight: 0.8, hold: 3000 };
+    assert.equal(smile.preset, 'happy');
+    assert.equal(smile.protect, false);
     const mouth = { ...makeExpression('aa', 350), preset: 'aa' as const, enter: 150, hold: 200 };
     const m = createProject('additive', 'b'.repeat(64)).current.motion;
     for (const declaration of ['none', undefined, 'blend']) {

@@ -17,7 +17,18 @@ import {
   type ExpressionSupport,
 } from './motion';
 import type { Body } from './glb';
-import { conflict, proposedBlink, type Motion, type Suggestion, type Preset } from './project';
+import {
+  conflict,
+  endOf,
+  expressionEnd,
+  faceLabel,
+  proposedBlink,
+  type Blink,
+  type Expression,
+  type Motion,
+  type Suggestion,
+  type Preset,
+} from './project';
 
 type Overlay = { happy: number; aa: number; relaxSmile: boolean };
 type Weights = Record<'blink' | Preset, number>;
@@ -41,8 +52,9 @@ function expressionWeights(vrm: VRM, preset: keyof Weights) {
   );
 }
 
+const headPrecision = 0.005;
 export function headEffect(pose: ReturnType<typeof atTime>) {
-  if (Math.abs(pose.headAssist) < 0.005) return '';
+  if (Math.abs(pose.headAssist) < headPrecision) return '';
   const direction = pose.head < 0 ? '抬头' : '低头';
   return `相对躯干实际${direction} ${Math.abs(pose.head).toFixed(2)}°`;
 }
@@ -112,31 +124,37 @@ function smileMoves(vrm: VRM, target: 'blink' | 'aa') {
 
 // A preset can move vertices alone and disappear entirely in a mix.
 // Probe the actual contribution in the authored holds before auto-approval.
-function expressionIssue(vrm: VRM, body: Body, motion: Motion) {
-  if (!motion.expressions?.length) return '';
-  const issue = unavailableExpression(body, motion, expressionSupport(vrm));
-  if (issue) return issue;
-  for (const e of motion.expressions) {
-    const start = e.start + e.enter;
-    const visible = [start, start + e.hold / 2, start + e.hold].some((t) => {
-      const frame = expressionAt(body, motion, t);
-      return contributes(vrm, e.preset, frame);
-    });
-    if (!visible)
-      return (
-        e.start +
-        ' ms 的' +
-        (e.preset === 'happy' ? '笑容' : '张口') +
-        '保持段未测到有效形变，请核对强度与重叠。'
-      );
+function visibleHold(vrm: VRM, body: Body, motion: Motion, e: Expression) {
+  const start = e.start + e.enter, end = start + e.hold;
+  const visible = (t: number) => {
+    const frame = expressionAt(body, motion, t);
+    return frame[e.preset] > 0 && contributes(vrm, e.preset, frame);
+  };
+  if (visible(start) || visible(end) || visible((start + end) / 2)) return true;
+  // The three probes can all coincide with different blinks. Also look
+  // between strokes before concluding that the hold disappeared.
+  const times = new Set([start, end]);
+  for (const b of motion.blinks) {
+    for (const t of [b.start, b.start + b.close, endOf(b) - b.open, endOf(b)])
+      if (t > start && t < end) times.add(t);
   }
-  return '';
+  for (const c of motion.expressions ?? []) {
+    for (const t of [c.start, c.start + c.enter, expressionEnd(c) - c.leave, expressionEnd(c)])
+      if (t > start && t < end) times.add(t);
+  }
+  const ordered = [...times].sort((a, b) => a - b);
+  return ordered.some((t, i) => i && (visible(t) || visible((ordered[i - 1] + t) / 2)));
+}
+function hiddenHold(e: Expression) {
+  return e.start + ' ms 的' + faceLabel[e.preset] + '保持段未测到有效形变，请核对强度与重叠。';
 }
 
 export function expressionReview(vrm: VRM, body: Body, motion: Motion) {
-  return (
-    expressionIssue(vrm, body, motion) + expressionOverlap(body, motion, (target) => smileMoves(vrm, target))
-  );
+  if (!motion.expressions?.length) return '';
+  const unavailable = unavailableExpression(body, motion, expressionSupport(vrm));
+  const hidden = !unavailable && motion.expressions.find((e) => !visibleHold(vrm, body, motion, e));
+  const issue = hidden ? hiddenHold(hidden) : unavailable;
+  return issue + expressionOverlap(body, motion, (target) => smileMoves(vrm, target));
 }
 export function reviewChanges(
   vrm: VRM,
@@ -146,7 +164,7 @@ export function reviewChanges(
   selected: number[],
   overlay: Overlay,
 ) {
-  const missing = expressionIssue(vrm, body, motion);
+  const missing = motion.expressions?.length ? unavailableExpression(body, motion, expressionSupport(vrm)) : '';
   const choices = selected.map((i) => candidate.changes[i]);
   const lean = choices.find((op) => op.kind === 'lean')?.value ?? motion.lean;
   const blinks = new Map(motion.blinks.map((b) => [b.id, b]));
@@ -154,19 +172,47 @@ export function reviewChanges(
     const blink = proposedBlink(motion, choice);
     if (blink) blinks.set(blink.id, blink);
   }
-  return candidate.changes.map((op) => {
+  const checked = { ...motion, blinks: [...blinks.values()] };
+  const replace = (id: string, blink?: Blink) => {
+    const next = new Map(blinks);
+    if (blink) next.set(id, blink);
+    else next.delete(id);
+    return { ...motion, blinks: [...next.values()] };
+  };
+  const hidden = (m: Motion) => m.expressions?.filter((e) => !visibleHold(vrm, body, m, e)) ?? [];
+  const suppressed = missing ? [] : hidden(checked);
+  return candidate.changes.map((op, i) => {
     const warning = conflict(motion, candidate, op, choices);
     if (warning || missing) return warning || missing;
+    const proposed = proposedBlink(motion, op);
+    const m = proposed && !selected.includes(i) ? replace(proposed.id, proposed) : checked;
+    const muted = m === checked ? suppressed : hidden(m);
+    if (proposed && muted.length) {
+      // Keep the other choices fixed to attribute a lost hold to this blink.
+      // An unchecked item still needs its own warning before selection.
+      const before = m === checked
+        ? replace(proposed.id, motion.blinks.find((b) => b.id === proposed.id))
+        : checked;
+      const lost = muted.find((e) => visibleHold(vrm, body, before, e));
+      if (lost) return `这次眨眼可能盖住 ${lost.start} ms 的${faceLabel[lost.preset]}，请先对照。`;
+    }
+    const unresolved = muted.find((e) => !visibleHold(vrm, body, motion, e));
+    if (unresolved) return hiddenHold(unresolved);
     if (op.kind === 'nod') {
       const effect = headEffect(atTime(body, { ...motion, lean, nod: op.value }, motion.enter));
       if (effect) return `为保持注视，${effect}。请调整前倾或目标高度后对照。`;
     }
-    const proposed = proposedBlink(motion, op);
+    if (
+      op.kind === 'lean' &&
+      (motion.nod !== candidate.base.motion.nod || motion.targetCm !== candidate.base.motion.targetCm) &&
+      !choices.some((c) => c.kind === 'nod' && c.value !== motion.nod)
+    ) {
+      const before = atTime(body, motion, motion.enter);
+      const after = atTime(body, { ...motion, lean: op.value }, motion.enter);
+      if (Math.abs(after.headAssist) - Math.abs(before.headAssist) >= headPrecision)
+        return `这次前倾会改变你刚调过的姿态。为保持注视，${headEffect(after)}。请先对照。`;
+    }
     if (proposed) {
-      const m = {
-        ...motion,
-        blinks: [...blinks.values()].filter((b) => b.id !== proposed.id).concat(proposed),
-      };
       const start = proposed.start + proposed.close,
         end = start + proposed.hold;
       const times = new Set([start, (start + end) / 2, end]);

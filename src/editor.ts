@@ -77,6 +77,22 @@ const describe = (op: Patch, m: Motion) => {
       return '在 ' + op.blink.start + ' ms 添加眨眼';
   }
 };
+// Excluding a nod can change what the remaining lean does to the head.
+// Keep each exclusion's reason, and honour an explicit retry of that choice.
+export function reviewSelection(
+  selected: number[],
+  previous: (string | null)[],
+  review: (indices: number[]) => (string | null)[],
+) {
+  const warnings = review(selected);
+  for (;;) {
+    const kept = selected.filter((i) => !warnings[i] || warnings[i] === previous[i]);
+    if (!kept.length || kept.length === selected.length) return { kept, warnings };
+    selected = kept;
+    const next = review(kept);
+    for (const i of kept) warnings[i] = next[i];
+  }
+}
 const action = (title: string, fn: () => void) => {
   const b = document.createElement('button');
   b.textContent = title;
@@ -1233,8 +1249,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             // recalculated against the current motion on every reopen.
             if (check.checked) skipped.delete(i);
             else skipped.add(i);
-            if (viewed) show();
+            if (viewed && compared !== c) show();
             checkEffects();
+            // Keep both faces at the frame the author is comparing.
+            if (compared === c) compareSelected();
             remember();
           };
           label.append(check, description);
@@ -1242,22 +1260,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           return { check, description };
         });
         const choices = () => boxes.flatMap((box, i) => (box?.check.checked ? [i] : []));
-        let previous: (string | null | undefined)[] = [];
+        let previous: (string | null)[] = [];
         function checkEffects() {
           const checked = choices();
-          const warnings = review(c, checked);
-          boxes.forEach((box, i) => {
-            if (box && warnings[i] && warnings[i] !== previous[i]) box.check.checked = false;
-          });
+          const { kept, warnings } = reviewSelection(checked, previous, (ids) => review(c, ids));
           // Recheck after excluding new warnings. A shorter hold may have
           // been the only thing making room for a selected insertion.
-          const kept = choices().map((i) => c.changes[i]);
+          const changes = kept.map((i) => c.changes[i]);
           boxes.forEach((box, i) => {
             if (!box) return;
             const { check, description } = box;
-            const issue = blinkIssue(current(), c.changes[i], kept);
+            const issue = blinkIssue(current(), c.changes[i], changes);
             check.disabled = !!issue;
-            if (issue) check.checked = false;
+            check.checked = !issue && kept.includes(i);
             const warning = issue ?? warnings[i];
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
           });
@@ -1269,19 +1284,23 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           }
           return warnings;
         }
+        function compareSelected() {
+          const selected = choices();
+          if (!selected.length) return show();
+          try {
+            const candidate = preview(p, c, selected);
+            select('compare').selectedIndex = -1;
+            show(candidate, '伙伴候选');
+            compared = c;
+          } catch (e) {
+            show();
+            report(e);
+          }
+        }
         const row = document.createElement('div');
         row.className = 'row';
         const selectedActions = [
-          action('对照', () => {
-            try {
-              if (!choices().length) throw new Error('请勾选需要对照的修改。');
-              select('compare').selectedIndex = -1;
-              show(preview(p, c, choices()), '伙伴候选');
-              compared = c;
-            } catch (e) {
-              report(e);
-            }
-          }),
+          action('对照', compareSelected),
           action('采用', () =>
             run(async () => {
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
