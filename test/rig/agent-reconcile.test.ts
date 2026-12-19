@@ -435,6 +435,37 @@ test('a parent or role change cannot leave a delay on a layer that no longer swi
   }
 });
 
+test('revising one brightness setting restores the source colours before each trial', async (t) => {
+  tintCanvas(t);
+  const author: Operation = {
+    kind: 'shade', stain: { layers: ['p2', 'p3'], rect: [0, 0, 1, 1], shade: 0.8 },
+  };
+  const base = await revise(await drawing(), [author]);
+  const light = (layer: string, shade: number, adjustment = 'a'.repeat(64)): Operation => ({
+    kind: 'shade', adjustment, stain: { layers: [layer], shade },
+  });
+  const first = await revise(draft(base), [light('p2', 0.4), light('p3', 0.7)]);
+  const second = await reopen(await revise(first, [light('p2', 0.56)]));
+  assert.deepEqual(second.figure.structure.stains, [
+    author.stain, { layers: ['p2'], shade: 0.56 }, { layers: ['p3'], shade: 0.7 },
+  ]);
+  const previous = await reopen({ ...second, doc: edit(second.doc, 'undo') });
+  assert.deepEqual(previous.figure.structure.stains, first.figure.structure.stains);
+  const undoLight = await revise(second, [light('p2', 1)]);
+  assert.deepEqual(propose(base, undoLight, base).choices.map(c => c.id), ['art.p3']);
+  const newer = await revise(base, [light('p3', 1.1, 'f'.repeat(64))]);
+  const options = propose(base, second, newer).choices;
+  assert.deepEqual(Object.fromEntries(options.map(c => [c.id, c.conflict])), { 'art.p2': false, 'art.p3': true });
+  const chosen = await reopen(await applyChoices(base, second, newer, ['art.p2']));
+  assert.deepEqual(chosen.figure.structure.stains, [
+    author.stain, { layers: ['p3'], shade: 1.1 }, { layers: ['p2'], shade: 0.56 },
+  ]);
+  assert.equal(await applyChoices(base, second, chosen, ['art.p2']), chosen);
+  const third = await revise(chosen, [light('p2', 0.9, 'b'.repeat(64))]);
+  assert.equal(third.figure.structure.stains.length, 4);
+  assert.throws(() => edit(base.doc, { ...author, adjustment: 'a'.repeat(64) }), /单独一层/);
+});
+
 test('a tint applies once over an existing mask and cannot miss its selection or erase another layer', async (t) => {
   tintCanvas(t);
   const base = await drawing();

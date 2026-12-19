@@ -1793,7 +1793,7 @@ export function productionTools(
   const adjust = defineTool({
     name: 'adjust_parts',
     description:
-      'Edit named layer uses. Move or resize artwork, change binding or movement gain, repair draw order or darken one layer. x,y are offsets in pixels. widthScale is the local sleeve rebind control. Use only the necessary fields. Change role only to correct a misidentified part, never to borrow a motion.',
+      'Edit named layer uses. Move or resize artwork, change binding or movement gain, repair draw order or set layer brightness. x,y are offsets in pixels. widthScale is the local sleeve rebind control. Use only the necessary fields. Change role only to correct a misidentified part, never to borrow a motion.',
     parameters: obj({
       changes: arr(
         obj({
@@ -1837,7 +1837,11 @@ export function productionTools(
             }),
           ),
           inFrontOf: opt(id),
-          shade: opt(num({ minimum: 0.15, maximum: 1.5 })),
+          shade: opt(num({
+            minimum: 0.15,
+            maximum: 1.5,
+            description: 'Brightness relative to the layer before your adjustment in this request. A new setting replaces your previous one. Below 1 darkens, above 1 lightens, 1 resets. Check the result in motion.',
+          })),
         }),
         { minItems: 1, maxItems: 12 },
       ),
@@ -1916,10 +1920,18 @@ export function productionTools(
           )
             edits.push({ kind: 'bind', layer: c.id, settings });
           if (c.inFrontOf) edits.push({ kind: 'stack', layer: c.id, inFrontOf: c.inFrontOf });
-          if (c.shade) edits.push({ kind: 'shade', stain: { layers: [c.id], shade: c.shade } });
+          if (c.shade !== undefined) {
+            // Resume the same adjustment without putting a private production
+            // identifier into the portable project. A new request starts fresh.
+            const adjustment = await sha256(new TextEncoder().encode('brightness/' + job.current.id));
+            edits.push({ kind: 'shade', stain: { layers: [c.id], shade: c.shade }, adjustment });
+          }
         }
         if (!edits.length) throw new ToolProblem('没有指定部件改动。');
         const next = await revise(w, edits);
+        if (edits.every((e) => e.kind === 'shade') &&
+            JSON.stringify(w.figure.structure.stains) === JSON.stringify(next.figure.structure.stains))
+          throw new ToolProblem('The layer brightness is already set to that value. Check the current take.');
         if (changes.some((c) => c.sleeveFollow && !canFollowTurn(next.figure, c.id)))
           throw new ToolProblem('This change leaves no free sleeve response. Keep the previous binding or choose another approach.');
         const before = armResponse(w.figure),

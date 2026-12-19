@@ -193,7 +193,10 @@ const redraw = z.strictObject({
 export type Redraw = z.infer<typeof redraw>;
 const operation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bind'), layer: identifier, settings: slot }),
-  z.object({ kind: z.literal('shade'), stain }),
+  z.object({ kind: z.literal('shade'), stain, adjustment: z.hash('sha256').optional() })
+    .refine(({ adjustment, stain }) =>
+      !adjustment || (stain.layers.length === 1 && !stain.rect && !stain.sample),
+    { message: '亮度调整需要单独一层。' }),
   z.object({ kind: z.literal('motion'), motion }),
   redraw,
   z.strictObject({
@@ -543,7 +546,10 @@ export function structure(
     initial?.bindings ?? page.layers.map((l) => [l.id, { role: classify(l.name) }]),
   );
   const order = page.layers.map((l) => l.id);
-  const stains: Stain[] = [];
+  // A new setting of the same brightness control replaces its previous
+  // value. Independent strokes and masked selections retain their order.
+  const tintLayers = new Map<number | string, Stain>();
+  let stroke = 0;
   const redraws = new Map<string, Redraw>();
   const paintBases = new Map<string, { source?: Redraw; edges: Box[] }>();
   const jaw = new Set<string>();
@@ -606,8 +612,11 @@ export function structure(
         } else paintBases.delete(edit.layer);
         redraws.set(edit.layer, edit);
         if (!edit.keepShade) {
-          for (const [index, stain] of stains.entries()) {
-            stains[index] = { ...stain, layers: stain.layers.filter((id) => id !== edit.layer) };
+          for (const [key, stain] of tintLayers) {
+            if (!stain.layers.includes(edit.layer)) continue;
+            const layers = stain.layers.filter((id) => id !== edit.layer);
+            if (layers.length) tintLayers.set(key, { ...stain, layers });
+            else tintLayers.delete(key);
           }
         }
         bindings.set(edit.layer, edit.settings);
@@ -616,10 +625,13 @@ export function structure(
         if (!bindings.has(edit.layer)) throw new Error('找不到绑定目标');
         bindings.set(edit.layer, edit.settings);
         break;
-      case 'shade':
+      case 'shade': {
         if (edit.stain.layers.some((id) => !bindings.has(id))) throw new Error('找不到选区图层');
-        stains.push(edit.stain);
+        const key = edit.adjustment ? edit.adjustment + '/' + edit.stain.layers[0] : stroke++;
+        if (edit.adjustment && edit.stain.shade === 1) tintLayers.delete(key);
+        else tintLayers.set(key, edit.stain);
         break;
+      }
       case 'motion':
         motion = edit.motion;
     }
@@ -666,7 +678,7 @@ export function structure(
       !['lips', 'mouth'].every((role) => [...jaw].some((id) => bindings.get(id)?.role === role)))
   )
     throw new Error('下颌绑定缺少相配的唇部或口腔。');
-  return { bindings, motion, stains, redraws, order, additions, jaw, paintBases };
+  return { bindings, motion, stains: [...tintLayers.values()], redraws, order, additions, jaw, paintBases };
 }
 export type Structure = ReturnType<typeof structure>;
 export const unseparatedFace = '眼睛和嘴唇还没从脸部分开，暂时不能眨眼、注视或说话。';
