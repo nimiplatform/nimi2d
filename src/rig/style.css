@@ -297,7 +297,8 @@
 }
 .rig-workspace .iris-pick .row { margin-top: auto; justify-content: end; }
 .rig-workspace #rig-irisSource {
-  width: 100%;
+  align-self: center;
+  max-width: 100%;
   min-height: 0;
   max-height: 46%;
   flex-shrink: 0;
@@ -320,7 +321,7 @@
   background: radial-gradient(#ffffff12 .8px,transparent 1px) center/16px 16px,#25282e;
   padding: 20px;
 }
-.rig-workspace #rig-holdCanvas {
+.rig-workspace #rig-holdCanvas, .rig-workspace .contact-map {
   max-height: 100%;
   max-width: 100%;
   place-self: center;
@@ -348,6 +349,23 @@
 .rig-workspace .grip-selection .row { margin-top:auto; padding-top:16px; justify-content: flex-end; gap:6px; }
 .rig-workspace #rig-holdOptions { display:grid; gap:6px; min-height:82px; overflow:auto; }
 .rig-workspace #rig-holdOptions button { display:flex; align-items:center; gap:10px; text-align:left; }
+.rig-workspace #rig-holdOptions b {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background: var(--text);
+  color: var(--bg);
+  border-radius: 50%;
+}
+.rig-workspace #rig-holdOptions button[aria-pressed=true] { border-color: var(--accent); }
+.rig-workspace #rig-holdOptions button[aria-pressed=true] b { background: var(--accent); }
+.rig-workspace #rig-holdOptions button[aria-pressed=true]::after {
+  content: '✓';
+  color: var(--accent);
+  margin-left: auto;
+}
 .rig-workspace #rig-holdOptions canvas { width:36px; height:36px; flex:none; }
 .rig-workspace #rig-holdOptions span { max-width:100%; min-width:0; white-space: normal; }
 #rig-restoreInk {

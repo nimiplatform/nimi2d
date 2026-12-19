@@ -60,6 +60,9 @@ const gripAnchor = z.strictObject({
   wrist: z.tuple([coordinate, coordinate]),
 });
 export type GripAnchor = z.infer<typeof gripAnchor>;
+const flexPin = z.strictObject({ target: identifier, point: z.tuple([coordinate, coordinate]) });
+export type FlexPin = z.infer<typeof flexPin>;
+export const maxFlexPins = 12;
 export function gripCount(role: Role) {
   return role === 'stationary' ? 1 : role === 'fixed' ? 2 : 0;
 }
@@ -71,6 +74,7 @@ export const slot = z
     side: z.enum(['left', 'right']).optional(),
     follow: identifier.optional(),
     grip: z.array(gripAnchor).min(1).max(2).optional(),
+    flex: z.array(flexPin).min(2).max(maxFlexPins).optional(),
     cut: z.literal('bottom').optional(),
     pivot: z.tuple([value, value]).optional(),
     width: z.number().min(0.7).max(1.5).optional(),
@@ -310,6 +314,14 @@ export function canFollow(role: Role) {
   return role !== 'stationary' && hasSurface(role);
 }
 
+export function unbound(binding: Binding) {
+  return binding.role === 'fixed' && !binding.follow && !binding.grip && !binding.flex;
+}
+
+export function canDrivePin(binding: Binding) {
+  return hasSurface(binding.role) && !binding.flex && !unbound(binding);
+}
+
 function validFollow(bindings: Map<string, Binding>, id: string, target: string) {
   const seen = new Set([id]);
   for (;;) {
@@ -333,7 +345,7 @@ export function gripFor({ bindings }: Structure, id: string) {
 export function followTargets(structure: Structure, id: string): string[] {
   const { bindings, order } = structure;
   const binding = bindings.get(id);
-  if (!binding || binding.grip || !canFollow(binding.role)) return [];
+  if (!binding || binding.grip || binding.flex || !canFollow(binding.role)) return [];
   const contact = gripFor(structure, id);
   if (contact) return id === contact.hand ? [contact.cuff] : [];
   return order.filter((target) => validFollow(bindings, id, target));
@@ -444,6 +456,19 @@ export function structure(
   }
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
+    if (binding.flex) {
+      if (binding.role !== 'fixed' || binding.grip || binding.follow)
+        throw new Error('多点牵引的物件不能同时握持或跟随单层。');
+      const drivers = new Set(binding.flex.map((p) => p.target));
+      if (drivers.size < 2) throw new Error('请给柔性物件选择至少两个不同的牵引图层。');
+      for (const target of drivers) {
+        const b = bindings.get(target);
+        if (!b || !canDrivePin(b))
+          throw new Error('牵引点需要已有绑定的独立图层，不能连接到自身或另一件柔性物件。');
+      }
+      if ([...drivers].every((target) => bindings.get(target)?.role === 'stationary'))
+        throw new Error('请至少选择一个能带动物件的活动部位。');
+    }
     const cover = binding.coveredEye;
     if (
       cover &&
@@ -519,8 +544,8 @@ export function skeleton(page: Page, structure: Structure) {
   if (!face) issues.push('请标记脸部，确认转头中心');
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
   if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
-  const unbound = group('fixed').filter((l) => !bindings.get(l.id)?.follow && !bindings.get(l.id)?.grip);
-  if (unbound.length) issues.push(unbound.length + ' 个部件未绑定，请在图层中选择绑定部位');
+  const loose = group('fixed').filter((l) => unbound(bindings.get(l.id)!));
+  if (loose.length) issues.push(loose.length + ' 个部件未绑定，请在图层中选择绑定部位');
   for (const dir of [-1, 1]) {
     if (dir === missing) continue;
     const label = dir === 1 ? '左' : '右';
@@ -597,6 +622,7 @@ export function skeleton(page: Page, structure: Structure) {
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   held?: (pose: Pose) => Float32Array;
   gripReview?: GripReview;
+  flexReview?: { separationPx: number; travelPx: number; issue?: string };
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;

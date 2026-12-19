@@ -1,0 +1,87 @@
+import { motion, type Motion } from '../rig';
+
+const curves = {
+  转头: ['turn'],
+  注视: ['gaze'],
+  眨眼: ['blink', 'blinkMs', 'closedAtRest', 'leftCorrection'],
+  摆臂: ['arm', 'leftInward', 'rightInward'],
+  张口: ['mouth', 'singleOpening', 'reduceLipOverlap'],
+} as const satisfies Record<string, readonly (keyof Motion)[]>;
+type Curve = keyof typeof curves;
+
+export class LockedCurve extends Error {}
+
+// Recognise only standalone, absolute settings. Never take a nearby duration
+// (the whole blink, an extra delay or another action) for the closed hold.
+function requirements(intent: string) {
+  const locks = new Set<Curve>();
+  const holds = new Set<number>();
+  const review = new Set<string>();
+  for (const clause of intent.normalize('NFKC').split(/[,;。!?、\n]|\.(?!\d)/)) {
+    const text = clause.replace(/\s+/g, '').toLowerCase();
+    if (!text) continue;
+    const lock = /^请?锁定(转头|注视|眨眼|摆臂|张口)(?:曲线|轨道)$/.exec(text);
+    if (lock) {
+      locks.add(lock[1] as Curve);
+      continue;
+    }
+    const time = /^([^\d]+?)(\d+(?:\.\d+)?)(ms|毫秒|s|秒|milliseconds?|seconds?)$/.exec(text);
+    const label = time?.[1].replace(/^请|[:为]$/g, '');
+    if (time && label && (
+      /^(?:眨眼(?:时)?闭合|双眼(?:完全)?闭合|闭眼(?:完全)?)(?:后)?(?:保持|停顿|停留|持续)?$/.test(label) ||
+      label === '眨眼停顿' ||
+      (label === '完全闭合后保持' && /眨|闭眼/.test(intent)) ||
+      /^(?:hold|keep)(?:the)?eyes(?:fully)?closed(?:for)?$/.test(label)
+    )) {
+      const ms = Number(time[2]) * (/^(?:s|秒)/.test(time[3]) ? 1000 : 1);
+      if (motion.shape.blinkMs.safeParse(ms).success) holds.add(ms);
+      else review.add('闭眼停顿只支持 40 至 420 个整毫秒，请核对时长。');
+      continue;
+    }
+    if (/锁定|锁住|\block(?:ed)?\b|(?:曲线|轨道).*(?:不变|不动)|(?:不要|禁止|不得)改.*(?:曲线|轨道)/i.test(clause))
+      review.add('有锁定要求尚未能核实，请核对原稿和候选。');
+    if (/[\d零〇一二两三四五六七八九十百千半](?:ms|毫秒|秒|分钟|度|帧|像素|倍|%|px|s\b|seconds?|milliseconds?|degrees?)|\d次|(?:眨眼|闭眼|转头|摆臂|张口|注视)[:=]?\d/i.test(text))
+      review.add('有数值要求尚未能核实，请对照制作要求检查。');
+  }
+  if (holds.size > 1) review.add('指定了多个闭眼停顿时长，请确认要保留的时长。');
+  return { locks, hold: holds.size === 1 ? [...holds][0] : undefined, review: [...review] };
+}
+
+export function requirementSummary(intent: string) {
+  const { locks, hold, review } = requirements(intent);
+  return [
+    ...(hold === undefined ? [] : ['检查完全闭眼保持 ' + hold + ' 毫秒。']),
+    ...[...locks].map(name => name + '曲线已指定锁定。没有原曲线时需手动核对。'),
+    ...review,
+  ];
+}
+
+export function lockBaseline(intent: string, seed?: Motion) {
+  return requirements(intent).locks.size ? seed : undefined;
+}
+
+export function changedLock(intent: string, baseline?: Motion, motion?: Motion) {
+  for (const name of requirements(intent).locks) {
+    if (!baseline || !motion) return name + '曲线缺少可对照的原始设置，请手动核对。';
+    if (curves[name].some(key => baseline[key] !== motion[key])) return name + '曲线已锁定，请保留原有设置。';
+  }
+}
+
+export function readyIssues(
+  intent: string,
+  baseline: Motion | undefined,
+  candidate?: { motion?: Motion; paintedEyes?: true; blinkHoldMs?: number },
+) {
+  const { hold, review } = requirements(intent);
+  const lock = changedLock(intent, baseline, candidate?.motion);
+  if (lock) review.push(lock);
+  if (candidate?.paintedEyes) review.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
+  if (hold !== undefined && candidate?.blinkHoldMs !== hold) {
+    const actual = candidate?.blinkHoldMs;
+    review.push(
+      '要求完全闭眼保持 ' + hold + ' 毫秒，' +
+        (actual === undefined ? '交付动画中尚未核实这段停顿。' : '交付动画中为 ' + actual + ' 毫秒。'),
+    );
+  }
+  return review;
+}

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { deliveryPlayback, measureMotion } from '../../src/rig/agent/playback';
+import { deliveredBlinkHold, deliveryPlayback, measureMotion } from '../../src/rig/agent/playback';
+import { defaultMotion } from '../../src/rig/rig';
 import type { Figure } from '../../src/rig/stage';
 
 function motion(values: number[], name = 'Listening', end = 3.2) {
@@ -50,6 +51,36 @@ test('a gesture with no vertex movement or a different ending pose cannot pass p
   const unused = motion([0, 0, 1, 0, 0]);
   unused.part.geometry.setIndex([0, 2, 3]);
   assert.throws(unused.measure, /位移/);
+});
+
+test('a visible blink requires the actual open-eye mesh to stay closed for the full hold', () => {
+  const { group, part } = motion([0, 1, 1, 1, 0]);
+  part.geometry.morphAttributes.position[0].array.set([0, 0, 0, 0, 0, 0, 0, -1, 0, 0, -1, 0]);
+  const figure = {
+    page: { h: 1000 },
+    parts: [{ layer: { id: 'p1' }, joint: { role: 'white', closed: { id: 'p2' } } }],
+    structure: { motion: { ...defaultMotion } },
+  } as unknown as Figure;
+  const layers = [
+    { id: 'p1', pixels: [12, 3, 0], mesh: part },
+    { id: 'p2', pixels: [0, 2, 6], mesh: new THREE.Mesh() },
+  ];
+  function hold(mid = 1, end = 0.98) {
+    const track = new THREE.NumberKeyframeTrack(
+      'p1.morphTargetInfluences', [0, 0.86, 0.907, end, 3.2], [0, 1, mid, 1, 0],
+    );
+    const clip = new THREE.AnimationClip('Listening', -1, [track]);
+    const { seek } = measureMotion(group, clip, [part], 1000);
+    return deliveredBlinkHold(figure, clip, layers, seek);
+  }
+  assert.equal(hold(), 120);
+  assert.equal(hold(0.8), null, 'reopens between the rendered frames');
+  assert.equal(hold(1, 1.12), null, 'the delivered hold no longer matches the take');
+  layers[1].pixels[2] = 0;
+  assert.equal(hold(), null, 'a hidden lid cannot establish a visible expression');
+  layers[1].pixels[2] = 6;
+  figure.structure.motion.blink = 0;
+  assert.equal(hold(), null);
 });
 
 test('requires the listening clip, full duration and one correctly bound track per layer', () => {

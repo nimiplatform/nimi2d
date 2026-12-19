@@ -65,6 +65,8 @@ In **动作**, use **张口节奏** for one gentle opening or two speaking beats
 
 Continuing a take keeps its original instructions. Choose **改要求，另做一版** to start from the same PNG with a different request. The earlier take stays in **制作记录**. Review the model and cost again before starting.
 
+For a cord, ribbon or film strip held at several points, select its layer and choose **绑定 → 多点牵引**. Pick the numbered points that actually attach to hands or a support. Leave sliding overlaps free. Choose **试放** and scrub the motion to check the ends and bends before accepting. You can change or release the attachments later.
+
 If a pose depends on a piece of furniture or a prop, check the cut on its own. The assistant can bring back a missing support. You can also choose **圈选静物** under **动作** to trace just the part you want behind the character. Check the overlaps and openings before keeping the new layer. To remove stray background paint later, select the added layer and choose **修整静物**. Check the marks in red before erasing them.
 
 For a source with an opaque background, preview **原画背景** under **动作**. Studio fills hidden areas locally from nearby paint. Large movements may reveal blurred edges. Toggle it off to return to the transparent preview. Choose **打开带背景的工程** to keep the scene as a separate, stationary layer you can edit or undo.

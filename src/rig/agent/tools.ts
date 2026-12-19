@@ -14,8 +14,9 @@ import { edit } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
 import { addScenePiece } from '../backdrop';
-import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
+import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes, maxFlexPins, unbound as needsBinding } from '../rig';
 import { takeChecks, tryDelivery } from './assessment';
+import { LockedCurve } from './requirements';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
 import type { ExposedArea } from '../visibility';
@@ -39,6 +40,7 @@ import { inspectSeams } from './seams';
 import { bottomCrop } from '../crop';
 import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
+import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
 import { gazeStudy } from './gaze-study';
@@ -170,6 +172,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'fit_source') return !!r.guide && !r.candidate?.fitted;
   if (!r.candidate) return false;
   if (name === 'hold_object') return job.canGrip && r.candidate.fitted && r.maxCalls - r.calls >= 3;
+  if (name === 'attach_flexible') return r.candidate.fitted && !job.unbound.length && remaining >= 4;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
   // Checking the current face is read-only. Binding a prop later invalidates
   // that inspection, and finish_take still rejects any unbound layer.
@@ -233,7 +236,7 @@ export function plots(figure: Active['figure']) {
   const unbound = parts
     .filter((p) => {
       const slot = figure.structure.bindings.get(p.id);
-      return p.role === 'fixed' && !slot?.follow && !slot?.grip;
+      return slot && needsBinding(slot);
     })
     .map((p) => [p.id, p.name]);
   return {
@@ -251,6 +254,8 @@ export function plots(figure: Active['figure']) {
         : [],
     ),
     possibleGrips: parts.filter((p) => canHold(figure, p.id)).map((p) => p.id),
+    attachments: figure.parts.flatMap(({ layer, joint }) =>
+      joint.flex ? [{id:layer.id, pins:joint.flex,...joint.flexReview}] : []),
     coveredEye: figure.parts.find(p=>p.joint.role==='face')?.joint.coveredEye,
     grips: parts.flatMap(({ id }) => {
       const grip = figure.structure.bindings.get(id)?.grip;
@@ -333,7 +338,7 @@ export function productionTools(
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     if (view === 'final' && candidate) {
       lastCheck = { digest: candidate.digest, blockers: checks.blockers };
-      await job.update({ checked: delivery ? candidate.number : undefined });
+      await job.checkDelivery(candidate, delivery?.measurements);
     }
     const gaps = inspectUnderlap(work.figure);
     job.repairable = gaps.length > 0;
@@ -344,6 +349,7 @@ export function productionTools(
         ...plots(work.figure),
         ...checks,
         delivery: delivery?.measurements,
+        readyIssues: view === 'final' ? job.readyIssues() : undefined,
         exposed,
         repairableGaps: gaps,
         seams: report?.seams ?? inspectSeams(work.figure),
@@ -434,7 +440,7 @@ export function productionTools(
       const message =
         error instanceof ArtworkIssue && error.invalidOutput
           ? 'The drawing service returned a confirmed invalid output. Do not retry the same drawing. A different tool is possible within your remaining budget.'
-          : error instanceof ToolProblem || error instanceof CutIssue || error instanceof PatchIssue
+          : error instanceof ToolProblem || error instanceof CutIssue || error instanceof PatchIssue || error instanceof LockedCurve
             ? error.message
             : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
       if (!job.current.steps.some((s) => s.task === task))
@@ -1191,6 +1197,8 @@ export function productionTools(
           if (ids.has(c.id)) throw new ToolProblem('请合并同一部件的改动。');
           ids.add(c.id);
           const settings = { ...w.figure.structure.bindings.get(c.id)! };
+          if (settings.flex && (c.follow || c.role || c.x || c.y || c.scaleX || c.scaleY))
+            throw new ToolProblem('Release the flexible attachment before rebinding or moving this item.');
           if (settings.grip && (c.follow || c.role || c.x || c.y || c.scaleX || c.scaleY))
             throw new ToolProblem('Release the hand contact before changing the object binding or position.');
           if (c.role) settings.role = c.role;
@@ -1600,6 +1608,70 @@ export function productionTools(
         return save(next);
       }),
   });
+  const flexible = defineTool({
+    name: 'attach_flexible',
+    description:
+      'For a flexible prop held in several places, such as a cord between a hand and a support. Omit sites to inspect numbered contact points on the current take. Then preview with selected numbers. Empty list releases the attachment. Leaves the drivers unchanged. Use hold_object for rigid items.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      id,
+      sites: opt(arr(int({ minimum: 1 }), { maxItems: maxFlexPins })),
+      reason,
+    }),
+    execute: ({ take: number, id, sites: chosen, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const work = await current(),
+          item = part(work, id);
+        job.paintReview = undefined;
+        if (number !== job.current.candidate?.number)
+          throw new ToolProblem('The take changed. Inspect contacts again on the new take.');
+        if (!canFlex(work.figure, id))
+          throw new ToolProblem('Choose a separate prop layer without an active grip.');
+        const sites = contactSites(work.figure, item);
+        if (!chosen) {
+          if (new Set(sites.map((s) => s.target)).size < 2)
+            throw new ToolProblem(
+              'Fewer than two independent surfaces touch this prop. Check the separation.',
+            );
+          const map = contactMap(work.figure, item, sites);
+          const sample = new Uint8Array(await (await encodePNG(map.image)).arrayBuffer());
+          show?.(sample, '牵引点');
+          return {
+            sample,
+            text: { take: number, layer: id, sites, applied: false },
+            preview:
+              'Choose only physically attached points. Include a fixed end if present. Overlap alone does not imply contact. Separate strips may need separate points. Then use attach_flexible with sites on this take, or leave the prop free.',
+          };
+        }
+        const selected = sites.filter((site) => chosen.includes(site.number));
+        if (selected.length !== chosen.length)
+          throw new ToolProblem('Use distinct numbers on the current contact map.');
+        let next: Active;
+        try {
+          next = selected.length
+            ? (await previewFlex(work, item, selected)).next
+            : await revise(work, [{ kind: 'bind', layer: id, settings: releaseFlex(work, id) }]);
+        } catch (e) {
+          throw new ToolProblem(e instanceof Error ? e.message : '请重新选择牵引点。');
+        }
+        const sample = await filmstrip(next.figure, 'all', [0, 720, 1460, 2200, 3200], undefined, [
+          item.x,
+          item.y,
+          item.w,
+          item.h,
+        ]);
+        signal.throwIfAborted();
+        const review = next.figure.parts.find((p) => p.layer.id === id)?.joint.flexReview;
+        const previewId = offerPatch(api.taskId, id, work, next);
+        show?.(sample, '牵引试放');
+        return {
+          sample,
+          text: { take: number, layer: id, previewId, applied: false, review, selected },
+          preview:
+            'Inspect the prop, hands, seams and stationary end. If improved, use keep_patch with this layer and previewId next, then check the delivery.',
+        };
+      }),
+  });
   const sampleXY = arr(int({ minimum: 0 }), { minItems: 2, maxItems: 2 });
   const spill = defineTool({
     name: 'preview_spill',
@@ -1867,6 +1939,7 @@ export function productionTools(
         recover,
         keep,
         hold,
+        flexible,
         spill,
         refineEdges,
         undoEdit,

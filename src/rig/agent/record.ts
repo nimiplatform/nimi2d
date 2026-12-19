@@ -6,8 +6,10 @@ import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
-import { prepare, type Active } from '../project';
+import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
+import { motion, unbound } from '../rig';
+import { changedLock, LockedCurve, lockBaseline, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
 import type { Cutout } from './openings';
@@ -31,6 +33,7 @@ const receipt = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1).max(240),
   intent: z.string().max(1600),
+  lockBaseline: motion.optional(),
   created: count,
   source: digest,
   director: z.string(),
@@ -84,6 +87,9 @@ const receipt = z.strictObject({
       number: count,
       digest,
       fitted: z.boolean(),
+      motion: motion.optional(),
+      paintedEyes: z.literal(true).optional(),
+      blinkHoldMs: count.optional(),
       // The reviewed crop belongs to this source and immutable PSD. An
       // imported project or a new separation cannot grant this approval.
       crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
@@ -224,7 +230,7 @@ export class Production {
     this.unbound = work.page.layers
       .filter((l) => {
         const b = work.figure.structure.bindings.get(l.id);
-        return b?.role === 'fixed' && !b.follow && !b.grip;
+        return b && unbound(b);
       })
       .map((l) => l.id);
     return work;
@@ -271,6 +277,12 @@ export class Production {
       undefined,
       'image/png',
     );
+    // Only the supplied revision can establish an existing curve. Reopening
+    // a review must not silently promote an unchecked draft to the baseline.
+    const seedMotion = seed && 'take' in seed
+      ? seed.review ? seed.review.current.lockBaseline : seed.take.figure.structure.motion
+      : undefined;
+    const baseline = lockBaseline(intent, seedMotion);
     const job = new Production(
       scope,
       {
@@ -281,6 +293,7 @@ export class Production {
             .trim()
             .slice(0, 240) || '角色',
         intent,
+        ...(baseline && { lockBaseline: baseline }),
         created: Date.now(),
         source,
         director: choice.director.provider,
@@ -349,6 +362,19 @@ export class Production {
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');
     return new Blob([entry.bytes], { type: 'image/png' });
   }
+  async checkDelivery(candidate: NonNullable<Receipt['candidate']>, measured?: { blinkHoldMs: number | null }) {
+    const current = this.current.candidate;
+    if (current?.number !== candidate.number || current.digest !== candidate.digest)
+      throw new Error('候选已改变，请重新检查当前动画。');
+    await this.update({
+      checked: measured ? current.number : undefined,
+      candidate: { ...current, blinkHoldMs: measured?.blinkHoldMs ?? undefined },
+    });
+  }
+  readyIssues() {
+    const { intent, lockBaseline, candidate } = this.current;
+    return readyIssues(intent, lockBaseline, candidate);
+  }
   // @nimi-authority: rule.studio.artwork-judgment
   async finish(verdict: 'ready' | 'review', report: string, checks: TakeChecks) {
     const { candidate, checked, needsFace, waiting, painting } = this.current;
@@ -357,8 +383,9 @@ export class Production {
     if (needsFace) blockers.push('原画还未分出可动的眼睛和嘴唇。');
     if (waiting || painting) throw new Error('仍有未确认的制作请求。');
     if (!candidate || checked !== candidate.number) blockers.push('本版还没有完成独立动画和眼口复核。');
-    const status = verdict === 'ready' && !blockers.length && report.trim() ? 'ready' : 'review';
-    const findings = [...blockers, ...checks.observations];
+    const pending = this.readyIssues();
+    const status = verdict === 'ready' && !blockers.length && !pending.length && report.trim() ? 'ready' : 'review';
+    const findings = [...blockers, ...pending, ...checks.observations];
     await this.update({
       status,
       result: report.trim(),
@@ -425,7 +452,13 @@ export class Production {
     fitted: boolean,
     { acceptCrop, review, ...patch }: Partial<Receipt> & { acceptCrop?: boolean; review?: Production } = {},
   ) {
-    const { source, partition } = this.current;
+    const { source, partition, lockBaseline } = this.current;
+    const motion = work.figure.structure.motion;
+    if (lockBaseline) {
+      const conflict = changedLock(this.current.intent, lockBaseline, motion);
+      if (conflict) throw new LockedCurve(conflict);
+    }
+    const paintedEyes = work.figure.parts.some(p => p.joint.role === 'white' && paintedEye(work, p.layer.id));
     let crop = (review ?? this).reviewedCrop(work);
     if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
     if (acceptCrop) {
@@ -461,7 +494,11 @@ export class Production {
       ...patch,
       opening: undefined,
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
-      candidate: { number, digest, fitted, ...(crop ? { crop } : {}) },
+      candidate: {
+        number, digest, fitted, ...(crop ? { crop } : {}),
+        ...(lockBaseline && { motion }),
+        ...(paintedEyes && { paintedEyes: true }),
+      },
       checked: undefined,
     });
     this.inspect(work);

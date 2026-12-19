@@ -113,6 +113,8 @@ export const layout = `
         </div>
       </div>
       <button id="hold" hidden>双手握持</button>
+      <button id="flex" hidden aria-haspopup="dialog">多点牵引</button>
+      <button id="unpin" hidden>解除牵引</button>
       <button id="eyeCover" hidden></button>
       <button id="alignIris" hidden>校准虹膜</button>
       <small id="holdHint" hidden></small>

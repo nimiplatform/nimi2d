@@ -52,12 +52,15 @@ import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
 import { gazeStudy } from './agent/gaze-study';
+import { requirementSummary } from './agent/requirements';
 import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
 import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
+import { chooseFlex } from './flex-editor';
+import { canFlex, releaseFlex } from './flex-options';
 import { chooseIris, extractedEye } from './iris-editor';
 import { chooseTrail } from './seam-editor';
 import { chooseSpill, fringeGrid } from './spill-editor';
@@ -1118,6 +1121,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('sleeveNote').hidden = el('stack').hidden = true;
     role.hidden = !l;
     button('alignIris').hidden = button('hold').hidden = el('holdHint').hidden = true;
+    button('flex').hidden = button('unpin').hidden = true;
     const eyeCover = button('eyeCover');
     eyeCover.hidden = true;
     describeRedraw(l);
@@ -1179,7 +1183,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('sleeveNote').hidden = binding.role !== 'sleeve';
     const support = binding.role === 'stationary';
     role.querySelector<HTMLOptionElement>('option[value=fixed]')!.textContent =
-      binding.grip && !support
+      binding.flex ? '多点牵引' : binding.grip && !support
         ? '双手握持'
         : binding.follow && binding.role === 'fixed'
           ? '配件'
@@ -1187,7 +1191,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     role.value = binding.role;
     const contact = gripFor(current.figure.structure, l.id);
     const palm = contact?.hand === l.id;
-    role.disabled = !!binding.grip || (palm && binding.role === 'arm');
+    role.disabled = !!binding.flex || !!binding.grip || (palm && binding.role === 'arm');
     for (const option of role.options)
       option.disabled = !!contact && option.value !== 'arm' && option.value !== (palm ? 'fixed' : 'sleeve');
     if (supportsSide(binding.role)) {
@@ -1210,6 +1214,38 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         };
       }
     }
+    const flexible = button('flex');
+    flexible.hidden = !canFlex(current.figure, l.id);
+    flexible.textContent = binding.flex ? '调整牵引点' : '多点牵引';
+    button('unpin').hidden = !binding.flex;
+    if (binding.flex) {
+      const hint = el('holdHint');
+      hint.hidden = false;
+      const attached = new Set(binding.flex.map((p) => p.target));
+      const names = current.figure.parts
+        .filter((p) => attached.has(p.layer.id))
+        .map((p) => layerName(p.layer.name));
+      hint.textContent = names.join('、') + ' 分别牵住这件物品。';
+    }
+    flexible.onclick = () =>
+      void run(async () => {
+        const work = current;
+        if (!work || trial || currentLayer() !== l) return;
+        if (playing) seek(timeline.valueAsNumber);
+        const next = await chooseFlex(holdDialog, work, l);
+        if (!next || root.hidden || lifetime.signal.aborted || current !== work || currentLayer() !== l)
+          return;
+        pack(next);
+        current = next;
+        renderLayers(next);
+        refresh();
+        status('已采用牵引点。原有动作保留，可以撤销。');
+      });
+    button('unpin').onclick = () =>
+      void run(async () => {
+        if (!current || trial || currentLayer() !== l) return;
+        commit({ kind: 'bind', layer: l.id, settings: releaseFlex(current, l.id) });
+      });
     const holding = button('hold');
     holding.hidden = !contact && !binding.grip && !canHold(current.figure, l.id);
     holding.textContent = support
@@ -1306,7 +1342,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       } else delete settings.follow;
       commit({ kind: 'bind', layer: l.id, settings });
     };
-    if (binding.follow || binding.grip) {
+    if (binding.follow || binding.grip || binding.flex) {
       el('sleeveNote').hidden = true;
       return;
     }
@@ -1965,7 +2001,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       label.title = l.name;
       const part = document.createElement('small');
       const binding = figure.structure.bindings.get(l.id)!;
-      part.textContent = binding.grip
+      part.textContent = binding.flex ? '牵引' : binding.grip
         ? binding.role === 'stationary'
           ? '支撑'
           : '握持'
@@ -2771,6 +2807,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     if (remaining > 0 && verified.illustrator.mask && !seed && !prior?.restoreOnly)
       note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
+    for (const line of requirementSummary(prior?.intent ?? el<HTMLTextAreaElement>('intent').value)) note(line);
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
     const more = document.createElement('details'),
       title = document.createElement('summary');

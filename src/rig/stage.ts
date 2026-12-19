@@ -6,6 +6,7 @@ import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { cropBakedSurface } from './frame-clip';
 import { extendMesh } from './extend-mesh';
+import { mountFlexible } from './flexible';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
@@ -324,6 +325,12 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       };
     }),
   };
+  // Keep the source topology in the basis. Pin the working mesh only
+  // after the hands and their followers have their final movement.
+  for (const { joint, layer } of parts) {
+    if (joint.flex)
+      mountFlexible({ parts, structure, issues }, layer.id, joint.flex, poseTimes(structure.motion));
+  }
   // A lens is one surface in the delivery mesh. Clip the pupil and
   // highlights against the sclera before warping that surface.
   const merged = new Set<Part>();
@@ -674,15 +681,30 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   return result;
 }
 
-// The grip solve keeps the two sides of each shared point coincident.
-// Independent LINEAR tracks would sample that same curve at different
-// times. Use one set of keys for each moving group, leaving scenery alone.
+// All sides of a contact need the same LINEAR interpolation times.
+// A ribbon may touch several hands or a layer following a held object.
 export function gripKeys({ parts, structure }: Figure) {
-  const keys = new Map<string, number[]>();
+  const groups: Set<string>[] = [];
   for (const { layer, joint } of parts) {
-    if (!joint.grip) continue;
-    const ids = new Set(joint.grip.flatMap(({ hand, cuff }) => [hand, cuff]));
+    if (!joint.grip && !joint.flex) continue;
+    const ids = new Set(
+      joint.grip?.flatMap(({ hand, cuff }) => [hand, cuff]) ?? joint.flex?.map((pin) => pin.target),
+    );
     if (joint.role !== 'stationary') ids.add(layer.id);
+    for (const id of ids) {
+      const parent = structure.bindings.get(id)?.follow;
+      if (parent) ids.add(parent);
+    }
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const other = groups[i];
+      if (![...ids].some((id) => other.has(id))) continue;
+      for (const id of other) ids.add(id);
+      groups.splice(i, 1);
+    }
+    groups.push(ids);
+  }
+  const keys = new Map<string, number[]>();
+  for (const ids of groups) {
     const times = parts.filter((p) => ids.has(p.layer.id)).flatMap((p) => bakePart(p, structure.motion));
     const shared = [...new Set(times)].sort((a, b) => a - b);
     for (const id of ids) keys.set(id, shared);

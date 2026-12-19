@@ -355,6 +355,79 @@ test('observations stay available after an informed verdict, but cannot decide i
   assert.deepEqual(submits, []);
 });
 
+test('a model verdict cannot waive a missing, wrong or stale blink measurement', async () => {
+  const { job, reopen } = await session();
+  const work = await candidate();
+  const observations = { blockers: [], observations: ['请核对领口'] };
+  await job.update({ intent: '眨眼闭合 120 ms' });
+  await job.checkpoint(work, true);
+  const first = job.current.candidate!;
+  for (const blinkHoldMs of [null, 260]) {
+    await job.checkDelivery(first, { blinkHoldMs });
+    assert.equal(job.current.checked, first.number);
+    assert.equal(await job.finish('ready', '符合要求', observations), 'review');
+    assert.match(job.current.findings!.join(), /120/);
+  }
+  await job.checkDelivery(first, { blinkHoldMs: 120 });
+  const restored = await reopen();
+  assert.equal(await restored.finish('ready', '已确认停顿', observations), 'ready');
+  await restored.checkpoint(work, true);
+  assert.equal(restored.current.candidate!.blinkHoldMs, undefined);
+  await assert.rejects(restored.checkDelivery(first, { blinkHoldMs: 120 }), /已改变/);
+  assert.equal(await restored.finish('ready', '错误版本', observations), 'review');
+});
+
+test('curve locks survive review and never use the first generated take as an author baseline', async () => {
+  const { job, choice } = await session();
+  const seed = await candidate();
+  const models = { director: { provider: '视觉', revision: '1' }, illustrator: choice };
+  const limits = { maxCalls: 6, maxDrawings: 0 };
+  const intent = '锁定摆臂曲线，调整注视。';
+  const start = (take?: Active) =>
+    Production.start(job.scope, new File(['source'], '角色.png'), intent, models, limits, noop, take && { take });
+  const changed = await revise(seed, [{ kind: 'motion', motion: { ...defaultMotion, arm: 0.12 } }]);
+  const independent = await revise(seed, [{ kind: 'motion', motion: { ...defaultMotion, gaze: 0.12 } }]);
+  const locked = await start(seed);
+  await locked.checkpoint(independent, true);
+  const restored = await Production.read(job.scope, locked.current.id, noop);
+  restored.draft = async () => restored.inspect(independent);
+  const next = await restored.reviewFrom('candidate', models, noop);
+  assert.deepEqual(next.current.lockBaseline, seed.figure.structure.motion);
+  const before = next.current.candidate;
+  await assert.rejects(next.checkpoint(changed, true), /摆臂曲线已锁定/);
+  assert.deepEqual(next.current.candidate, before);
+  restored.draft = async () => restored.inspect(changed);
+  await assert.rejects(restored.reviewFrom('candidate', models, noop), /已锁定/);
+
+  const initial = await start();
+  await initial.checkpoint(changed, true);
+  initial.draft = async () => initial.inspect(changed);
+  const review = await initial.reviewFrom('candidate', models, noop);
+  assert.equal(review.current.lockBaseline, undefined);
+  await review.checkDelivery(review.current.candidate!, { blinkHoldMs: 120 });
+  assert.equal(await review.finish('ready', '已看过', { blockers: [], observations: [] }), 'review');
+  assert.match(review.current.findings!.join(), /原始设置/);
+});
+
+test('opening a painted eye requires the author even after the request marker is cleared', async () => {
+  const { job, reopen } = await session();
+  const work = await candidate();
+  work.figure.parts[0].joint.role = 'white';
+  work.doc = edit(work.doc, { kind: 'group', changes: [
+    {
+      kind: 'redraw', layer: 'p0', sourceName: 'eye_R_sclera', generated: true, fromSelection: true,
+      digest: 'a'.repeat(64), png: 'AQID', settings: { role: 'white' }, bounds: [12, 8, 8, 8], keepShade: true,
+    },
+    { kind: 'motion', motion: { ...defaultMotion, closedAtRest: true } },
+  ] });
+  await job.checkpoint(work, true);
+  const restored = await reopen();
+  assert.equal(restored.current.opening, undefined);
+  await restored.checkDelivery(restored.current.candidate!, { blinkHoldMs: 120 });
+  assert.equal(await restored.finish('ready', '已看过', { blockers: [], observations: [] }), 'review');
+  assert.match(restored.current.findings!.join(), /眼形和瞳色/);
+});
+
 test('a review with only delivery left can authorize corrections without buying another drawing', async () => {
   const { job, reopen, submits } = await session();
   await job.checkpoint(await candidate(), true);

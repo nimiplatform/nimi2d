@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
-import { duration, eyeTimes } from '../rig';
+import { blinkHoldStart, duration, eyeTimes } from '../rig';
 import type { Figure } from '../stage';
 
 const cell = 384,
   bodyHeight = 318,
   faceHeight = 216,
-  rowHeight = 560;
+  rowHeight = 560,
+  pixelTolerance = 0.001;
 
 // The delivered surfaces have independent LINEAR morph tracks. A vertex
 // can be furthest from its initial position only at one of its own keys.
@@ -74,8 +75,57 @@ export function measureMotion(
     return box;
   });
   if (!Number.isFinite(maxTravelPx) || maxTravelPx === 0) throw new Error('交付的网格没有有效位移。');
-  if (returnErrorPx > 0.001) throw new Error('倾听动画结束时没有回到开始姿态。');
+  if (returnErrorPx > pixelTolerance) throw new Error('倾听动画结束时没有回到开始姿态。');
   return { seek, bounds, maxTravelPx, returnErrorPx };
+}
+
+// A blink setting alone cannot establish that either lid closes. Check
+// the reopened LINEAR track at each key in the hold and on both sides.
+// When all its vertices share a height at adjacent keys the aperture also
+// stays flat between them. Require an actual visible lid in the face crop.
+export function deliveredBlinkHold(
+  figure: Figure,
+  clip: THREE.AnimationClip,
+  layers: { id: string; pixels: number[]; mesh: THREE.Mesh }[],
+  seek: (seconds: number) => void,
+): number | null {
+  const { motion } = figure.structure;
+  if (motion.blink !== 1) return null;
+  const start = blinkHoldStart(motion), end = start + motion.blinkMs;
+  const open = motion.closedAtRest ? 2 : 0, closed = motion.closedAtRest ? 3 : 2;
+  const eyes = figure.parts.filter(({ joint }) => joint.role === 'white' || joint.role === 'eye');
+  if (!eyes.length) return null;
+  const point = new THREE.Vector3();
+  for (const { layer, joint } of eyes) {
+    const eye = layers.find(p => p.id === layer.id);
+    const lid = layers.find(p => p.id === joint.closed?.id);
+    if (!eye || !lid || !eye.pixels[open] || eye.pixels[closed] !== 0 || !lid.pixels[closed]) return null;
+    const { mesh } = eye;
+    const times = clip.tracks.find(t => t.name === mesh.name + '.morphTargetInfluences')?.times;
+    if (!times || !mesh.geometry.index) return null;
+    const first = times.indexOf(Math.fround(start / 1000));
+    const last = times.indexOf(Math.fround(end / 1000));
+    if (first < 1 || last <= first || last + 1 >= times.length) return null;
+    const vertices = [...new Set(mesh.geometry.index.array)];
+    let closedHeight = 0, adjacentHeight = Infinity;
+    for (let k = first - 1; k <= last + 1; k++) {
+      seek(times[k]);
+      let top = Infinity, bottom = -Infinity;
+      for (const v of vertices) {
+        mesh.getVertexPosition(v, point).applyMatrix4(mesh.matrixWorld);
+        top = Math.min(top, point.y);
+        bottom = Math.max(bottom, point.y);
+      }
+      const height = (bottom - top) * figure.page.h / 2;
+      if (!Number.isFinite(height)) return null;
+      if (k >= first && k <= last) closedHeight = Math.max(closedHeight, height);
+      else adjacentHeight = Math.min(adjacentHeight, height);
+    }
+    // The next baked key can be just 1 ms away. Its first small opening
+    // must be distinct from the flat keys, even below a screen pixel.
+    if (closedHeight > pixelTolerance || adjacentHeight <= closedHeight) return null;
+  }
+  return end - start;
 }
 
 function frameCamera(bounds: THREE.Box3, detail: boolean) {
@@ -239,6 +289,7 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
     if (gl.isContextLost()) throw new Error('动画回放中断，请重新检查。');
     const measurements = {
       durationMs: Math.round(clip.duration * 1000),
+      blinkHoldMs: deliveredBlinkHold(figure, clip, layers, seek),
       timesMs,
       maxTravelPx,
       returnErrorPx,

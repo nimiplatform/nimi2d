@@ -10,7 +10,7 @@ function overlap(a: Layer, b: Layer) {
 function options(figure: Figure, item: string, count: number) {
   const bindings = figure.structure.bindings;
   const prop = figure.parts.find((p) => p.layer.id === item)?.layer;
-  if (!prop) return [];
+  if (!prop || bindings.get(item)?.flex) return [];
   const used = new Set<string>();
   for (const [key, b] of bindings)
     if (b.grip) {
