@@ -199,8 +199,60 @@ function fit(rest: Point[], posed: Point[]) {
     dot += u * x + v * y;
     cross += u * y - v * x;
   }
+  return rigid(a, b, dot, cross);
+}
+
+// A resting forearm can meet the support very close to its cuff.
+// Fit the rotation about the planted contact to both driven surfaces.
+// A short wrist lever alone can swing the fingers across the whole hand.
+function supportFit(
+  touch: Point,
+  palm: Part,
+  arm: Part,
+  flatHand: Float32Array,
+  flatArm: Float32Array,
+  blend: Float32Array,
+) {
+  function weights(part: Part, xy: Float32Array, alpha?: Float32Array) {
+    const mass = new Float64Array(xy.length / 2);
+    const tri = part.mesh.triangles;
+    for (let i = 0; i < tri.length; i += 3) {
+      const a = tri[i] * 2,
+        b = tri[i + 1] * 2,
+        c = tri[i + 2] * 2;
+      const area = Math.abs(
+        (xy[b] - xy[a]) * (xy[c + 1] - xy[a + 1]) - (xy[c] - xy[a]) * (xy[b + 1] - xy[a + 1]),
+      );
+      for (let j = i; j < i + 3; j++) mass[tri[j]] += area;
+    }
+    // A blended vertex moves by alpha times the rigid correction.
+    if (alpha) for (let i = 0; i < mass.length; ++i) mass[i] *= alpha[i] ** 2;
+    return mass;
+  }
+  const handMass = weights(palm, flatHand),
+    armMass = weights(arm, flatArm, blend);
+  return ({ hand, cuff }: { hand: Float32Array; cuff: Float32Array }) => {
+    let dot = 0,
+      cross = 0;
+    function add(rest: Float32Array, posed: Float32Array, mass: Float64Array) {
+      for (let i = 0; i < rest.length; i += 2) {
+        const u = rest[i] - touch[0],
+          v = rest[i + 1] - touch[1];
+        const x = posed[i] - touch[0],
+          y = posed[i + 1] - touch[1];
+        dot += mass[i / 2] * (u * x + v * y);
+        cross += mass[i / 2] * (u * y - v * x);
+      }
+    }
+    add(flatHand, hand, handMass);
+    add(flatArm, cuff, armMass);
+    return rigid(touch, touch, dot, cross);
+  };
+}
+
+function rigid(a: Point, b: Point, dot: number, cross: number) {
   const norm = Math.hypot(dot, cross);
-  if (norm < 1e-8) throw new Error('两手方向冲突，无法确定道具朝向。');
+  if (norm < 1e-8) throw new Error('无法确定握持方向，请核对接触点和手臂动作。');
   const c = dot / norm,
     s = cross / norm;
   return (xy: Float32Array, driven?: Float32Array, weight?: Float32Array) => {
@@ -283,6 +335,10 @@ function mount(
     };
   });
   const rest = grip.flatMap((p) => [p.contact, p.wrist]);
+  const first = sides[0];
+  const planted = support
+    ? supportFit(rest[0], first.palm, first.arm, first.hold.flat, first.end.flat, first.weight)
+    : undefined;
   const cache = new WeakMap<Pose, Map<string, Float32Array>>();
   const solve = (pose: Pose, review = false) => {
     const prior = cache.get(pose);
@@ -290,19 +346,7 @@ function mount(
     const out = new Map<string, Float32Array>();
     const driven = sides.map(({ palm, arm }) => ({ hand: vertices(palm, pose), cuff: vertices(arm, pose) }));
     const wants = sides.flatMap(({ hold, end }, i) => [hold.at(driven[i].hand), end.at(driven[i].cuff)]);
-    let targets = wants;
-    if (support) {
-      // Keep the contact planted. The closest reachable wrist lies on
-      // the circle centred at that contact, at the original hand length.
-      const [touch, wrist] = rest;
-      const drivenWrist = wants[1];
-      if (review && distance(touch, drivenWrist) < 1)
-        throw new Error('手腕与支撑点相撞，请调整手臂支点或动作。');
-      const angle = Math.atan2(drivenWrist[1] - touch[1], drivenWrist[0] - touch[0]);
-      const radius = distance(touch, wrist);
-      targets = [touch, [touch[0] + radius * Math.cos(angle), touch[1] + radius * Math.sin(angle)]];
-    }
-    const transform = fit(rest, targets);
+    const transform = planted ? planted(driven[0]) : fit(rest, wants);
     const prop = support ? sides[0].prop.flat : transform(sides[0].prop.flat);
     out.set(item.layer.id, prop);
     for (const [i, s] of sides.entries()) {

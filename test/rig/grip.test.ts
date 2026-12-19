@@ -136,8 +136,6 @@ test('lost contact or a folding cuff prevents a support from changing the motion
   assert.throws(() => gripBinding(build(supported, hidden), 'p4', [pairs[0]]), /搭接/);
   const gap = { ...page, layers: page.layers.map((l) => (l.id === 'p4' ? { ...l, x: 76 } : l)) };
   assert.throws(() => gripBinding(build(supported, gap), 'p4', [pairs[0]]), /搭接/);
-  // The first fold occurs at 1024 ms and is gone by 1029 ms. It falls
-  // between both the exported keys and the 20 ms test samples.
   const motion = { ...defaultMotion, arm: 1, drag: 1, rightInward: 0.22598 };
   const prior: Edit[] = [
     ...supported,
@@ -145,10 +143,15 @@ test('lost contact or a folding cuff prevents a support from changing the motion
     bind('p5', { role: 'arm', follow: 'p2', side: 'right' }),
     { kind: 'motion', motion },
   ];
-  const before = build(prior);
-  const failed = build([...prior, bind('p4', support)]);
+  // The contact-only rotation folded the sleeve near 1025 ms on this take.
+  const corrected = build([...prior, bind('p4', support)]);
+  assert.equal(gripReview(corrected, 'p4')!.issue, undefined);
+  // A stronger pull still folds the sleeve at 1027–1032 ms, between the 20 ms samples.
+  const strong: Edit[] = [...prior, { kind: 'motion', motion: { ...motion, rightInward: 0.72328 } }];
+  const before = build(strong);
+  const failed = build([...strong, bind('p4', support)]);
   assert.match(gripReview(failed, 'p4')!.issue!, /翻折/);
-  for (const id of ['p2', 'p4', 'p5', 'p7']) assert.deepEqual(pose(failed, id, 1025), pose(before, id, 1025));
+  for (const id of ['p2', 'p4', 'p5', 'p7']) assert.deepEqual(pose(failed, id, 1029), pose(before, id, 1029));
   await assert.rejects(exportGLB(failed), /翻折/);
 });
 
@@ -197,6 +200,38 @@ test('the moving surfaces of each shared grip stay together between baked keys',
     }
     mixer.stopAllAction();
   }
+});
+
+test('a short planted forearm uses the motion of the whole limb without whipping the fingertips', () => {
+  const art = {
+    ...page,
+    layers: page.layers.map((p) => {
+      if (p.id === 'p4') return layer('p4', 'ledge', 56, 134, 7, 17);
+      if (p.id === 'p5') return layer('p5', 'forearm', 41, 116, 90, 25);
+      return p;
+    }),
+  };
+  const free = build(supported, art);
+  const grip = gripBinding(free, 'p4', [pairs[0]]);
+  const held = build([...supported, bind('p4', grip)], art);
+  const { hand, cuff, contact, wrist } = grip.grip![0];
+  const anchor = samplePoint(held, hand, contact);
+  const a = samplePoint(held, hand, wrist),
+    b = samplePoint(held, cuff, wrist);
+  const rest = pose(free, hand, 0);
+  let planted = 0,
+    released = 0;
+  for (let t = 0; t <= 3200; t += 20) {
+    assert.ok(gap(anchor(t), contact) < 0.001);
+    assert.ok(gap(a(t), b(t)) < 0.001);
+    const after = pose(held, hand, t),
+      before = pose(free, hand, t);
+    for (let i = 0; i < rest.length; i += 2) {
+      planted = Math.max(planted, gap(rest.subarray(i), after.subarray(i)));
+      released = Math.max(released, gap(rest.subarray(i), before.subarray(i)));
+    }
+  }
+  assert.ok(planted > 0 && planted < released, `hand travel ${planted} px, free ${released} px`);
 });
 
 test('a resting palm pivots at its support while its wrist, cuff and bracelet keep moving', () => {
