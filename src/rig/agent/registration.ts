@@ -4,7 +4,12 @@ import { restPose, poseMesh } from '../rig';
 import { rasterize } from '../seam';
 import type { Figure } from '../stage';
 import { comparePixels } from '../visibility';
-import { dimensions, type Placement } from './artwork';
+
+export type Placement = { x: number; y: number; width: number; height: number };
+export function dimensions(source: Pick<HTMLCanvasElement, 'width' | 'height'>) {
+  const scale = Math.min(1, 1536 / Math.max(source.width, source.height));
+  return { w: Math.round(source.width * scale), h: Math.round(source.height * scale) };
+}
 
 type Ink = Pick<ImageData, 'width' | 'height' | 'data'>;
 

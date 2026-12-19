@@ -2015,7 +2015,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     } else if (r.status === 'review') {
       const findings = r.findings ?? [];
       let lead = findings.length ? '请先核对候选。' + findings[0] : '请先核对候选，再决定是否保存。';
-      if (r.needsFace) {
+      if (r.candidate?.fitted === false) {
+        lead = '重绘稿没有对齐原画。可打开候选工程修改，或在「找回绘图结果」里查找之前的分区图。';
+      } else if (r.needsFace) {
         if (r.opening) lead = '已保留睁眼试稿。眼口尚未绑定，当前只能保存分层工程。';
         else if (r.originalEyes === 'closed')
           lead = '分层已保留。原画中的双眼闭着，还需要睁眼时的画面才能制作注视动作。';

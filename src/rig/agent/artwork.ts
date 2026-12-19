@@ -6,6 +6,7 @@ import { hiddenMask, applyHiddenPaint } from './hidden-paint';
 import type { Production } from './record';
 import { MapIssue, maskBrief, readMap, numberedMap, type Plan } from './partition';
 import { sha256 } from '../../glb';
+import { dimensions, recommendPlacement, type Placement } from './registration';
 import { mapReview } from './map-review';
 import { encodePNG, eyeInputs, openView } from './eye-art';
 import type { ClosedEyeMarks } from './portrait';
@@ -20,11 +21,6 @@ Artist's intent: ${intent}
 Follow the source for visible details. Complete occluded paint underneath joints, the jaw, bangs, eyes and lips. Keep each independently moving part in a separate g with its own unique short id. Draw back-to-front. Use semantic IDs for the parts actually present, e.g. back_hair, body, collar, skirt, sleeve_L, arm_L, leg_R, face_base, nose, ear_L, brow_L, hair_bangs. Suffix L is the character's own left. A garment, its decorations and its skin underlay must not be a single flattened shape.
 The face_base must be intact skin, without baked eyes or lips. Give each visible eye separate eye_L_sclera, eye_L_iris, eye_L_highlight and eye_L_lashes groups (use R on the other eye), with room for iris movement. Include mouth_closed. Use opacity="0" on the separately painted, aligned alternate closed lid groups eye_L_closed, eye_R_closed and open mouth group mouth_open. Preserve foreground occlusions.
 Only return an SVG. Use path/rect/circle/ellipse/polygon and local defs with gradients or clipPath. Use presentation attributes. No text, scripts, style, use, embedded images or URLs. Draw visible marks under named groups. No decorative background or guide marks.`;
-}
-
-export function dimensions(source: Pick<HTMLCanvasElement, 'width' | 'height'>) {
-  const scale = Math.min(1, 1536 / Math.max(source.width, source.height));
-  return { w: Math.round(source.width * scale), h: Math.round(source.height * scale) };
 }
 
 function scaledCopy(source: HTMLCanvasElement, scale: number) {
@@ -294,6 +290,21 @@ export async function completeDrawing(
       return;
     }
     take = await assemble(receipt.bytes, source, job.current.name);
+    // A simplified tracing must not displace an existing source cut.
+    // Try local registration before returning to the original layers.
+    if (!take.fitted && job.current.candidate?.fitted) {
+      const placement = recommendPlacement(source, take.result.figure);
+      if (placement)
+        take = await assemble(positionGuide(receipt.bytes, source, placement), source, job.current.name);
+      if (!take.fitted) {
+        await job.update({
+          painting: undefined,
+          failedDrawing: 'svg',
+          steps: steps('重绘稿没能对齐原画，保留已有分层。'),
+        });
+        return;
+      }
+    }
   } catch (error) {
     if (job.halted) throw new Error(job.halted);
     await job.update({
@@ -364,7 +375,6 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
   };
 }
 
-export type Placement = { x: number; y: number; width: number; height: number };
 export function positionGuide(bytes: Uint8Array, source: HTMLCanvasElement, box: Placement) {
   const { root, w, h } = parseSVG(new TextDecoder().decode(bytes));
   const bounds = root.getAttribute('viewBox')!.split(/[ ,]+/).map(Number);

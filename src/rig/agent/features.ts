@@ -8,7 +8,15 @@ const missingMouth = '无法找到完整唇线，请框住左右嘴角，避开�
 
 // The next decision needs the failed measurement, not a guess about which
 // of the eye and iris boxes to shrink. These refer to the document grid.
-export class EyeSelectionIssue extends Error {}
+export class EyeSelectionIssue extends Error {
+  constructor(
+    message: string,
+    readonly target: 'eye' | 'iris' = 'eye',
+    readonly maxWidth?: number,
+  ) {
+    super(message);
+  }
+}
 
 const luminance = (data: Uint8ClampedArray, i: number) => (data[i] + 2 * data[i + 1] + data[i + 2]) >> 2;
 
@@ -296,6 +304,8 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
         ' 像素。当前眼孔允许的虹膜宽度为 2 至 ' +
         maxWidth +
         ' 像素，高度至少 2 像素。',
+      'iris',
+      hint.w > maxWidth && maxWidth >= 2 && hint.h >= 2 ? maxWidth : undefined,
     );
   const active = (i: number) => original[4 * i + 3] >= 128 && c.data[4 * i + 3] >= 128;
   const x0 = hint.x - x,
@@ -303,7 +313,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
   const cx = x0 + Math.floor(hint.w / 2),
     cy = y0 + Math.floor(hint.h / 2);
   if (cx < 0 || cx >= w || cy < 0 || cy >= h || !active(cy * w + cx))
-    throw new EyeSelectionIssue('虹膜框中心落在可见眼孔之外。请对准瞳孔。');
+    throw new EyeSelectionIssue('虹膜框中心落在可见眼孔之外。请对准瞳孔。', 'iris');
   const left = Math.max(0, x0),
     right = Math.min(w, x0 + hint.w) - 1;
   const { shade } = c;
@@ -329,8 +339,13 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
     rows++;
     for (let u = first; u <= last; u++) if (active(v * w + u)) mask[v * w + u] = 1;
   }
-  if (dark < 0 || span < hint.w * 0.5 || rows < Math.max(2, hint.h * 0.5) || !mask[cy * w + cx])
-    throw new EyeSelectionIssue('虹膜框内没有连成片的瞳孔。请避开眼睑并保留深色虹膜。');
+  if (dark < 0 || span < hint.w * 0.5 || rows < Math.max(2, hint.h * 0.5))
+    throw new EyeSelectionIssue(
+      '虹膜框内有瞳孔笔触的行数为 ' + rows + '，最大跨度 ' + span + ' 像素。请确认睫缘下方的真实开口。',
+      'iris',
+    );
+  if (!mask[cy * w + cx])
+    throw new EyeSelectionIssue('框中有瞳孔笔触，但中心不在笔触上。请核对中心位置和反光。', 'iris');
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i] && active(i) && c.luma[i] > shade && (bright < 0 || c.luma[i] > c.luma[bright])) bright = i;
   }
@@ -395,7 +410,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
     left = Math.max(start + 1, hint.x - c.x);
     right = Math.min(end - 1, hint.x + hint.w - c.x - 1);
     if (hint.x < c.x || hint.x + hint.w > c.x + w || right <= left)
-      throw new EyeSelectionIssue('虹膜框超出眼孔或窄于两列像素。请在两侧眼角之间框选。');
+      throw new EyeSelectionIssue('虹膜框超出眼孔或窄于两列像素。请在两侧眼角之间框选。', 'iris');
     const flanks = depth
       .slice(start, left)
       .concat(depth.slice(right + 1, end + 1))
@@ -411,7 +426,14 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
       peak = Math.max(peak, support[x]);
     }
     if (visible * 2 < right - left + 1)
-      throw new EyeSelectionIssue('虹膜框内的睫缘下方没有足够的瞳孔笔触。请核对眼睑与虹膜位置。');
+      throw new EyeSelectionIssue(
+        '虹膜横跨 ' +
+          (right - left + 1) +
+          ' 列，其中 ' +
+          visible +
+          ' 列能看见睫缘下方的瞳孔。请同时核对整眼框和睫缘。',
+        'iris',
+      );
   } else {
     const inset = Math.max(1, Math.round((end - start) * 0.16));
     let mid = start + inset;

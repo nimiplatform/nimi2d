@@ -25,7 +25,7 @@ import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
-import { completeDrawing, dimensions, draw, refit, requireDraft, stepsRemaining } from './artwork';
+import { completeDrawing, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
   filmstrip,
   inspectLayers,
@@ -41,9 +41,10 @@ import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe } from './fringe';
 import { previewPaint } from './paint-preview';
+import { irisChoices } from './iris-choices';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
-import { recommendPlacement } from './registration';
+import { dimensions, recommendPlacement } from './registration';
 import type { Production } from './record';
 
 const id = str({ pattern: '^p[0-9]+$', description: 'Stable part ID in the current take.' });
@@ -840,6 +841,19 @@ export function productionTools(
           next = await revise(w, changes);
         } catch (error) {
           const view = await portrait(boxes);
+          const options =
+            error instanceof SelectionProblem &&
+            error.irisLimit &&
+            !job.current.opening &&
+            job.current.needsFace
+              ? await irisChoices(w, source, boxes, error.irisLimit)
+              : undefined;
+          if (options?.board) {
+            show?.(view.sample, '眼口选区', options.board, '虹膜与眼神对照');
+            view.sample = new Uint8Array(await (await encodePNG(options.board)).arrayBuffer());
+            view.text.focus =
+              'The last image compares locally tested iris options. Coordinates remain relative to the earlier face crop, not this comparison. Only explicit mark_features can change the candidate.';
+          }
           const context =
             error instanceof SelectionProblem ||
             (error instanceof Error &&
@@ -851,6 +865,7 @@ export function productionTools(
             text: {
               ...view.text,
               message: context,
+              irisChoices: options?.advice,
               correction:
                 'No parts changed. Correct only the reported regions. The 0–1000 axes have different scales. Use faceSizePx [width,height] and the actual pigment. Do not trim a pupil, discard a reflection or repeat an ineffective cut to satisfy dimensions.',
             },
@@ -914,11 +929,27 @@ export function productionTools(
     }),
     execute: ({ plan, reason }, api) =>
       act(api.taskId, reason, async () => {
-        if (job.current.steps.some((s) => s.task === api.taskId)) return summary('all');
+        const retained = async () => {
+          const view = job.current.needsFace ? await portrait() : await summary('all');
+          return {
+            ...view,
+            error: true,
+            text: {
+              ...view.text,
+              message:
+                'The new tracing could not recover the original ink. The existing aligned layers are intact. Check the retained take. Do not redraw the whole character for a missing facial detail.',
+            },
+          };
+        };
+        if (job.current.steps.some((s) => s.task === api.taskId))
+          return job.current.candidate?.fitted && job.current.failedDrawing === 'svg'
+            ? retained()
+            : summary('all');
         const drawing = await draw(job, api.taskId, source, illustrator, plan, signal, (text) =>
           progress(text + ' ' + reason),
         );
         take = await completeDrawing(job, source, drawing, reason);
+        if (!take && job.current.candidate?.fitted) return retained();
         if (!take)
           throw new ToolProblem(
             'The drawing could not be imported as layered artwork. Request a simpler valid static SVG or stop for review.',

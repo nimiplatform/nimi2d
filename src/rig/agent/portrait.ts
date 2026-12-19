@@ -28,7 +28,15 @@ import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 
 type Piece = Omit<Layer, 'id'>;
-export class SelectionProblem extends Error {}
+export type IrisLimit = { field: 'viewerLeftIris' | 'viewerRightIris'; maxWidth: number };
+export class SelectionProblem extends Error {
+  constructor(
+    message: string,
+    readonly irisLimit?: IrisLimit,
+  ) {
+    super(message);
+  }
+}
 const rectangle = z
   .array(z.int().min(0).max(1000))
   .length(4)
@@ -801,6 +809,7 @@ export async function featureEdits(
   });
   const parts: Piece[] = [];
   const missing: string[] = [];
+  let irisLimit: IrisLimit | undefined;
   const gap = 'mouth' in hints && hints.mouthGap ? gapPoint(crop, hints.mouthGap) : undefined;
   const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris || gap);
   const full = !correcting && 'viewerLeft' in hints ? hints : undefined;
@@ -862,7 +871,13 @@ export async function featureEdits(
         (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
       ))
         throw error;
-      missing.push(name + (hint ? 'Iris ' : ' ') + error.message);
+      const iris = error instanceof EyeSelectionIssue ? error.target === 'iris' : !!hint;
+      if (full && hint && error instanceof EyeSelectionIssue && error.maxWidth)
+        irisLimit = {
+          field: name === 'viewerLeft' ? 'viewerLeftIris' : 'viewerRightIris',
+          maxWidth: error.maxWidth,
+        };
+      missing.push(name + (iris ? 'Iris ' : ' ') + error.message);
     }
   }
   let repaired = original;
@@ -879,7 +894,11 @@ export async function featureEdits(
       missing.push('mouth ' + error.message);
     }
   }
-  if (missing.length) throw new SelectionProblem(missing.join(' ') + ' Keep all other boxes unchanged.');
+  if (missing.length)
+    throw new SelectionProblem(
+      missing.join(' ') + ' Keep all other boxes unchanged.',
+      missing.length === 1 ? irisLimit : undefined,
+    );
   for (const prev of previous) {
     if (binding.get(prev.id)?.role !== 'light') continue;
     if (!full && !parts.some((p) => p.name === prev.name.replace(/highlight$/, 'sclera'))) continue;

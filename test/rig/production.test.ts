@@ -184,6 +184,23 @@ test('reopening a submitted drawing reuses its identity and replay cannot buy a 
   assert.ok(!available(await reopen(), 'draw_layers'));
 });
 
+test('a failed replacement drawing leaves the verified cut and its outstanding facial edit available', async () => {
+  const { job, reopen, choice, svg, submits } = await session();
+  await job.checkpoint(await candidate(), true, { needsFace: true, originalEyes: 'open' });
+  const old = job.current.candidate!;
+  const key = crypto.randomUUID();
+  await job.update({ painting: { task: 9, request: key }, drawings: 1 });
+  await completeDrawing(job, source, { id: key, bytes: svg });
+  const current = await reopen();
+  assert.deepEqual(current.current.candidate, old);
+  assert.equal(current.current.needsFace, true);
+  assert.equal(current.current.originalEyes, 'open');
+  assert.equal(current.current.failedDrawing, 'svg');
+  assert.ok(available(current, 'mark_features', choice));
+  assert.equal(available(current, 'draw_layers', choice), false);
+  assert.deepEqual(submits, []);
+});
+
 test('failure to find a pending drawing leaves its request intact and never resubmits', async () => {
   const { job, choice, jobs, submits, reopen } = await session();
   const paint = (x: Production) => draw(x, 41, source, choice, plan, x.scope.signal, noop);

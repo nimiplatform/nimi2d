@@ -90,7 +90,7 @@ export function reviewIrises(current: Figure, proposed: Figure): IrisReview[] {
 
 // The slider keeps both versions loaded instead of uploading every layer
 // again on every input. A single comparison sheet reuses just one Stage.
-export function irisPreview(board: HTMLCanvasElement) {
+export function irisPreview(board: HTMLCanvasElement, labels: [string, string] = ['当前', '校准后']) {
   const ctx = board.getContext('2d')!;
   const views: { surface: HTMLCanvasElement; stage: Stage; loaded?: Figure }[] = [];
   function draw(current: Figure, proposed: Figure | undefined, ids: string[], gaze?: number, white = false) {
@@ -127,7 +127,7 @@ export function irisPreview(board: HTMLCanvasElement) {
         if (!eye || !prior) throw new Error('找不到对应的眼睛。');
         const { x, y, w, h } = prior.layer;
         const top = (i * versions.length + row) * height;
-        const label = row ? '校准后' : '当前';
+        const label = labels[row];
         const side = ids.length === 2 ? (eye.joint.dir > 0 ? '画面右眼 · ' : '画面左眼 · ') : '';
         const title = (text: string, col: number) =>
           ctx.fillText(text, (col + 0.5) * cell, top + header * 0.72);
@@ -181,9 +181,9 @@ export function irisPreview(board: HTMLCanvasElement) {
   return { draw, dispose: () => views.forEach((v) => v.stage.dispose()) };
 }
 
-export function irisComparison(current: Figure, proposed: Figure, ids: string[]) {
+export function irisComparison(current: Figure, proposed: Figure, ids: string[], labels?: [string, string]) {
   const board = canvas(1, 1);
-  const preview = irisPreview(board);
+  const preview = irisPreview(board, labels);
   try {
     preview.draw(current, proposed, ids);
     return board;

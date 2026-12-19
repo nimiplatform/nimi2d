@@ -11,7 +11,8 @@ import {
 } from '../../src/rig/rig';
 import { bakePart, bakeSurface, buildFigure } from '../../src/rig/stage';
 import { rasterize } from '../../src/rig/seam';
-import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
+import { narrowerBoxes } from '../../src/rig/agent/iris-choices';
+import { featureBox, refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
 import {
   completeSclera,
@@ -104,16 +105,50 @@ test('an unusable selection reports the actual pixel constraint and distinguishe
   const src = eye(16, true);
   const [white] = eyeLayers(src, box, 'R');
   const tall = () => eyeLayers(src, { x: 8, y: 10, w: 7, h: 8 }, 'R');
-  assert.throws(tall, (e) => e instanceof EyeSelectionIssue && /宽 7、高 8/.test(e.message));
+  assert.throws(
+    tall,
+    (e) => e instanceof EyeSelectionIssue && e.target === 'eye' && /宽 7、高 8/.test(e.message),
+  );
   const broad = () => irisLayers(src, white, box, 'R');
   assert.throws(
     broad,
     (e) =>
-      e instanceof EyeSelectionIssue && e.message.includes('2 至 ' + Math.floor(white.w * 0.65) + ' 像素'),
+      e instanceof EyeSelectionIssue &&
+      e.target === 'iris' &&
+      e.maxWidth === Math.floor(white.w * 0.65) &&
+      e.message.includes('2 至 ' + Math.floor(white.w * 0.65) + ' 像素'),
   );
   const blank = raster(60, 40, () => [124, 28, 48, 255]);
   assert.throws(() => eyeLayers(blank, box, 'R'), /明暗对比/);
   assert.throws(() => irisLayers(src, white, { x: 0, y: 0, w: 4, h: 4 }, 'R'), /眼孔之外/);
+});
+
+test('when normalized edges expand, each narrower box preserves one original edge and the exact other axis', () => {
+  const crop = { x: 70, y: 10, w: 91, h: 125 };
+  const hint = [230, 412, 284, 486];
+  const first = featureBox(crop, hint);
+  const choices = narrowerBoxes(crop, hint, 5).map((b) => featureBox(crop, b));
+  assert.deepEqual(choices, [
+    { ...first, w: 5 },
+    { ...first, x: first.x + first.w - 5, w: 5 },
+  ]);
+  assert.deepEqual(narrowerBoxes(crop, hint, first.w), []);
+  assert.deepEqual(narrowerBoxes({ ...crop, w: 4000 }, hint, 5), []);
+});
+
+test('a bright centre between supported rows gets a position diagnostic, not a request to shrink again', () => {
+  const image = raster(12, 8, (x, y) =>
+    x >= 4 && x <= 8 && y >= 2 && y <= 6 && y !== 4 ? gaze : [242, 241, 226, 255],
+  );
+  const white = { x: 0, y: 0, w: 12, h: 8, texture: image, name: 'sclera' };
+  assert.throws(
+    () => irisLayers(image, white, { x: 4, y: 2, w: 5, h: 5 }, 'R'),
+    (e) =>
+      e instanceof EyeSelectionIssue &&
+      e.target === 'iris' &&
+      e.maxWidth === undefined &&
+      /中心不在/.test(e.message),
+  );
 });
 
 test('both views keep real off-center iris ink, the sclera under every pupil pixel and the original reflection', () => {
