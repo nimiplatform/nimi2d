@@ -2161,16 +2161,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     input('compare').parentElement!.hidden = false;
     input('compare').disabled = false;
   }
-  button('newTake').onclick = () => {
-    const record = production?.current;
-    if (!record || record.id !== runs.value || jobAbort || !selectedPNG || record.waiting || record.painting)
-      return;
-    fresh = false;
-    startBrief(selectedPNG);
-    const intent = el<HTMLTextAreaElement>('intent');
-    intent.focus();
-    intent.select();
-  };
+  button('newTake').onclick = () =>
+    void run(async () => {
+      const owner = production;
+      if (!owner || jobAbort || owner.current.waiting || owner.current.painting) return;
+      const { id, name } = owner.current;
+      const source = await owner.source();
+      if (owner !== production || id !== runs.value || jobAbort || lifetime.signal.aborted) return;
+      fresh = false;
+      startBrief(new File([source], name + '.png', { type: 'image/png' }));
+      const intent = el<HTMLTextAreaElement>('intent');
+      intent.focus();
+      intent.select();
+    });
   button('chooseGuide').onclick = () => input('guide').click();
   input('guide').onchange = () => {
     const file = input('guide').files?.[0];
@@ -2355,7 +2358,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('allowance').hidden = el('autoChoice').hidden = button('verify').hidden = true;
     input('auto').checked = false;
     button('choosePNG').textContent = '换原画，另开制作';
-    button('newTake').hidden = !selectedPNG || r.waiting || !!r.painting;
+    selectedPNG = undefined;
+    button('newTake').hidden = r.waiting || !!r.painting;
     resumeOption(r);
   }
   function resumeOption(r: Receipt) {
@@ -2387,6 +2391,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const s = await scope();
     const record = await Production.read(s, id, showReceipt);
     const [work, source] = await Promise.all([record.draft(), record.source()]);
+    // The author may reopen an automatically saved take via the production
+    // history. Only that exact revision can be used for the next saved edit.
+    if (work && record.current.candidate) {
+      const path = projects + work.doc.id + '.nrig';
+      const entry = (await new Archive(s.client.storage.assets).list(path)).find(
+        (a) => a.relativePath === path,
+      );
+      if (entry?.sha256 === record.current.candidate.digest) {
+        work.digest = entry.sha256;
+        work.saved = work.doc.revision;
+      }
+    }
     const selection =
       work && record.current.needsFace && !record.current.partition && !current
         ? await portraitPreview(record, work, await decodeCanvas(source), await previousSelection(record))
@@ -2420,7 +2436,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearFilm();
     production = record;
     previousRun = record.current.id;
-    selectedPNG = new File([source], record.current.name + '.png', { type: 'image/png' });
     if (reference) URL.revokeObjectURL(reference);
     reference = URL.createObjectURL(source);
     for (const k of ['comparison', 'preview']) el<HTMLImageElement>(k).src = reference;
@@ -2681,17 +2696,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (prior && !seed && (smallMap || extension || prior.current.status === 'review')) {
         await active.update({ ...extension, ...(smallMap ? { smallMap: true } : {}), status: 'paused' });
       }
-      const work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
+      let work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
       if (signal.aborted) return;
-      offer(work, active);
       if (work && canShow() && active.current.status === 'ready' && !paused) {
-        const saved = await save(s, work, canShow);
-        if (saved.saved && canShow()) {
-          display(saved, true);
-          offer(undefined);
-          status('已保存「' + saved.doc.name + '」。播放看看效果。');
-        }
+        job('正在保存初稿…');
+        work = await save(s, work, canShow);
+        if (lifetime.signal.aborted) return;
       }
+      // Never offer an editable copy without its pending local write receipt.
+      if (work?.digest && canShow() && active.current.status === 'ready' && !paused) {
+        artwork.set(work.original, () => active.source());
+        display(work, true);
+        status('已保存「' + work.doc.name + '」。播放看看效果。');
+      } else offer(work, active);
       outcome(active.current);
     } catch (error) {
       if (lifetime.signal.aborted) return;
