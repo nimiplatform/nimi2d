@@ -249,6 +249,20 @@ test('a closed drawing keeps its own stroke while the accepted opening supplies 
   assert.throws(() => openedEyeLayers(closed, open, { ...lid, y: box.y + box.h }, box, 'L'), /错位/);
 });
 
+test('an already traced side aperture can be taller than its visible width without inventing pigment', () => {
+  for (const [w, h] of [[12, 14], [14, 20], [24, 36]]) {
+    const opening = { name: 'eye_L_sclera', x: 0, y: 0, w, h, texture: raster(w, h, () => glint) };
+    const hint = { x: w / 2 - 2, y: 3, w: 5, h: h - 6 };
+    const paint = raster(w, h, (x, y) => x >= hint.x && x < hint.x + hint.w && y >= 3 && y < h - 3 ? gaze : glint);
+    const [white, pupil] = irisLayers(paint, opening, hint, 'L');
+    assert.ok(pupil.w < white.w);
+    scan(pupil, (_x, _y, color) => assert.deepEqual(color, gaze));
+    assert.throws(() => irisLayers(opening.texture, opening, hint, 'L'), /明暗对比/);
+    assert.throws(() => irisLayers(paint, opening, { ...hint, w }, 'L'), /允许的虹膜宽度/);
+    assert.throws(() => eyeLayers(paint, opening, 'L'), /宽度不能小于高度/);
+  }
+});
+
 test('a local iris selection reuses real ink, respects the opening and cannot generate a reflection', () => {
   for (const lit of [false, true]) {
     const source = eye(25, lit);

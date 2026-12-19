@@ -22,7 +22,8 @@ export class EyeSelectionIssue extends Error {
 
 const luminance = (data: Uint8ClampedArray, i: number) => (data[i] + 2 * data[i + 1] + data[i + 2]) >> 2;
 
-function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
+function pigment(source: HTMLCanvasElement, box: Box, region: 'eye' | 'aperture' | 'mouth') {
+  const eye = region !== 'mouth';
   const x = Math.floor(box.x),
     y = Math.floor(box.y),
     w = Math.ceil(box.x + box.w) - x,
@@ -36,10 +37,14 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
     y + h > source.height
   )
     throw new Error(message);
-  if (w < minFeature.w || h < minFeature.h || w < h) {
+  // The horizontal trace needs both corners. Its already clipped aperture
+  // is a mask for iris sampling, not a second window for tracing a lash.
+  if (w < minFeature.w || h < minFeature.h || (region !== 'aperture' && w < h)) {
     if (!eye) throw new Error(message);
+    const size = `眼孔实际宽 ${w}、高 ${h} 像素。需要至少 ${minFeature.w} × ${minFeature.h} 像素`;
+    if (region === 'aperture') throw new EyeSelectionIssue('分离睫缘后，' + size + '。', 'iris');
     throw new EyeSelectionIssue(
-      `眼孔实际宽 ${w}、高 ${h} 像素。需要至少 ${minFeature.w} × ${minFeature.h} 像素，宽度不能小于高度。请保留两侧眼角。`,
+      size + '，宽度不能小于高度。请保留两侧眼角。',
     );
   }
   const { data } = source.getContext('2d')!.getImageData(x, y, w, h);
@@ -69,6 +74,7 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const range = high - low;
   if (!n || range < 24) {
     if (!eye) throw new Error(message);
+    if (region === 'aperture') throw new EyeSelectionIssue('分离睫缘后，眼孔缺少明暗对比。请核对瞳色和眼白。', 'iris');
     throw new EyeSelectionIssue('眼孔缺少明暗对比。请检查是否能同时看见睫缘和眼白。');
   }
   const at = (u: number, v: number) => luma[v * w + u];
@@ -105,7 +111,7 @@ function trace(w: number, h: number, penalty: (x: number, y: number) => number, 
 }
 
 function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
-  const c = pigment(source, box, eye);
+  const c = pigment(source, box, eye ? 'eye' : 'mouth');
   const { w, h, data, at, low, range } = c;
   const message = eye ? missingEye : missingMouth;
   // Trace one continuous line of dark ink across the crop. A pupil, wrinkle
@@ -307,13 +313,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
   )
     throw new Error(missingEye);
   const { data: original } = pixels(texture);
-  let c;
-  try {
-    c = pigment(source, aperture, true);
-  } catch (error) {
-    if (!(error instanceof EyeSelectionIssue)) throw error;
-    throw new EyeSelectionIssue('分离睫缘后，' + error.message, 'iris');
-  }
+  const c = pigment(source, aperture, 'aperture');
   const maxWidth = Math.floor(w * 0.65);
   if (hint.w < 2 || hint.h < 2 || hint.w > maxWidth)
     throw new EyeSelectionIssue(
