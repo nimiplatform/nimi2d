@@ -46,7 +46,11 @@ async function session() {
   const assets = {
     async list({ prefix }: { prefix: string }) {
       return {
-        assets: await Promise.all([...files.keys()].filter((path) => path.startsWith(prefix)).map(info)),
+        assets: await Promise.all(
+          [...files.keys()]
+            .filter((path) => !prefix || path === prefix || (prefix.endsWith('/') && path.startsWith(prefix)))
+            .map(info),
+        ),
       };
     },
     async read({ relativePath }: { relativePath: string }) {

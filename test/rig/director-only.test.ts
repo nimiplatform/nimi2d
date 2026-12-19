@@ -151,7 +151,7 @@ function local() {
     async list({ prefix }: { prefix: string }) {
       return {
         assets: [...files.keys()]
-          .filter((p) => p.startsWith(prefix))
+          .filter((p) => !prefix || p === prefix || (prefix.endsWith('/') && p.startsWith(prefix)))
           .map((relativePath) => ({ relativePath, updatedAt: '2026' })),
       };
     },

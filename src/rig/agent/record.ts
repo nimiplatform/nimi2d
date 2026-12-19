@@ -611,12 +611,12 @@ export class Production {
     try {
       // An interruption can leave a complete take just before the index
       // update. Never overwrite such an unconfirmed revision.
-      const prefix = base(this.current.id) + 'take-';
-      const saved = await this.archive.list(prefix);
-      const names = new Set(saved.map((a) => a.relativePath));
-      while (names.has(prefix + number + '.nrig')) number++;
+      // An asset lookup without a trailing slash matches one exact path.
+      // Probe that path without paging through the production journal.
+      const path = () => base(this.current.id) + 'take-' + number + '.nrig';
+      while ((await this.archive.list(path())).length) number++;
       const digest = await this.archive.write(
-        prefix + number + '.nrig',
+        path(),
         bytes,
         undefined,
         undefined,
