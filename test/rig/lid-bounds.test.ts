@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   behindFeatures,
   checkLids,
+  checkOpening,
   eyeOpeningMask,
   featureBox,
   featureEdits,
@@ -442,8 +443,12 @@ test('eye completion cannot change the approved cover, its box or the hidden iri
   for (const left of [110, 125]) {
     // Both marks exceed the approved bounds. Only the first reaches a new pixel.
     const outer = { ...request, viewerLeft: [210, left, 499, 499] };
+    const prior = checkOpening(work, src, src, outer, selection);
+    assert.equal(prior?.eligible, false);
     await assert.rejects(openEyeEdits(work, src, src, outer, selection), (error) => {
       assert.ok(error instanceof SelectionProblem);
+      assert.equal(prior?.message, error.message);
+      assert.deepEqual(prior?.evidence, error.lidEvidence);
       if (left === 125) assert.equal(error.lidEvidence, undefined);
       else {
         assert.equal(error.lidEvidence?.part, 'selection');

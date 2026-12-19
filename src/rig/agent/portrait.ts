@@ -502,13 +502,13 @@ function closedJaw(work: Active, face: Layer, parts: Piece[], lip: Box) {
   return { face };
 }
 
-export async function openEyeEdits(
+function openingParts(
   work: Active,
   source: HTMLCanvasElement,
   opened: HTMLCanvasElement,
   marks: Marks,
   authorized: ClosedEyeMarks,
-): Promise<Operation[]> {
+) {
   if (opened.width !== source.width || opened.height !== source.height || !selection.safeParse(marks).success)
     throw new SelectionProblem('请使用同一画幅的睁眼图，并在同一面部特写上框选眼口。');
   const hidden = authorized.covered?.side;
@@ -529,6 +529,7 @@ export async function openEyeEdits(
   }
   for (const { area, side, lid, check } of regions) {
     const eye = side === 'R' ? 'viewerLeft' : 'viewerRight';
+    const name = side === 'R' ? '画面左眼' : '画面右眼';
     const box = featureBox(crop, marks[eye]);
     const iris = side === 'R' ? marks.viewerLeftIris : marks.viewerRightIris;
     const within = ([t, l, b, r]: number[]) => {
@@ -549,13 +550,13 @@ export async function openEyeEdits(
       parts.push(...assertEyeOwnership(work, layers));
     } catch (error) {
       if (error instanceof EyeOwnershipIssue)
-        throw new SelectionProblem(eye + ' ' + error.message, undefined, error);
+        throw new SelectionProblem(name + ' · ' + error.message, undefined, error);
       if (!(
         error instanceof EyeSelectionIssue ||
         (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
       ))
         throw error;
-      throw new SelectionProblem(eye + ' ' + error.message);
+      throw new SelectionProblem(name + ' · ' + error.message);
     }
   }
   const binding = work.figure.structure.bindings;
@@ -573,6 +574,40 @@ export async function openEyeEdits(
   const map = work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
   const base = refillFace(layer, original, [], parts, repaired, map, true);
   const settings = binding.get(layer.id)!;
+  return { base, layer, parts, cover, settings };
+}
+
+// Reopening a study can check the last selection against the saved drawing.
+// Never write layers, alter the authorized area or request a new image here.
+export function checkOpening(
+  work: Active,
+  source: HTMLCanvasElement,
+  opened: HTMLCanvasElement,
+  marks: Partial<Marks> | undefined,
+  authorized: ClosedEyeMarks,
+) {
+  const parsed = selection.safeParse(marks);
+  if (!parsed.success) return;
+  try {
+    openingParts(work, source, opened, parsed.data, authorized);
+    return { eligible: true, message: '上次的选区可用于分层，尚未应用。' };
+  } catch (error) {
+    if (error instanceof SelectionProblem)
+      return { eligible: false, message: error.message, evidence: error.lidEvidence };
+    if (error instanceof Error && error.message.startsWith('无法找到完整唇线'))
+      return { eligible: false, message: error.message };
+    return { eligible: false, message: '未能核对上次的眼口选区。' };
+  }
+}
+
+export async function openEyeEdits(
+  work: Active,
+  source: HTMLCanvasElement,
+  opened: HTMLCanvasElement,
+  marks: Marks,
+  authorized: ClosedEyeMarks,
+): Promise<Operation[]> {
+  const { base, layer, parts, cover, settings } = openingParts(work, source, opened, marks, authorized);
   const edits = [
     await makeRedraw(base, layer, cover ? { ...settings, coveredEye: cover } : settings, true, true),
   ];

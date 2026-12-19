@@ -1,7 +1,7 @@
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { savedDrawing } from '../illustrate';
 import type { Active } from '../project';
-import { eyeOpeningMask, faceDetail, faceOf, faceWindow, type ClosedEyeMarks, type Marks } from './portrait';
+import { checkOpening, eyeOpeningMask, faceDetail, faceOf, faceWindow, type ClosedEyeMarks, type Marks } from './portrait';
 import type { Production } from './record';
 
 // Use the same crop for both the submitted mask and the local extraction.
@@ -109,7 +109,9 @@ export async function portraitPreview(
     return view;
   }
   const { eyes } = job.current.opening;
-  const view = await faceDetail(work, await readOpening(job, work, source), marks ?? eyes, source);
+  const opened = await readOpening(job, work, source);
+  const view = await faceDetail(work, opened, marks ?? eyes, source);
+  view.text.lidCheck = checkOpening(work, source, opened, marks, eyes);
   view.text.focus =
     'Open-eye proposal. If it preserves this face, use mark_features on the visible lids, irises and original lips. ' +
     (eyes.covered ? 'Copy covered and the hidden box unchanged. Do not mark a hidden iris. ' : '') +

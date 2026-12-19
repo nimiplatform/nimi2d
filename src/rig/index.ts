@@ -2804,7 +2804,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (details.hidden) details.querySelector('summary')!.textContent = '查看眼框检查';
       details.hidden = false;
       const row = document.createElement('li');
-      row.textContent = '上次眼框 · ' + check.message;
+      row.textContent = (r.opening ? '睁眼试稿 · ' : '上次眼框 · ') + check.message;
       el('jobFindings').prepend(row);
     }
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
