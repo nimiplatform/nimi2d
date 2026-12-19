@@ -1,3 +1,4 @@
+import { addedBackdrop } from '../backdrop';
 import { pack } from '../document';
 import { motionDefaults } from './requirements';
 import { revise, type Active } from '../project';
@@ -407,8 +408,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       (op) => op.kind === 'redraw' && !op.keepShade && appearance(c, op.layer).masks.length,
     );
     let blocked: string | undefined;
+    const backdrop = added.some((id) => addedBackdrop(proposed, id));
     if (added.some((id) => c.bindings.has(id)))
       blocked = '这个位置已有另一张新图层，请基于当前版本重新修改。';
+    // A full sheet behind the previous anchor can cover a newly moved layer.
+    else if (backdrop && c.order[0] !== a.order[0])
+      blocked = '底层已经改变，请按现在的画面重新放入背景。';
     else if ([...ids, ...drivers, ...anchors].some((id) => a.bindings.has(id) && missing(id)))
       blocked = '原来的图层已不在当前版本，请先恢复它。';
     else if (added.some((id) => occupied(id, b.bindings.get(id)!))) blocked = inUse;
@@ -430,6 +435,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
           bindingLabel(binding, 'grip', name);
       else if (binding.follow) label = name(id) + ' · 跟随' + name(binding.follow);
       else if (b.additions.get(id)?.scenePiece) label = name(id) + ' · 静物';
+      else if (backdrop) label = name(id);
     }
     if (
       take({
@@ -470,6 +476,16 @@ export async function applyChoices(
   const { edits } = plan(base, proposed, current, new Set(selected));
   if (!edits.length) return current;
   const result = await revise(current, edits);
+  // An independently unchecked stacking change can leave the old anchor
+  // above a character layer, even with no concurrent edit by the author.
+  for (const op of edits)
+    if (
+      op.kind === 'redraw' &&
+      op.insert &&
+      op.layer !== result.figure.structure.order[0] &&
+      addedBackdrop(result, op.layer)
+    )
+      throw new Error('这组修改会让背景挡住角色，请一并核对画序。');
   const issue = result.figure.issues.find((issue) => !current.figure.issues.includes(issue));
   if (issue) throw new Error(issue);
   for (const [id, count] of result.figure.missedMasks) {

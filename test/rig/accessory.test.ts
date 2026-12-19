@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
-import { addAccessory } from '../../src/rig/backdrop';
+import { addAccessory, addBackdrop, hasBackdrop } from '../../src/rig/backdrop';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { pixels } from '../../src/rig/artwork';
 import { buildRevision, revise } from '../../src/rig/project';
@@ -126,6 +126,44 @@ const at = (f: Figure, id: string, t: number) => {
   const p = f.parts.find((p) => p.layer.id === id)!;
   return poseMesh(p.mesh, p.layer, p.joint, sample(f.structure.motion, t), 0);
 };
+test('the author can restore a separate background without disturbing later motion edits', async () => {
+  const { work, source } = await setup();
+  const before = pixels(source).data;
+  const next = await addBackdrop(work, source);
+  assert.equal(hasBackdrop(work), false);
+  assert.equal(hasBackdrop(next), true);
+  await assert.rejects(addBackdrop(next, source), /已有背景/);
+  const timed = await revise(work, [
+    { kind: 'motion', motion: { ...work.figure.structure.motion, blinkMs: 230 } },
+  ]);
+  const [scene] = propose(work, next, timed).choices;
+  assert.equal(scene.label, '原画背景');
+  assert.equal(scene.conflict, false);
+  const accepted = await applyChoices(work, next, timed, [scene.id]);
+  assert.deepEqual(accepted.figure.structure.motion, timed.figure.structure.motion);
+  assert.deepEqual(accepted.figure.structure.order, ['p2', 'p0', 'p1']);
+  for (const id of ['p0', 'p1'])
+    assert.deepEqual(at(accepted.figure, id, 1460), at(timed.figure, id, 1460));
+  assert.deepEqual(at(accepted.figure, 'p2', 0), at(accepted.figure, 'p2', 1460));
+  const saved = await unpack(pack(accepted));
+  const textures = await readRedraws(work.page, saved.doc.past);
+  const undo = edit(saved.doc, 'undo');
+  const prior = buildRevision(work.original, undo.past, textures);
+  assert.deepEqual(prior.structure.order, timed.figure.structure.order);
+  const reopened = buildRevision(work.original, edit(undo, 'redo').past, textures);
+  assert.deepEqual(reopened.structure.order, accepted.figure.structure.order);
+  assert.deepEqual(reopened.structure.motion, timed.figure.structure.motion);
+  assert.deepEqual(pixels(source).data, before);
+  const rearranged = await revise(work, [{ kind: 'stack', layer: 'p0', inFrontOf: 'p1' }]);
+  await assert.rejects(applyChoices(work, next, rearranged, [scene.id]), /底层/);
+  // The proposal may itself have moved the old bottom before adding the scene.
+  const both = await addBackdrop(rearranged, source);
+  await assert.rejects(applyChoices(work, both, work, [scene.id]), /画序/);
+  const all = propose(work, both, work).choices.map((c) => c.id);
+  const kept = await applyChoices(work, both, work, all);
+  assert.deepEqual(kept.figure.structure.order, ['p2', 'p1', 'p0']);
+});
+
 test('a one-pixel hollow frame follows the face without duplicating visible skin', async () => {
   const { work, source } = await setup();
   const original = pack(work);

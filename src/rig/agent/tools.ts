@@ -13,7 +13,7 @@ import { irisComparison, reviewIrises } from '../iris-review';
 import { edit } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
-import { addAccessory, addScenePiece } from '../backdrop';
+import { addAccessory, addBackdrop, addScenePiece } from '../backdrop';
 import {
   type Operation,
   type Point,
@@ -30,7 +30,7 @@ import { takeChecks, tryDelivery } from './assessment';
 import { compareDelivery } from './take-comparison';
 import { breezeSites, canBreeze } from '../breeze';
 import { blinkTiming, duration, motion as motionSpec } from '../rig';
-import { LockedCurve, motionValues } from './requirements';
+import { authorIntent, LockedCurve, motionValues } from './requirements';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
 import type { ExposedArea } from '../visibility';
@@ -87,6 +87,21 @@ const drawingTools = new Set(['draw_layers', 'separate_ink', 'paint_open_eyes', 
 
 function matchesIllustrator(job: Production, choice: Choice) {
   return job.current.illustrator === choice.provider && job.current.illustrationRevision === choice.revision;
+}
+
+function canRestoreScene(job: Production) {
+  const r = job.current;
+  return (
+    job.canRestoreBackdrop &&
+    !!r.candidate?.fitted &&
+    job.revealed?.digest === r.candidate.digest &&
+    !r.restoreOnly &&
+    !r.eyesOnly &&
+    !r.painting &&
+    !r.partition &&
+    !r.needsFace &&
+    !job.unbound.length
+  );
 }
 
 export function available(job: Production, name: string, choice?: Choice) {
@@ -233,6 +248,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'preview_spill')
     return remaining >= 4 && !r.guide && r.candidate.fitted && job.revealed?.digest === r.candidate.digest;
   if (name === 'patch_layer') return remaining >= 4;
+  if (name === 'restore_backdrop') return remaining >= 4 && canRestoreScene(job);
   if (name === 'extract_prop')
     return (
       remaining >= 4 &&
@@ -1716,6 +1732,36 @@ export function productionTools(
           : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
     };
   }
+  const backdrop = defineTool({
+    name: 'restore_backdrop',
+    description:
+      'Only when the artist explicitly asks to bring back the full original setting. Preview the original PNG behind the character as a separate still layer. Hidden areas are estimated locally. Check the whole frame and moving edges before keep_patch. For just one prop use extract_prop. No drawing call.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      request: str({
+        minLength: 1,
+        description: 'Exact words asking for the full setting from the artist in this exchange.',
+      }),
+    }),
+    execute: ({ take: version, request }, api) =>
+      act(api.taskId, '对照原画背景', async () => {
+        const { candidate, maxCalls, calls, intent, editBase } = job.current;
+        if (!canRestoreScene(job) || candidate?.number !== version || maxCalls - calls < 3)
+          throw new ToolProblem('请先核对当前画面及原画。需要留出采用、试放和检查的步骤。');
+        const quote = request.trim();
+        if (!quote || !authorIntent(intent, editBase?.dialogue).includes(quote))
+          throw new ToolProblem('只有作者明确要求恢复整幅原画背景时才可使用，请引用本轮作者原话。');
+        const base = await current();
+        job.paintReview = undefined;
+        let proposed;
+        try {
+          proposed = await addBackdrop(base, source);
+        } catch (error) {
+          throw new ToolProblem(error instanceof Error ? error.message : '无法补回原画背景。');
+        }
+        return comparePatch(api.taskId, proposed.figure.structure.order[0], base, proposed, true, '恢复背景');
+      }),
+  });
   const prop = defineTool({
     name: 'extract_prop',
     description:
@@ -2387,6 +2433,7 @@ export function productionTools(
         split,
         paint,
         trail,
+        backdrop,
         prop,
         recover,
         keep,

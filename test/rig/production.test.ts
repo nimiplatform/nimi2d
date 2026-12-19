@@ -346,6 +346,85 @@ test('a moving object can use a verified paired source without a background perm
   assert.deepEqual(submits, []);
 });
 
+test('restore the whole scene only from a verified original, with time to preview and inspect the result', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  work.doc.kind = 'psd';
+  const name = 'restore_backdrop';
+  const request = '原画里的背景也想要';
+  const reveal = () => {
+    job.unbound = [];
+    job.revealed = { digest: job.current.candidate!.digest, masks: new Map(), areas: [] };
+  };
+  await job.checkpoint(work, true);
+  reveal();
+  assert.equal(available(job, name), false);
+  const local = { ...work, ...(await unpack(await job.takeBytes())) };
+  await job.update({ intent: request });
+  const editing = {
+    stageReference: false,
+    at: 420,
+    project: local.doc.id,
+    dialogue: [{ request: '保持原来的笑容', response: '上次的提示' }],
+  };
+  await job.checkpoint(local, true, { editing });
+  assert.equal(available(job, name), false, 'the new version has not been seen yet');
+  reveal();
+  assert.ok(available(job, name));
+  const take = job.current.candidate!.number;
+  const send = (task: number, args: object) => invoke(job, choice, task, name, args);
+  const wrong = await send(60, { request: '上次的提示', take });
+  assert.ok(wrong.isError);
+  assert.match(JSON.stringify(wrong.output), /作者/);
+  const stale = await send(61, { request, take: take + 1 });
+  assert.ok(stale.isError);
+  // The selected director can use this tool without an illustrator. The
+  // local compositor refuses a different canvas before touching any ink.
+  job.draft = async () => local;
+  const scene = productionTools(job, { ...source, width: 49 }, undefined, job.scope.signal, noop, () => false)
+    .snapshot()
+    .tools()
+    .find((t) => t.tool.name === name)!.tool;
+  const mismatch = await scene.execute(
+    { request, take },
+    { taskId: 62 } as ToolExecutionApi,
+    BACKGROUND_CONTEXT,
+  );
+  assert.ok(mismatch.isError);
+  assert.match(JSON.stringify(mismatch.output), /画幅/);
+  assert.equal(job.current.candidate!.number, take);
+  for (const input of [
+    await importProject(pack(local)),
+    { ...local, sourceLink: { ...local.sourceLink!, original: 'b'.repeat(64) } },
+    { ...local, sourceLink: { ...local.sourceLink!, digest: 'sha256:' + 'c'.repeat(64) } },
+  ]) {
+    job.inspect({ ...local, sourceLink: undefined, ...input });
+    reveal();
+    assert.equal(available(job, name), false);
+  }
+  const paired = await keepReference(
+    job.scope,
+    { ...work, doc: { ...work.doc, generated: false } },
+    () => job.source(),
+  );
+  job.inspect(paired);
+  reveal();
+  assert.ok(available(job, name), 'a matched illustration can also be paired by the author');
+  await job.update({ calls: job.current.maxCalls - 4 });
+  assert.ok(available(job, name));
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, name), false);
+  await job.update({ calls: job.current.maxCalls - 2 });
+  assert.ok((await send(63, { request, take })).isError);
+  await job.update({ calls: 1 });
+  await job.checkpoint(local, true, { editing: { ...editing, stageReference: true } });
+  reveal();
+  assert.equal(available(job, name), false);
+  assert.ok((await send(64, { request, take: job.current.candidate!.number })).isError);
+  assert.equal(job.paintReview, undefined);
+  assert.deepEqual(submits, []);
+});
+
 test('failure to find a pending drawing leaves its request intact and never resubmits', async () => {
   const { job, choice, jobs, submits, reopen } = await session();
   const paint = (x: Production) => draw(x, 41, source, choice, plan, x.scope.signal, noop);

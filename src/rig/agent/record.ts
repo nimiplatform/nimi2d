@@ -10,6 +10,7 @@ import { pack, unpack, withoutReview } from '../document';
 import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
+import { hasBackdrop } from '../backdrop';
 import { dialogue, unbound } from '../rig';
 import { authorIntent, changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
@@ -281,8 +282,15 @@ export class Production {
   canGrip = false;
   canExtractProp = false;
   canExtractAccessory = false;
+  canRestoreBackdrop = false;
   inspect(work: Active) {
     this.canExtractAccessory = work.doc.kind === 'psd' && !this.current.editBase?.stageReference;
+    this.canRestoreBackdrop =
+      this.canExtractAccessory &&
+      this.current.editBase?.original === work.doc.original &&
+      work.sourceLink?.original === work.doc.original &&
+      work.sourceLink.digest === this.current.source &&
+      !hasBackdrop(work);
     this.canExtractProp =
       this.canExtractAccessory &&
       work.doc.generated === true &&

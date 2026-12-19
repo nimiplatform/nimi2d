@@ -121,7 +121,11 @@ export async function previewPaint(
       // A newly recovered object starts on a transparent layer. The
       // composite comparison still includes the actual prior take.
       const added = candidate.structure.additions.get(layer);
-      if (figure === current && (added?.scenePiece || added?.accessory))
+      if (
+        figure === current &&
+        added?.insert?.position === 'back' &&
+        (added.settings.role === 'stationary' || added.accessory)
+      )
         return ctx.getImageData(0, 0, w, h);
       throw new Error('无法找到修补图层。');
     }

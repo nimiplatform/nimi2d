@@ -12,13 +12,18 @@ function opaque(data: Uint8ClampedArray) {
   return true;
 }
 
-export function hasBackdrop({ page: { w, h }, figure, textures }: Active) {
-  // A later touch-up or rebind does not erase an accepted background.
-  for (const { settings, bounds, digest, insert } of figure.structure.additions.values()) {
-    if (settings.role !== 'stationary' || insert?.position !== 'back') continue;
-    const [x, y, width, height] = bounds;
-    if (!x && !y && width === w && height === h && opaque(pixels(textures.get(digest)!).data)) return true;
-  }
+// A later touch-up or rebind does not erase an accepted background.
+export function addedBackdrop({ page, figure, textures }: Active, id: string) {
+  const added = figure.structure.additions.get(id);
+  if (added?.settings.role !== 'stationary' || added.insert?.position !== 'back') return false;
+  const [x, y, w, h] = added.bounds;
+  return !x && !y && w === page.w && h === page.h && opaque(pixels(textures.get(added.digest)!).data);
+}
+
+export function hasBackdrop(work: Active) {
+  const { page, figure } = work;
+  const { w, h } = page;
+  for (const id of figure.structure.additions.keys()) if (addedBackdrop(work, id)) return true;
   return figure.parts.some(
     ({ layer, joint }) =>
       joint.role === 'stationary' &&
