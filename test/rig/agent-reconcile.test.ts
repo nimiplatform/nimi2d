@@ -5,6 +5,7 @@ import { considered, directionContext, markAccepted, pastDirections } from '../.
 import type { Receipt } from '../../src/rig/agent/record';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
 import { revise, buildRevision, type Active } from '../../src/rig/project';
+import { gripBinding } from '../../src/rig/grip';
 import { buildFigure } from '../../src/rig/stage';
 import {
   poseMesh,
@@ -16,6 +17,7 @@ import {
   type Binding,
   type Operation,
   type FlexPin,
+  type Redraw,
 } from '../../src/rig/rig';
 
 function layer(id: string, name: string, x: number, y: number, w: number, h: number): Layer {
@@ -251,4 +253,115 @@ test('a tint applies once over an existing mask and cannot miss its selection or
   assert.match(ink.blocked!, /调色/);
   await assert.rejects(applyChoices(base, broken, author, [ink.id]), /调色/);
   await assert.rejects(applyChoices(base, broken, base, [ink.id]), /损坏/);
+});
+
+test('review a new support with its hand and cuff, independently of the original back layer', async (t) => {
+  Object.assign(globalThis, {
+    document: { createElement: () => ({ getContext: () => ({ putImageData() {} }) }) },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'document');
+  });
+  const art = { ...page, layers: [...page.layers, layer('p5', '手套', 30, 123, 42, 39)] };
+  const original = buildFigure(art, structure(art, []));
+  const base = await revise(
+    {
+      ...(await start(Uint8Array.of(8, 9), '桌边', 'psd')),
+      original,
+      figure: original,
+      basis: original.basis,
+      page: art,
+      textures: new Map(),
+    },
+    [bind('p4', { role: 'stationary' }), bind('p5', { role: 'fixed', follow: 'p2' })],
+  );
+  const added: Redraw = {
+    kind: 'redraw',
+    layer: 'p6',
+    sourceName: '柜台',
+    generated: true,
+    scenePiece: true,
+    settings: { role: 'stationary' },
+    keepShade: true,
+    insert: { anchor: 'p0', position: 'back' },
+    bounds: [22, 147, 57, 30],
+    digest: 'e'.repeat(64),
+    png: 'AQID',
+  };
+  const textures = new Map([[added.digest, layer('p6', '柜台', ...added.bounds).texture]]);
+  const proposed = (changes: Operation[]) => {
+    const doc = edit(draft(base).doc, { kind: 'group', changes: [added, ...changes] });
+    const figure = buildRevision(original, doc.past, textures);
+    return { ...base, doc, figure, page: figure.page, textures };
+  };
+  const timing = motion(base, { blinkMs: 220 });
+  const pairs = [{ hand: 'p5', cuff: 'p2' }];
+  const grip = gripBinding(proposed([timing]).figure, added.layer, pairs);
+  const repair = { ...added, settings: grip, insert: undefined, scenePiece: undefined };
+  const next = proposed([bind(added.layer, grip), repair, timing]);
+  assert.deepEqual(next.figure.issues, base.figure.issues);
+  const item = (w: Active) => propose(base, next, w).choices.find((c) => c.id.startsWith('art.'))!;
+  const slot = item(base);
+  assert.doesNotMatch(slot.label, /face/);
+  assert.match(slot.label, /柜台.*支撑.*手套.*arm_R/);
+  const withTint = proposed([
+    bind(added.layer, grip),
+    repair,
+    { kind: 'shade', stain: { layers: ['p0'], shade: 1.1 } },
+  ]);
+  const independent = propose(base, withTint, base).choices;
+  assert.equal(independent.length, 2);
+  assert.ok(independent.some((choice) => choice.id === slot.id));
+  const backdrop = independent.find((choice) => choice.id !== slot.id)!;
+  assert.match(backdrop.label, /face.*调色/);
+  const justTint = await applyChoices(base, withTint, base, [backdrop.id]);
+  assert.equal(justTint.figure.structure.additions.size, 0);
+  assert.equal(item(justTint).conflict, false);
+  const tint = (id: string) => revise(base, [{ kind: 'shade', stain: { layers: [id], shade: 0.7 } }]);
+  assert.equal(item(await tint('p0')).conflict, false);
+  assert.equal(item(await tint('p3')).conflict, false);
+  assert.equal(item(await tint('p2')).conflict, true);
+  assert.equal(item(await tint('p5')).conflict, true);
+  const arm = await revise(base, [motion(base, { arm: 0.2 })]);
+  assert.equal(item(arm).conflict, true);
+  assert.equal(item(await revise(base, [motion(base, { rightInward: 0.01 })])).conflict, true);
+  assert.equal(item(await revise(base, [motion(base, { leftInward: 0.01 })])).conflict, false);
+  const reordered = await revise(base, [{ kind: 'stack', layer: 'p0', inFrontOf: 'p1' }]);
+  assert.equal(item(reordered).conflict, true);
+  const altered = await revise(base, [bind('p5', { role: 'fixed', follow: 'p2', pivot: [0.1, 0.2] })]);
+  assert.ok(item(altered).conflict);
+  const partial = await applyChoices(base, next, altered, ['motion.blinkMs']);
+  assert.equal(partial.figure.structure.motion.blinkMs, 220);
+  assert.ok(!partial.figure.structure.additions.size);
+  assert.ok(item(partial).conflict);
+  assert.equal(item(next), undefined);
+  const busy = await revise(base, [bind('p4', gripBinding(base.figure, 'p4', pairs))]);
+  assert.ok(item(busy).blocked);
+  await assert.rejects(applyChoices(base, next, busy, [slot.id]), /支撑|握持/);
+  const previous = propose(base, busy, altered).choices[0];
+  assert.match(previous.label, /film.*支撑/);
+  assert.ok(previous.conflict);
+  assert.ok(!previous.blocked);
+  assert.equal(propose(base, busy, await tint('p0')).choices[0].conflict, false);
+  assert.equal(propose(base, busy, await tint('p4')).choices[0].conflict, true);
+  const kept = await applyChoices(base, busy, altered, [previous.id]);
+  assert.deepEqual(kept.figure.structure.bindings.get('p5'), altered.figure.structure.bindings.get('p5'));
+  assert.deepEqual(
+    kept.figure.structure.bindings.get('p4')?.grip,
+    busy.figure.structure.bindings.get('p4')?.grip,
+  );
+  const edited = await revise(next, [bind('p6', { role: 'stationary' })]);
+  assert.ok(item(edited).blocked);
+  const extra = {
+    ...added,
+    layer: 'p7',
+    sourceName: '椅子',
+    insert: { anchor: 'p6', position: 'back' as const },
+  };
+  const doc = edit(next.doc, extra);
+  const figure = buildRevision(original, doc.past, textures);
+  const later = { ...next, doc, figure, page: figure.page };
+  const [stale] = propose(next, later, base).choices;
+  assert.match(stale.blocked!, /图层/);
+  await assert.rejects(applyChoices(next, later, base, [stale.id]), /图层/);
 });

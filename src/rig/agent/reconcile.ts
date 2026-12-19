@@ -2,6 +2,7 @@ import { pack } from '../document';
 import { motionDefaults } from './requirements';
 import { revise, type Active } from '../project';
 import {
+  gripFor,
   operations,
   roles,
   type Binding,
@@ -113,7 +114,19 @@ function bindingLabel(b: Binding, key: keyof Binding, name: (id: string) => stri
 // A redraw carries a full binding snapshot. Its pixels, motion settings
 // and masks have different owners, even when stored in one edit.
 function paint(r?: Redraw) {
-  return r && [r.digest, r.bounds, r.insert, r.outlineFrom, r.fromSelection, r.keepGrid, r.jaw, r.accessory];
+  return (
+    r && [
+      r.digest,
+      r.bounds,
+      r.insert,
+      r.outlineFrom,
+      r.fromSelection,
+      r.keepGrid,
+      r.jaw,
+      r.accessory,
+      r.scenePiece,
+    ]
+  );
 }
 function appearance(s: Structure, id: string) {
   const grid = s.paintBases.get(id);
@@ -155,7 +168,7 @@ function references(b: Binding) {
 
 // Keep a cut and its replacement layers together. A later brush stroke
 // on one of those layers belongs to the same replay, in original order.
-function artwork(edits: Edit[], base: Structure) {
+function artwork(edits: Edit[], base: Structure, proposed: Structure) {
   const groups: { layers: Set<string>; edits: Operation[] }[] = [];
   const batches = edits.flatMap((edit) => {
     const all = [...operations([edit])];
@@ -185,10 +198,13 @@ function artwork(edits: Edit[], base: Structure) {
       layers.add(op.layer);
       if (op.kind === 'stack') for (const id of [op.inFrontOf, ...(op.together ?? [])]) layers.add(id);
       if (op.kind === 'redraw') {
-        // A recovered accessory follows the named body part. The original
-        // backmost layer just establishes depth, unless it too is new.
-        if (op.insert && (!op.accessory || !base.bindings.has(op.insert.anchor))) layers.add(op.insert.anchor);
-        if (op.accessory && op.settings.follow) layers.add(op.settings.follow);
+        // A depth anchor is not a paint target. Only a new anchor needs
+        // to be created in the same replay as the layer that uses it.
+        if (op.insert) {
+          if (!base.bindings.has(op.insert.anchor)) layers.add(op.insert.anchor);
+          for (const ref of references(proposed.bindings.get(op.layer)!))
+            if (!base.bindings.has(ref)) layers.add(ref);
+        }
         if (op.outlineFrom) layers.add(op.outlineFrom);
       }
     }
@@ -227,7 +243,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
   const a = base.figure.structure,
     b = proposed.figure.structure,
     c = current.figure.structure;
-  const names = new Map([...proposed.page.layers, ...current.page.layers].map((l) => [l.id, l.name]));
+  const names = new Map([...current.page.layers, ...proposed.page.layers].map((l) => [l.id, l.name]));
   const name = (id: string) => names.get(id) ?? '缺失图层';
   const choices: Choice[] = [];
   const take = (choice: Choice) => {
@@ -264,6 +280,28 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
   const bindings = new Map<string, Binding>();
   const missing = (id: string) =>
     !c.bindings.has(id) || !same(paint(c.additions.get(id)), paint(a.additions.get(id)));
+  const changedLayer = (id: string) =>
+    a.bindings.has(id) &&
+    (!same(a.bindings.get(id), c.bindings.get(id)) || !same(appearance(a, id), appearance(c, id)));
+  // Planting a wrist changes how that arm moves, even if the edit itself
+  // only adds a support. The opposite arm and facial timing stay independent.
+  const armChanged = (binding: Binding) =>
+    !!binding.grip &&
+    (a.motion.arm !== c.motion.arm ||
+      binding.grip.some(({ cuff }) => {
+        const arm = base.figure.parts.find((p) => p.layer.id === cuff);
+        if (!arm) return false;
+        const side = arm.joint.dir > 0 ? 'leftInward' : 'rightInward';
+        return (a.motion[side] ?? 0) !== (c.motion[side] ?? 0);
+      }));
+  const occupied = (item: string, binding: Binding) =>
+    binding.grip?.some(({ hand, cuff }) =>
+      [hand, cuff].some((layer) => {
+        const owner = gripFor(c, layer)?.item;
+        return owner && owner !== item && !same(a.bindings.get(owner)?.grip, c.bindings.get(owner)?.grip);
+      }),
+    );
+  const inUse = '手或袖口已用于另一处握持或支撑，请先核对现有绑定。';
   for (const [id, before] of a.bindings) {
     const target = b.bindings.get(id)!;
     if (same(before, target)) continue;
@@ -296,6 +334,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       const conflict =
         !now ||
         differs(now, before) ||
+        (linked && !!target.grip && (armChanged(target) || [id, ...refs].some(changedLayer))) ||
         authored.some(
           (op) =>
             (op.kind === 'bind' || op.kind === 'redraw') && op.layer === id && differs(op.settings, before),
@@ -303,12 +342,13 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       if (
         take({
           id: id + '.' + k,
-          label: name(id) + ' · ' + labels[k],
+          label: name(id) + ' · ' + (k === 'grip' && target.role === 'stationary' ? '支撑' : labels[k]),
           before: bindingLabel(before, k, name),
           current: now ? bindingLabel(now, k, name) : '图层已移除',
           proposed: bindingLabel(target, k, name),
           conflict,
           ...(absent && { blocked: '原来的图层已不在当前版本，请先恢复它。' }),
+          ...(linked && occupied(id, target) && { blocked: inUse }),
         })
       ) {
         for (const key of fields) {
@@ -320,17 +360,17 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     }
   }
   const chosen = new Set<Operation>();
-  for (const { layers, edits: ops } of artwork(changes, a)) {
+  for (const { layers, edits: ops } of artwork(changes, a, b)) {
     const ids = [...layers];
     const added = ids.filter((id) => !a.bindings.has(id));
-    const attached = added.flatMap((id) => {
-      const part = b.additions.get(id);
-      return part?.accessory && part.settings.follow ? [{ id, parent: part.settings.follow }] : [];
-    });
+    // The initial cut knows where to insert a new object. Its final
+    // binding knows what the object carries or supports after touch-ups.
+    const drivers = added.flatMap((id) => references(b.bindings.get(id)!));
+    const anchors = ops.flatMap((op) => (op.kind === 'redraw' && op.insert ? [op.insert.anchor] : []));
     const stacked = ops.flatMap((op) => (op.kind === 'stack' ? [op.layer, ...(op.together ?? [])] : []));
     const snapshot = (s: Structure) => ({
       paint: ids.map((id) => appearance(s, id)),
-      added: added.map((id) => s.bindings.get(id)),
+      added: added.map((id) => [paint(s.additions.get(id)), s.bindings.get(id)]),
       order: stacked.map((id) => s.order[s.order.indexOf(id) - 1]),
     });
     const before = snapshot(a),
@@ -339,6 +379,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     if (
       same(before, target) ||
       (same(now.order, target.order) &&
+        same(now.added, target.added) &&
         target.paint.every((item, i) => applied(before.paint[i], item, now.paint[i])))
     )
       continue;
@@ -350,20 +391,31 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     const replace = ops.some(
       (op) => op.kind === 'redraw' && !op.keepShade && appearance(c, op.layer).masks.length,
     );
-    const blocked = added.some((id) => c.bindings.has(id))
-      ? '这个位置已有另一张新图层，请基于当前版本重新修改。'
-      : ids.some((id) => a.bindings.has(id) && missing(id))
-        ? '原来的图层已不在当前版本，请先恢复它。'
-        : replace
-          ? '这次重绘会清除已有调色，请保留选区后重新修改。'
-          : undefined;
+    let blocked: string | undefined;
+    if (added.some((id) => c.bindings.has(id)))
+      blocked = '这个位置已有另一张新图层，请基于当前版本重新修改。';
+    else if ([...ids, ...drivers, ...anchors].some((id) => a.bindings.has(id) && missing(id)))
+      blocked = '原来的图层已不在当前版本，请先恢复它。';
+    else if (added.some((id) => occupied(id, b.bindings.get(id)!))) blocked = inUse;
+    else if (replace) blocked = '这次重绘会清除已有调色，请保留选区后重新修改。';
     const changed =
       !same(before, now) ||
-      attached.some(({ parent }) => !same(a.bindings.get(parent), c.bindings.get(parent)));
-    const label =
-      attached.length === 1 && ops.length === 1
-        ? name(attached[0].id) + ' · 跟随' + name(attached[0].parent)
-        : ids.map(name).join('、') + ' · ' + title;
+      drivers.some(changedLayer) ||
+      anchors.some((id) => a.order[0] === id && c.order[0] !== id) ||
+      added.some((id) => armChanged(b.bindings.get(id)!));
+    let label = ids.map(name).join('、') + ' · ' + title;
+    if (added.length === 1 && ids.length === 1) {
+      const id = added[0],
+        binding = b.bindings.get(id)!;
+      if (binding.grip)
+        label =
+          name(id) +
+          ' · ' +
+          (binding.role === 'stationary' ? '支撑' : '握持') +
+          bindingLabel(binding, 'grip', name);
+      else if (binding.follow) label = name(id) + ' · 跟随' + name(binding.follow);
+      else if (b.additions.get(id)?.scenePiece) label = name(id) + ' · 静物';
+    }
     if (
       take({
         id: 'art.' + ids.join('.'),
