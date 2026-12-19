@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
 import {
   classify,
   defaultMotion,
   editSchema,
+  mouthWeight,
   neutral,
   poseMesh,
+  sample,
   structure,
   type Layer,
   type Redraw,
@@ -1036,6 +1039,62 @@ function smileDrawing() {
   );
   return { layers, edits, page };
 }
+
+test('speech folds the mouth on a turning cheek between exported keys', () => {
+  const face = closedFace();
+  const jaw = movingJaw(face, mouthLayers(face.texture, smile, { face }));
+  const pair = smileDrawing();
+  const eye = {
+    id: 'p8', name: 'eye', x: 56, y: 8, w: 9, h: 3,
+    texture: raster(9, 3, () => [40, 18, 12, 255]),
+  };
+  for (const mode of ['articulated', 'matched', 'fold', 'separate']) {
+    const cut = mode === 'articulated' ? jaw : pair;
+    const layers = cut === jaw ? jaw.layers : [{ ...face, id: 'p7' }, ...pair.layers];
+    const page = { ...jaw.page, layers: [...layers, eye] };
+    const motion = { ...defaultMotion, turn: mode === 'separate' ? 0 : 0.6, yaw: -0.8, preserveLipShape: mode === 'matched' };
+    const edits = mode === 'separate' ? [] : cut.edits;
+    const f = buildFigure(page, structure(page, [...edits, { kind: 'motion', motion }]));
+    const parts = f.parts.filter((p) => p.joint.role === 'lips' || p.joint.role === 'mouth');
+    assert.equal(parts.length, 2);
+    for (const part of parts) {
+      const { joint, layer } = part;
+      assert.ok(joint.cheek);
+      assert.equal(!!joint.jaw, mode === 'articulated' || mode === 'matched');
+      assert.equal(!!joint.lipLine, mode === 'fold');
+      const { mesh, track } = bakeSurface(part, f, 0);
+      const mixer = new AnimationMixer(new Group().add(mesh));
+      mixer.clipAction(new AnimationClip('Listening', 3.2, [track])).play();
+      const role = joint.role === 'lips' && !joint.jaw ? 'lips' : 'mouth';
+      const key = mesh.morphTargetDictionary![role === 'lips' ? 'mouthClose' : 'jawOpen'];
+      const point = new Vector3();
+      for (const ms of [0, 790, 803.5, 1435, 2800]) {
+        mixer.setTime(ms / 1000);
+        const pose = sample(motion, ms);
+        const weights = mesh.morphTargetInfluences!;
+        const authored = weights[key];
+        for (const mouth of [0, 0.42, 1]) {
+          const driven = { ...pose, mouth };
+          weights[key] = mouthWeight(role, driven);
+          const xy = poseMesh(part.mesh, layer, joint, driven, motion.leftCorrection);
+          let error = 0;
+          for (const v of new Set(mesh.geometry.index!.array)) {
+            mesh.getVertexPosition(v, point);
+            const dx = (point.x * page.h + page.w) / 2 - xy[2 * v];
+            const dy = (1 - point.y) * page.h / 2 - xy[2 * v + 1];
+            error = Math.max(error, Math.hypot(dx, dy));
+          }
+          assert.ok(error < (ms === 790 ? 0.001 : 0.2), [mode, layer.name, ms, mouth, error].join(' '));
+        }
+        weights[key] = authored;
+      }
+      mixer.stopAllAction();
+      mesh.geometry.dispose();
+      mesh.material.map?.dispose();
+      mesh.material.dispose();
+    }
+  }
+});
 
 test('a matched smile keeps the painted lips and enamel through small openings and full speech', () => {
   const { page, edits, layers } = smileDrawing();

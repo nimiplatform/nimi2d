@@ -1240,22 +1240,28 @@ export function poseMesh(
       }
       axis = center(eye)[0];
     }
+    // Speech replaces the opening with a single additive GLB shape.
+    // Project the fold itself. Using the opened height here would bake
+    // part of the jaw movement into the head turn even after speech closes it.
+    let fold = y;
     if (j.jaw) {
-      y = j.jaw.rest[i / 2] + j.jaw.travel[i / 2] * pose.mouth;
+      fold = j.jaw.rest[i / 2];
+      y = fold + j.jaw.travel[i / 2] * pose.mouth;
     } else if (j.lipLine) {
-      const line = j.lipLine[i / 2];
-      y = line + (y - line) * mouthScale;
+      fold = j.lipLine[i / 2];
+      y = fold + (y - fold) * mouthScale;
     } else if (role === 'mouth') {
-      const top = j.mouth ? center(j.mouth)[1] : layer.y;
-      y = top + (y - top) * mouthScale;
+      fold = j.mouth ? center(j.mouth)[1] : layer.y;
+      y = fold + (y - fold) * mouthScale;
       aperture = mouthScale;
     } else if (role === 'lips') {
-      y = py + (y - py) * mouthScale;
+      fold = py;
+      y = fold + (y - fold) * mouthScale;
       aperture = mouthScale;
       axis = px;
     }
     if (isHead) {
-      if (pose.yaw && gain && j.cheek) x += j.cheek(x, y, pose.yaw);
+      if (pose.yaw && gain && j.cheek) x += j.cheek(x, fold, pose.yaw);
       const u = (x - headX) / head.w;
       const projection = Math.max(0, 1 - curvature * u * u);
       const depth = role === 'hair' ? 0.045 : role === 'face' || j.jaw ? skinDepth : featureDepth;
