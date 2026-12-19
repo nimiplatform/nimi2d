@@ -33,6 +33,10 @@ Use **建议** to send the instruction and motion parameters through Nimi to a c
 
 If the original PNG is still linked to the current take, select one to four layers and choose **检查亮边** to compare outlines on dark and light backgrounds. Keep intentional highlights. One undo restores all layers in an accepted adjustment. For a cropped portrait, select an affected sleeve and use **保持画面下缘平齐** in **绑定** to control its bottom edge.
 
+If background color shows through a curl, open the candidate from **制作记录** and select one original layer. Enable **框选** and drag around the affected edge and a little clean background. Choose **去底色**. Pick a solid color to keep on the left and the background or stray color on the right. Check the effect on dark and light backgrounds before applying. Only the selected part of this layer changes, and you can undo it.
+
+With **框选** checked and focused, use the arrow keys to move the box or hold Shift to resize it. In the color picker, use the arrow keys to move and Space to sample.
+
 If a hand rests on a stationary object, select the **场景道具** layer. Choose **单手扶稳** in **绑定**, then pick the hand and its cuff or forearm. Scrub to compare. Keep the original motion if the hand only passes in front of the object. Choose **解除支撑** to release it.
 
 For a rigid object held in both hands, keep each hand, each cuff or forearm and the object on separate layers. Select the object, choose **双手握持** in **绑定**, then pick each hand and its cuff. Scrub and switch between the original and the preview at the same instant. Check the wrists and any paint revealed behind the object. Applying the grip replaces the object's previous attachment and preserves the motion curves. Choose **解除握持** to release it. From a hand or cuff, choose **查看握持** or **查看支撑** to reach the object and release the contact.

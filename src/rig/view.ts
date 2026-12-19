@@ -88,6 +88,7 @@ export const layout = `
       <div class="row part-title">
         <h2 id="part">选择图层</h2>
         <button id="repairTrail" aria-haspopup="dialog" hidden>修补残影</button>
+        <button id="spill" aria-haspopup="dialog" hidden>去底色</button>
         <button id="checkFringe" hidden>检查亮边</button>
       </div>
       <button id="split" hidden>把框选部分拆成新图层</button>
@@ -360,6 +361,32 @@ export const layout = `
     <div class="row">
       <button value="cancel" autofocus>取消</button>
       <button class="primary" id="restoreSelected" value="apply" disabled>补回所选</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="spillDialog" aria-labelledby="rig-spillTitle">
+  <form method="dialog">
+    <h2 id="spillTitle"></h2>
+    <div id="spillPick">
+      <div>
+        <h3 id="spillKeepLabel">保留 · 点图层上清晰可见的实色</h3>
+        <div class="spill-frame">
+          <canvas id="spillKeep" tabindex="0" role="button" aria-labelledby="rig-spillKeepLabel" aria-describedby="rig-spillMessage"></canvas>
+        </div>
+      </div>
+      <div>
+        <h3 id="spillRemoveLabel">去掉 · 点原画背景或残留底色</h3>
+        <div class="spill-frame">
+          <canvas id="spillRemove" tabindex="0" role="button" aria-labelledby="rig-spillRemoveLabel" aria-describedby="rig-spillMessage"></canvas>
+        </div>
+      </div>
+    </div>
+    <div id="spillPanes"></div>
+    <div class="row">
+      <p id="spillMessage" role="status"></p>
+      <button type="button" id="spillRetry" hidden>重新取色</button>
+      <button value="cancel">取消</button>
+      <button value="apply" id="spillApply" class="primary" disabled>采用调整</button>
     </div>
   </form>
 </dialog>

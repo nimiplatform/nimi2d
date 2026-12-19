@@ -58,6 +58,7 @@ import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
 import { chooseIris, extractedEye } from './iris-editor';
 import { chooseTrail } from './seam-editor';
+import { chooseSpill, fringeGrid } from './spill-editor';
 import { canTrimPiece, chooseScenePiece, type ScenePiece } from './scene-editor';
 import { canHold } from './grip-options';
 import './style.css';
@@ -190,6 +191,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   // Keep the actual source with the immutable artwork used to build it.
   const artwork = new WeakMap<Figure, () => Promise<Blob>>();
   const fringe = el<HTMLDialogElement>('fringe');
+  const spillDialog = el<HTMLDialogElement>('spillDialog');
+  const spill = button('spill');
   const holdDialog = el<HTMLDialogElement>('holdDialog');
   const irisDialog = el<HTMLDialogElement>('irisDialog');
   const checkFringe = button('checkFringe');
@@ -762,7 +765,42 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     refresh();
     status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
+  function spillLayer() {
+    const layer = currentLayer();
+    if (
+      !current ||
+      !layer ||
+      !artwork.has(current.original) ||
+      trial ||
+      rgb ||
+      picking ||
+      input('original').checked ||
+      input('compare').checked ||
+      !current.original.page.layers.some((l) => l.id === layer.id) ||
+      !current.figure.parts.some((p) => p.layer === layer && hasSurface(p.joint.role))
+    )
+      return;
+    return layer;
+  }
+  function spillArea(layer?: Layer) {
+    if (!current || !layer || !rect) return;
+    const { w, h } = current.page;
+    const [x, y, right, bottom] = rect.map((n, i) => Math.round(n * (i % 2 ? h : w)));
+    if (
+      (right - x) * (bottom - y) < 2 ||
+      layer.x >= right ||
+      layer.y >= bottom ||
+      layer.x + layer.w <= x ||
+      layer.y + layer.h <= y
+    )
+      return;
+    return { x, y, w: right - x, h: bottom - y };
+  }
+  const cropKeys = '方向键移动选框，Shift 加方向键调整大小，按住 Alt 加速。';
   function showLayerActions() {
+    const target = spillLayer();
+    spill.hidden = !spillArea(target);
+    input('crop').title = target ? cropKeys : '';
     const selecting =
       !!trial || !!rect || !!rgb || picking || input('original').checked || input('compare').checked;
     checkFringe.hidden =
@@ -922,6 +960,39 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           findPaint.focus({ preventScroll: true });
       }
     });
+  spill.onclick = () =>
+    void run(async () => {
+      const work = current,
+        layer = spillLayer(),
+        range = rect,
+        area = spillArea(layer),
+        place = epoch;
+      const source = work && artwork.get(work.original);
+      if (!work || !layer || !area || !source) return;
+      const here = () =>
+        current === work &&
+        layer === currentLayer() &&
+        rect === range &&
+        !lifetime.signal.aborted &&
+        !root.hidden &&
+        !spill.hidden;
+      spill.disabled = true;
+      try {
+        const original = await decodeCanvas(await source());
+        if (!here() || epoch !== place) return;
+        el('spillTitle').textContent = '去底色 · ' + layerName(layer.name);
+        const next = await chooseSpill(spillDialog, work, original, layer.id, area);
+        if (!next || !here()) return;
+        current = next;
+        renderLayers(next);
+        refresh();
+        status('已调整「' + layerName(layer.name) + '」框内的底色。可撤销。');
+      } finally {
+        spill.disabled = false;
+        if (!root.hidden && !spill.hidden && document.activeElement === document.body)
+          spill.focus({ preventScroll: true });
+      }
+    });
   checkFringe.onclick = async () => {
     const w = current;
     const source = w && artwork.get(w.original);
@@ -960,18 +1031,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         for (const [row, panel] of panels.entries()) {
           const title = document.createElement('h3');
           title.textContent = layerName(targets[row].name);
-          const grid = document.createElement('div');
-          grid.className = 'fringe-grid';
-          for (const [column, box] of panel.entries()) {
-            const item = document.createElement('figure');
-            const caption = document.createElement('figcaption');
-            caption.textContent = ['深底 · 当前', '深底 · 调整后', '浅底 · 当前', '浅底 · 调整后'][column];
-            const tile = canvas(box[2], box[3]);
-            tile.getContext('2d')!.drawImage(sheet, ...box, 0, 0, tile.width, tile.height);
-            item.append(caption, tile);
-            grid.append(item);
-          }
-          panes.append(title, grid);
+          panes.append(title, fringeGrid(sheet, panel));
         }
       } finally {
         sheet.close();
@@ -1648,12 +1708,41 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       picking = false;
       describeShadeRange();
       seek(0);
-      status('在原始姿态上拖动框选布料。');
+      status('在静止画面上拖动框选。' + (spillLayer() ? '去底色时，框内请留一块干净的背景。' : ''));
     } else {
       rect = undefined;
       el('frame').hidden = true;
       describeSelection();
     }
+  };
+  input('crop').onkeydown = (e) => {
+    if (!input('crop').checked || origin || e.metaKey || e.ctrlKey || !e.key.startsWith('Arrow')) return;
+    const layer = spillLayer();
+    if (!current || !layer) return;
+    e.preventDefault();
+    const { w, h } = current.page;
+    // Start on the selected surface. Match pointer selections in the
+    // resting document coordinate system at any camera zoom.
+    const box: NonNullable<Stain['rect']> = rect
+      ? [...rect]
+      : [
+          Math.max(0, layer.x / w),
+          Math.max(0, layer.y / h),
+          Math.min(1, (layer.x + layer.w) / w),
+          Math.min(1, (layer.y + layer.h) / h),
+        ];
+    const axis = e.key === 'ArrowLeft' || e.key === 'ArrowRight' ? 0 : 1;
+    const size = axis ? h : w;
+    const step = (e.altKey ? 10 : 1) * (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1);
+    const min = e.shiftKey ? box[axis] + 1 / size - box[axis + 2] : -box[axis];
+    const delta = Math.min(1 - box[axis + 2], Math.max(step / size, min));
+    if (!e.shiftKey) box[axis] += delta;
+    box[axis + 2] += delta;
+    rect = box;
+    seek(0);
+    showRange();
+    describeShadeRange();
+    status(cropKeys);
   };
   const screen = (e: PointerEvent) => {
     const box = viewport.getBoundingClientRect();
@@ -1726,6 +1815,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (root.hidden) {
       cancelSample();
       fringe.close('keep');
+      spillDialog.close('cancel');
       restoreInk.close('cancel');
       pieceDialog.close('cancel');
       trailDialog.close('cancel');
@@ -2904,6 +2994,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       lifetime.abort();
       window.clearInterval(timer);
       fringe.close('keep');
+      spillDialog.close('cancel');
       restoreInk.close('cancel');
       pieceDialog.close('cancel');
       trailDialog.close('cancel');
