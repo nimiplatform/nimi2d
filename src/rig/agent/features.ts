@@ -10,6 +10,8 @@ const missingMouth = '无法找到完整唇线，请框住左右嘴角，避开�
 // of the eye and iris boxes to shrink. These refer to the document grid.
 export class EyeSelectionIssue extends Error {}
 
+const luminance = (data: Uint8ClampedArray, i: number) => (data[i] + 2 * data[i + 1] + data[i + 2]) >> 2;
+
 function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
   const x = Math.floor(box.x),
     y = Math.floor(box.y),
@@ -40,7 +42,7 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
       luma[i] = 255;
       continue;
     }
-    luma[i] = (data[p] + 2 * data[p + 1] + data[p + 2]) / 4;
+    luma[i] = luminance(data, p);
     bins[luma[i]]++;
     n++;
   }
@@ -60,7 +62,7 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
     throw new EyeSelectionIssue('眼孔缺少明暗对比。请检查是否能同时看见睫缘和眼白。');
   }
   const at = (u: number, v: number) => luma[v * w + u];
-  return { x, y, w, h, data, luma, at, low, range };
+  return { x, y, w, h, data, luma, at, low, range, shade: low + 0.57 * range };
 }
 
 function trace(w: number, h: number, penalty: (x: number, y: number) => number, message: string) {
@@ -181,6 +183,7 @@ function surface(c: ReturnType<typeof pigment>, name: string, pad = 0) {
 }
 
 function markGlint(
+  source: HTMLCanvasElement,
   c: ReturnType<typeof pigment>,
   irisMask: Uint8Array,
   left: number,
@@ -195,17 +198,42 @@ function markGlint(
     contrast = 0,
     best = 0;
   const radius = Math.max(1, Math.round((right - left + 1) * 0.25));
-  for (let x = left + 1; x < right; x++)
+  // The crop can start on the reflection. Let intact pigment just
+  // beyond the selection confirm it, without ever painting that pigment.
+  const x0 = Math.max(0, c.x + left - radius),
+    y0 = Math.max(0, c.y - radius);
+  const rim = source
+    .getContext('2d')!
+    .getImageData(
+      x0,
+      y0,
+      Math.min(source.width, c.x + right + 1 + radius) - x0,
+      Math.min(source.height, c.y + h + radius) - y0,
+    );
+  const directions = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ];
+  for (let x = left; x <= right; x++)
     for (let y = (path?.[x] ?? -1) + 1; y < (inner?.[x] ?? h); y++) {
       const i = y * w + x;
-      if (!irisMask[i] || c.luma[i] < low + range * 0.28) continue;
+      if (!irisMask[i] || c.data[4 * i + 3] !== 255 || c.luma[i] < low + range * 0.28) continue;
       let local = 0;
-      for (const step of [-1, 1, -w, w]) {
+      for (const [dx, dy] of directions) {
         let min = 255;
         for (let d = 1; d <= radius; d++) {
-          const j = i + d * step;
-          if (j < 0 || j >= w * h || j % w < left || j % w > right) break;
-          min = Math.min(min, c.luma[j]);
+          const u = x + d * dx,
+            v = y + d * dy;
+          const col = c.x + u - x0,
+            row = c.y + v - y0;
+          if (col < 0 || col >= rim.width || row < 0 || row >= rim.height) break;
+          const j = 4 * (row * rim.width + col);
+          if (rim.data[j + 3] !== 255) break;
+          const luma = luminance(rim.data, j);
+          if ((u < left || u > right || v < 0 || v >= h) && luma >= c.shade) break;
+          min = Math.min(min, luma);
         }
         local = Math.max(local, min);
       }
@@ -232,6 +260,7 @@ function markGlint(
       for (const j of [i - 1, i + 1, i - w, i + w]) {
         if (
           irisMask[j] !== 1 ||
+          c.data[4 * j + 3] !== 255 ||
           Math.abs((j % w) - (glint % w)) > radius ||
           Math.abs(Math.floor(j / w) - Math.floor(glint / w)) > radius ||
           c.luma[j] < c.luma[glint] - contrast * 0.42
@@ -277,7 +306,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
     throw new EyeSelectionIssue('虹膜框中心落在可见眼孔之外。请对准瞳孔。');
   const left = Math.max(0, x0),
     right = Math.min(w, x0 + hint.w) - 1;
-  const shade = c.low + 0.57 * c.range;
+  const { shade } = c;
   const mask = new Uint8Array(w * h);
   let dark = -1,
     bright = -1,
@@ -319,7 +348,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
       else if (pigmentBelow) supported[i] = 1;
     }
   }
-  const glint = markGlint(c, supported, left, right);
+  const glint = markGlint(source, c, supported, left, right);
   if (glint >= 0) for (let i = 0; i < mask.length; i++) if (supported[i] === 2) mask[i] = 2;
   const prefix = 'eye_' + side + '_';
   const white = surface(c, prefix + 'sclera'),
@@ -340,7 +369,7 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
 
 export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', hint?: Box): Piece[] {
   const c = read(source, box, true);
-  const { w, h, path, start, end, low, range, at } = c;
+  const { w, h, path, start, end, low, shade, range, at } = c;
   const prefix = 'eye_' + side + '_';
   const white = surface(c, prefix + 'sclera'),
     iris = surface(c, prefix + 'iris'),
@@ -350,7 +379,6 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
 
   // The strongly pigmented region extending *below* the continuous upper
   // rim locates the iris, even in an off-centre gaze. Bridge small glints.
-  const shade = low + 0.57 * range;
   const depth = path.map((top, x) => {
     let last = top;
     for (let y = top + 1; y < h && y - last <= Math.ceil(h * 0.2); y++)
@@ -420,7 +448,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
   }
   if (bright < 0 || dark < 0 || c.luma[bright] - c.luma[dark] < range * 0.65) throw new Error(missingEye);
 
-  const glint = hint ? -1 : markGlint(c, irisMask, left, right, path, inner);
+  const glint = hint ? -1 : markGlint(source, c, irisMask, left, right, path, inner);
   const thickness = Math.max(1, Math.round(h * 0.12));
   for (let x = start; x <= end; x++) {
     const top = path[x],
@@ -544,9 +572,8 @@ export function completeSclera(
 // rim of its own surrounding colour for filtering against the filled skin.
 export function restingLid(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'): Piece {
   const line = read(source, box, false);
-  const { w, h, start, end, path, at, range, low } = line;
+  const { w, h, start, end, path, at, shade: limit } = line;
   const lid = surface(line, 'eye_' + side + '_closed');
-  const limit = low + 0.57 * range;
   for (let x = start; x <= end; x++) {
     let top = path[x],
       bottom = path[x];

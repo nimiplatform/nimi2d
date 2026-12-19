@@ -243,6 +243,67 @@ test('a specified iris separates a narrow eye even when the lash and iris form o
   }
 });
 
+test('a glint at the top of a selected iris can use real lid ink for contrast without expanding the cut', () => {
+  const aperture = {
+    name: 'eye_R_sclera',
+    x: 6,
+    y: 4,
+    w: 16,
+    h: 6,
+    texture: raster(16, 6, () => [231, 226, 214, 255]),
+  };
+  const hint = { x: 11, y: 4, w: 6, h: 5 };
+  const sclera = [194, 213, 212, 255],
+    top = [14, 23, 30, 255],
+    spot = [147, 160, 155, 255];
+  const draw = (x: number, lid: number[]) =>
+    raster(32, 16, (u, v) => {
+      if (v === 3) return lid;
+      if (v === 4 && u === x) return spot;
+      if (u >= 10 && u < 18 && v < 9) return gaze;
+      return sclera;
+    });
+  for (const x of [11, 14, 16]) {
+    const source = draw(x, top);
+    const layers = irisLayers(source, aperture, hint, 'R');
+    assert.deepEqual(
+      layers.map((l) => classify(l.name)),
+      ['white', 'iris', 'light'],
+    );
+    const reflections: number[][] = [];
+    scan(layers[2], (u, v, color) => reflections.push([u, v, ...color]));
+    assert.deepEqual(reflections, [[x, 4, ...spot]]);
+    const painted = new Map<string, number[]>();
+    for (const l of layers) scan(l, (u, v, rgba) => painted.set(u + ',' + v, rgba));
+    assert.equal(painted.size, aperture.w * aperture.h);
+    for (const [key, rgba] of painted) {
+      const [u, v] = key.split(',').map(Number);
+      assert.deepEqual(rgba, [...source.getContext('2d')!.getImageData(u, v, 1, 1).data]);
+    }
+  }
+  for (const [x, lid] of [
+    [14, sclera],
+    [14, [0, 0, 0, 0]],
+    [14, [0, 0, 0, 254]],
+    [10, top],
+    [17, top],
+  ] as const) {
+    const layers = irisLayers(draw(x, [...lid]), aperture, hint, 'R');
+    assert.deepEqual(
+      layers.map((l) => classify(l.name)),
+      ['white', 'iris'],
+    );
+  }
+  const edge = raster(32, 12, (u, v) =>
+    v === 0 && u === 14 ? spot : u >= 10 && u < 18 && v < 5 ? gaze : sclera,
+  );
+  const clipped = irisLayers(edge, { ...aperture, y: 0 }, { ...hint, y: 0 }, 'R');
+  assert.deepEqual(
+    clipped.map((l) => classify(l.name)),
+    ['white', 'iris'],
+  );
+});
+
 test('a dark unlit iris keeps the useful layers without inventing a catchlight', () => {
   const layers = eyeLayers(eye(20, false), box, 'R');
   assert.deepEqual(
