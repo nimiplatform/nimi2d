@@ -108,7 +108,7 @@ export function directionContext(work: Active) {
 
 // Acceptance annotates the same undo step. Undo and redo travel with the
 // accepted direction, including a decision to use only some of the changes.
-export function markAccepted(before: Active, next: Active, record: Receipt, partial: boolean) {
+export function markAccepted(before: Active, next: Active, record: Receipt, selected?: string[]) {
   if (
     !belongsTo(before, record) ||
     considered(before, record) ||
@@ -119,6 +119,11 @@ export function markAccepted(before: Active, next: Active, record: Receipt, part
   )
     throw new Error('当前工程已改变，请重新对照这次修改。');
   const step = next.doc.past.at(-1)!;
+  let response = record.result;
+  if (selected?.length) {
+    response = '采用了「' + selected.join('」、「') + '」。';
+    if (response.length > 1200) response = '采用了 ' + selected.length + ' 项修改。';
+  }
   const annotated = editSchema.parse({
     kind: 'group',
     changes: [...operations([step])],
@@ -126,7 +131,7 @@ export function markAccepted(before: Active, next: Active, record: Receipt, part
       turn: record.id,
       request: record.intent,
       ...(record.editBase?.dialogue && { dialogue: record.editBase.dialogue }),
-      response: partial ? '已采用选中的部分。' : record.result,
+      response,
     },
   });
   const result = { ...next, doc: { ...next.doc, past: [...before.doc.past, annotated] } };

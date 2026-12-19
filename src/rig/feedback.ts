@@ -225,6 +225,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
       return;
     }
     const state = session(work);
+    const conversation = el('conversation');
+    const expanded = shown === state && !!conversation.querySelector('details')?.open;
     if (shown !== state) {
       shown = state;
       input.value = state.draft?.text ?? '';
@@ -237,23 +239,27 @@ export function feedback(root: HTMLElement, editor: Editor) {
       quoted = undefined;
       report(state, '工程已变动。请确认要在当前版本上试做。');
     }
-    const conversation = el('conversation');
+    if (state.suggestion && considered(work, state.suggestion.job.current)) state.suggestion = undefined;
     conversation.replaceChildren();
-    const prior = pastDirections(work).flatMap((turn) => [...(turn.dialogue ?? []), turn]);
-    prior.push(...(state.reply?.turns ?? state.suggestion?.job.current.editBase?.dialogue ?? []));
+    // A short answer only makes sense together with the question it answers.
+    const prior: Dialogue[] = pastDirections(work).map((turn) => [...(turn.dialogue ?? []), turn]);
+    const pending = state.reply?.turns ?? state.suggestion?.job.current.editBase?.dialogue;
+    if (pending?.length) prior.push(pending);
     const old = document.createElement('details');
     if (prior.length > 1) {
       const summary = document.createElement('summary');
       summary.textContent = '更早的修改 · ' + (prior.length - 1);
+      old.open = expanded;
       old.append(summary);
       conversation.append(old);
     }
-    for (const [i, note] of prior.entries()) {
+    for (const [i, group] of prior.entries()) {
       const parent = i === prior.length - 1 ? conversation : old;
-      textBlock(parent, note.request, 'request');
-      textBlock(parent, note.response || '已采用。');
+      for (const note of group) {
+        textBlock(parent, note.request, 'request');
+        textBlock(parent, note.response || '已采用。');
+      }
     }
-    if (state.suggestion && considered(work, state.suggestion.job.current)) state.suggestion = undefined;
     if (state.suggestion && compared !== work) {
       try {
         list(work, state.suggestion);
@@ -566,7 +572,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       if (preview) await ensureCurrent(p, current);
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
-      const accepted = markAccepted(current, next, p.job.current, selection.length !== items.length);
+      const selected = selection.length !== items.length
+        ? items.filter((item) => selection.includes(item.id)).map((item) => item.label)
+        : undefined;
+      const accepted = markAccepted(current, next, p.job.current, selected);
       editor.apply(accepted);
       state.suggestion = undefined;
       report(state, '已采用，可撤销。');

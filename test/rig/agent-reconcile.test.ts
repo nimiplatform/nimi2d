@@ -78,7 +78,7 @@ test('an accepted short answer keeps its meaning through reopen, undo and redo',
   const next = await revise(author, [
     { kind: 'motion', motion: { ...author.figure.structure.motion, blinkCloseMs: 175 } },
   ]);
-  const accepted = await reopen(markAccepted(author, next, turn, false));
+  const accepted = await reopen(markAccepted(author, next, turn));
   assert.deepEqual(pastDirections(accepted).at(-1)?.dialogue, dialogue);
   assert.equal(pastDirections(accepted).at(-1)?.request, '第一种');
   const undone = await reopen({ ...accepted, doc: edit(accepted.doc, 'undo') });
@@ -110,10 +110,10 @@ test('an accepted request and only its chosen effects travel with the project', 
       propose(current, proposal, current).choices.map((c) => c.id),
     );
     assert.throws(
-      () => markAccepted({ ...current, doc: { ...current.doc, id: crypto.randomUUID() } }, next, job, false),
+      () => markAccepted({ ...current, doc: { ...current.doc, id: crypto.randomUUID() } }, next, job),
       /工程/,
     );
-    current = await reopen(markAccepted(current, next, job, false));
+    current = await reopen(markAccepted(current, next, job));
     assert.equal(considered(current, job), true);
   }
   const values = current.figure.structure.motion;
@@ -271,7 +271,8 @@ test('a local delay keeps the author’s tint, other timings and motion through 
     intent: '下摆和袖摆晚一点。',
     editBase: { project: base.doc.id, original: base.doc.original },
   } as Receipt;
-  const saved = await reopen(markAccepted(author, next, receipt, true));
+  const saved = await reopen(markAccepted(author, next, receipt, [delay.label]));
+  assert.equal(pastDirections(saved).at(-1)?.response, '采用了「film · 摆动延后」。');
   const state = saved.figure.structure;
   assert.deepEqual(state.stains, author.figure.structure.stains);
   assert.deepEqual(state.motion, author.figure.structure.motion);
