@@ -49,6 +49,8 @@ A take opened from **制作记录** uses the source PNG for iris calibration. A 
 
 If all visible eyes are closed in your source, the assistant can use an approved drawing to propose open eyes. Only the selected eye regions are used. Check the proposed shape and iris color. **闭眼开始** starts the motion with closed eyes, opens them, blinks and returns to rest.
 
+For a profile with only one visible eye, the assistant can mark the outer edge of the nose bridge and animate the visible eye and mouth. Check that the character stays in profile throughout the turn.
+
 If hair or a prop completely covers one eye, the assistant can animate only the visible eye and mouth. The assistant can fill gaps behind the object with nearby color from the face layer, without drawing a hidden eye. Select the face and open **绑定** to find the covering layer. Check the turn and blink. If the movement reveals the missing eye, fill in the missing drawing or adjust the cover before exporting.
 
 In **分区和原画对照**, compare the original, the cut, and the restored strokes. The assistant can borrow texture from the same layer, recover erased strokes, or repair just the paint revealed by movement. If the cut lost a stroke between two layers, the assistant can trace it from the original and extend the paint under the foreground. During playback, check gaps between fingers, hair and cuffs and look for stray lines in copied textures. If a stationary prop has lost a detail, select it and choose **图层 → 从原画找回细节**. Pick only missing artwork and leave real openings clear. This requires the original image in its production record. It is unavailable when opening an NRIG file alone. The assistant can undo its latest local edit. Submitted drawings still count against the drawing limit.

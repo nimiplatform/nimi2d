@@ -136,7 +136,9 @@ function inspectFigure(
   if (!head) return page.review ?? [];
   const cover = figure.structure.bindings.get(head.id)?.coveredEye;
   const obscured = cover?.side === 'left' ? 1 : cover?.side === 'right' ? -1 : 0;
-  if (cover) {
+  if (cover?.profile) {
+    warn('eyeCover', '按侧脸制作了可见的一只眼睛。请对照原画，确认转头时仍是侧脸。');
+  } else if (cover) {
     const layer = parts.find((p) => p.layer.id === cover.layer);
     warn(
       'eyeCover',

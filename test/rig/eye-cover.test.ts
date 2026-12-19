@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
-import { checkCoverAtRest } from '../../src/rig/eye-cover';
+import { checkCoverAtRest, profileMark } from '../../src/rig/eye-cover';
 import { buildFigure, exportGLB } from '../../src/rig/stage';
 import {
   defaultMotion,
@@ -101,6 +101,41 @@ test('one real eye can blink on either side of an independently covered socket, 
     assert.notDeepEqual(opening(0), opening(890));
     assert.deepEqual(opening(0), opening(3200));
     assert.match(p.figure([p.edits[1]]).issues.join(), /缺少/);
+  }
+});
+test('a profile uses the painted outer contour, never a fictitious foreground or second eye', async () => {
+  for (const mirror of [false, true]) {
+    const p = portrait(mirror);
+    p.page.layers = p.page.layers.filter((l) => l !== p.object);
+    const side = mirror ? 'right' : 'left';
+    const mark = { x: mirror ? 47 : 145, y: 47, w: 9, h: 11 };
+    const center = profileMark(p.figure([]), side, mark);
+    const profile = { side, profile: true, center } satisfies CoveredEye;
+    const f = p.figure([bind(p.face.id, { role: 'face', coveredEye: profile })]);
+    assert.deepEqual(f.issues, []);
+    assert.match(reviewFigure(f).join(), /侧脸/);
+    const work = await start(new Uint8Array([71, 82, 30]), 'profile', 'psd');
+    const doc = edit(work.doc, bind(p.face.id, { role: 'face', coveredEye: profile }));
+    const saved = await unpack(pack({ ...work, basis: p.figure([]).basis, doc }));
+    const reopened = p.figure(saved.doc.past);
+    assert.deepEqual(reopened.structure.bindings.get(p.face.id)?.coveredEye, profile);
+    assert.deepEqual(reopened.issues, []);
+    p.face.texture = texture(100, 100, 100, (x, y) => (x < 2 || x >= 98 ? 0 : 255));
+    assert.match(p.figure(saved.doc.past).issues.join(), /轮廓/);
+    p.face.texture = texture(100, 100, 100);
+    assert.throws(() => profileMark(f, side, { ...mark, x: 98 }), /轮廓/);
+    assert.throws(() => checkCoverAtRest(f, { ...profile, center: [100, 52] }, p.white), /轮廓/);
+    assert.throws(() => checkCoverAtRest(f, profile, { ...p.white, x: mirror ? 115 : 65 }), /侧脸/);
+    assert.throws(() =>
+      p.figure([
+        bind(p.face.id, {
+          role: 'face',
+          coveredEye: { ...profile, layer: 'p0' },
+        }),
+      ]),
+    );
+    p.page.layers = p.page.layers.filter((l) => l !== p.lid);
+    assert.match(p.figure([bind(p.face.id, { role: 'face', coveredEye: profile })]).issues.join(), /闭眼线/);
   }
 });
 test('a face declaration cannot replace a real socket or a complete opaque occluder', () => {

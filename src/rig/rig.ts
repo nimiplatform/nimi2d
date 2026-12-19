@@ -44,13 +44,15 @@ export type Mesh = { rest: number[]; uv: number[]; triangles: number[] };
 const value = z.number().min(0).max(1);
 const identifier = z.string().regex(/^p\d+$/);
 const coordinate = z.number().min(0).max(8192);
-const coveredEye = z.strictObject({
-  layer: identifier,
+export const eyeOcclusion = z
+  .strictObject({ layer: identifier.optional(), profile: z.boolean().optional() })
+  .refine(({ layer, profile }) => (layer ? profile === undefined : profile === true));
+const coveredEye = eyeOcclusion.safeExtend({
   side: z.enum(['left', 'right']),
   center: z.tuple([coordinate, coordinate]),
 });
 export type CoveredEye = z.infer<typeof coveredEye>;
-const coverMessage = '请在脸部标记被独立图层遮住的眼睛。';
+const coverMessage = '请在脸部标记侧脸轮廓或遮住眼睛的前景图层。';
 const gripAnchor = z.strictObject({
   hand: identifier,
   cuff: identifier,
@@ -443,7 +445,13 @@ export function structure(
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
     const cover = binding.coveredEye;
-    if (cover && (binding.role !== 'face' || cover.layer === id || !bindings.has(cover.layer)))
+    if (
+      cover &&
+      (binding.role !== 'face' ||
+        (cover.layer
+          ? cover.profile !== undefined || cover.layer === id || !bindings.has(cover.layer)
+          : !cover.profile))
+    )
       throw new Error(coverMessage);
     if (
       binding.side !== undefined &&

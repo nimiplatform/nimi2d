@@ -225,6 +225,29 @@ function oneLid(kind = 'lid', alpha = 255) {
   return { work, src, selection };
 }
 
+test('a side view draws one closed lid without painting the adjoining silhouette', () => {
+  const { plate } = portrait();
+  const texture = surface(35, size.h);
+  texture.getContext('2d')!.drawImage(plate, 0, 0);
+  const page = { ...size, layers: [{ id: 'p0', name: 'face', ...size, w: 35, texture }], warnings: [] };
+  const figure = buildFigure(page, structure(page, []));
+  const work = { page, original: figure, figure, doc: { past: [] } } as unknown as Active;
+  const box = {
+    viewerLeft: [210, 229, 499, 911],
+    viewerRight: [310, 930, 430, 1000],
+    covered: { side: 'viewerRight' as const, profile: true },
+  };
+  const mask = eyeOpeningMask(work, plate, box);
+  const rect = featureBox(page.layers[0], box.viewerLeft);
+  const ink = mask.getContext('2d')!.getImageData(0, 0, size.w, size.h).data;
+  for (let y = 0; y < size.h; ++y)
+    for (let x = 0; x < size.w; ++x) {
+      const selected = x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
+      assert.equal(ink[4 * (x + y * size.w)], selected ? 255 : 0);
+    }
+  assert.throws(() => eyeOpeningMask(work, plate, { ...box, viewerRight: [310, 920, 430, 950] }), /轮廓/);
+});
+
 test('a hidden eye never enters the drawing mask, and one real lid is still required', () => {
   const { work, src, selection } = oneLid();
   const mask = eyeOpeningMask(work, src, selection);

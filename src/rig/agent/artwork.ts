@@ -9,7 +9,7 @@ import { sha256 } from '../../glb';
 import { dimensions, recommendPlacement, type Placement } from './registration';
 import { mapReview } from './map-review';
 import { encodePNG, eyeInputs, openView } from './eye-art';
-import type { ClosedEyeMarks } from './portrait';
+import { SelectionProblem, type ClosedEyeMarks } from './portrait';
 
 // Preserve the source composition. The director, not a fixed character
 // template, specifies the parts, pose, overlaps and visual landmarks.
@@ -145,7 +145,7 @@ export async function draw(
       let patch: NonNullable<Production['current']['painting']>['patch'];
       if (taskPlan && 'eyes' in taskPlan) {
         const cover = taskPlan.eyes.covered;
-        if (!job.matchesEyeCover(cover)) throw new Error('单眼补画需要确认另一只眼的遮挡位置和前景图层。');
+        if (!job.matchesEyeCover(cover)) throw new SelectionProblem('单眼补画需要确认侧脸轮廓或遮挡图层。');
         if (
           !current.needsFace ||
           (!cover && !current.eyesOnly && current.originalEyes !== 'closed') ||
@@ -163,7 +163,7 @@ export async function draw(
         opening = { eyes, target: current.candidate.digest };
         instruction =
           (cover
-            ? 'Open only the visible closed eye inside the single white selection. Keep the other eye hidden and the object covering it intact. '
+            ? 'Open only the visible closed eye inside the single white selection. Keep the far eye hidden. Preserve the profile and any foreground exactly. '
             : 'Paint the same character naturally opening both eyes inside the two white selections. ') +
           'Keep the corners, head angle, expression, perspective, lighting and brushwork. Fit a complete upper lash line, iris, pupil and visible whites within each white selection. Respect the nose and face outline. Preserve skin at mask edges. Do not paint on the mask boundary or change eyebrows, lips or surrounding face. Keep the exact square framing. ' +
           'Use the artist’s brief only to guide the gaze and eye details in this single still: ' +

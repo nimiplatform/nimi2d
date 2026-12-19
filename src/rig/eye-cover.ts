@@ -18,6 +18,40 @@ import type { Figure } from './stage';
 
 type Part = Figure['parts'][number];
 
+// The artist or the production agent identifies a profile. Anchor the mark
+// to a real outer texel, not the edge of an internal hole in the face.
+export function profileMark(figure: Figure, side: CoveredEye['side'], region: Box): Point {
+  const faces = figure.parts.filter((p) => p.joint.role === 'face');
+  if (faces.length !== 1) throw new Error('侧脸需要一张独立的脸部图层。');
+  const { layer, map } = faces[0];
+  const { width, height, data } = pixels(map);
+  const [, y] = center(region);
+  const row = Math.floor(((y - layer.y) * height) / layer.h);
+  const step = side === 'left' ? -1 : 1;
+  if (row >= 0 && row < height) {
+    for (let i = step < 0 ? width - 1 : 0; i >= 0 && i < width; i += step) {
+      if (data[4 * (row * width + i) + 3] < 128) continue;
+      const x = layer.x + ((i + 0.5) * layer.w) / width;
+      if (x >= region.x && x < region.x + region.w && x >= 0 && x < figure.page.w) return [x, y];
+      break;
+    }
+  }
+  throw new Error('请在眼睛高度框住鼻梁一侧的脸部外轮廓，选框须跨过轮廓线。');
+}
+
+function profile(figure: Figure, cover: CoveredEye, visible: Box) {
+  const [cx, cy] = cover.center;
+  const [x, y] = center(visible);
+  const direction = cover.side === 'left' ? 1 : -1;
+  const [edge] = profileMark(figure, cover.side, { x: 0, y: cy - 0.5, w: figure.page.w, h: 1 });
+  if (edge !== cx) throw new Error('侧脸轮廓已改变，请重新确认鼻梁一侧的标记。');
+  const face = figure.parts.find((p) => p.joint.role === 'face')!;
+  const distance = direction * (cx - x);
+  if (direction * (x - center(face.layer)[0]) <= 0 || distance < visible.w / 2 || Math.abs(cy - y) > distance)
+    throw new Error('请核对侧脸的朝向。可见眼睛须在鼻梁这一侧，和外轮廓分开。');
+  return { face, direction };
+}
+
 // For an opaque result all four samples used by bilinear filtering must
 // be opaque. Index transparent texels once, including pinholes in a solid.
 function opacity(layer: Part) {
@@ -158,7 +192,8 @@ function setup(figure: Figure, cover: CoveredEye, visible: Box) {
 }
 
 export function checkCoverAtRest(figure: Figure, cover: CoveredEye, visible: Box): void {
-  setup(figure, cover, visible);
+  if (cover.profile) profile(figure, cover, visible);
+  else setup(figure, cover, visible);
 }
 
 type Bounds = [number, number, number, number];
@@ -239,6 +274,25 @@ export function checkCoveredMotion(figure: Figure, cover: CoveredEye, keys: (par
     gazeTravel(white.joint) <= 0
   )
     throw new Error('另一只眼睛无法完整眨眼和注视，请检查眼白、虹膜和闭眼线。');
+  if (cover.profile) {
+    const { face, direction } = profile(figure, cover, white.layer);
+    const head = track(face, figure, keys(face));
+    const eye = track(white, figure, keys(white));
+    const { chosen, weights, distanceSquared } = surfaceAnchor(face, cover.center);
+    if (distanceSquared > 0) throw new Error('侧脸轮廓没有对应的脸部网格。');
+    // Every vertex and the contour anchor move linearly between delivered
+    // keys. Check their order at the union of the two tracks' breakpoints.
+    const separated = (xy: Float32Array, aperture: Float32Array) => {
+      const x = chosen.reduce((n, v, i) => n + weights[i] * xy[2 * v], 0);
+      return white.mesh.triangles.every((i) => (x - aperture[i * 2]) * direction > 0);
+    };
+    const times = new Set([...head.times, ...eye.times]);
+    for (let t = 0; t <= duration; t += 1000 / 120) times.add(Math.round(t));
+    for (const ms of [...times].sort((a, b) => a - b))
+      if (!separated(head.at(ms), eye.at(ms)) || !separated(head.baked(ms), eye.baked(ms)))
+        throw new Error('眼孔在 ' + ms + ' ms 附近越过侧脸轮廓，请调整转头或选区。');
+    return;
+  }
   const { face, object, project, covered } = setup(figure, cover, white.layer);
   const head = track(face, figure, keys(face)),
     front = track(object, figure, keys(object));

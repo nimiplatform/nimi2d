@@ -1,10 +1,11 @@
 import { canvas, pixels } from '../artwork';
-import { checkCoverAtRest } from '../eye-cover';
+import { checkCoverAtRest, profileMark } from '../eye-cover';
 import { encode } from './frames';
 import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
 import {
   center,
   classify,
+  eyeOcclusion,
   operations,
   type Box,
   type CoveredEye,
@@ -44,12 +45,7 @@ const rectangle = z
 export const eyesSelection = z.object({
   viewerLeft: rectangle,
   viewerRight: rectangle,
-  covered: z
-    .strictObject({
-      side: z.enum(['viewerLeft', 'viewerRight']),
-      layer: z.string().regex(/^p\d+$/),
-    })
-    .optional(),
+  covered: eyeOcclusion.safeExtend({ side: z.enum(['viewerLeft', 'viewerRight']) }).optional(),
 });
 export type ClosedEyeMarks = z.infer<typeof eyesSelection>;
 const selection = eyesSelection
@@ -189,21 +185,32 @@ const hasEyes = (work: Active) =>
     ['eye', 'white', 'iris', 'light', 'lash', 'blink'].includes(role),
   );
 
-// The hidden box only locates the contact with the foreground. No ink
-// inside it is used to infer a pupil or an eyelid.
+// A profile mark locates the outer contour at eye level. It does not
+// supply a second socket, invented ink or an independent foreground.
 function eyeCover(work: Active, face: Layer, crop: Box, marks?: ClosedEyeMarks) {
   const saved = work.figure.structure.bindings.get(face.id)!.coveredEye;
   const cover = marks?.covered;
   if (!cover) return saved;
   const side = cover.side === 'viewerLeft' ? 'right' : 'left';
-  const point = center(featureBox(crop, marks[cover.side]));
+  const region = featureBox(crop, marks[cover.side]);
+  let point: Point;
+  try {
+    point = cover.profile ? profileMark(work.figure, side, region) : center(region);
+  } catch (error) {
+    throw new SelectionProblem(error instanceof Error ? error.message : '请核对侧脸轮廓。');
+  }
   if (saved) {
-    if (saved.layer !== cover.layer || saved.side !== side || saved.center.some((n, i) => point[i] !== n))
+    if (
+      saved.layer !== cover.layer ||
+      saved.profile !== cover.profile ||
+      saved.side !== side ||
+      saved.center.some((n, i) => point[i] !== n)
+    )
       throw new SelectionProblem('遮挡物或被挡的眼睛位置已改变。请保留原有遮挡。');
     return saved;
   }
   if (hasEyes(work)) throw new SelectionProblem('原有眼部图层不能改作遮挡。请保留已有眼睛。');
-  return { side, layer: cover.layer, center: point } satisfies CoveredEye;
+  return { ...cover, side, center: point } satisfies CoveredEye;
 }
 
 function requireCover(work: Active, cover: CoveredEye, visible: Box) {
@@ -421,6 +428,7 @@ export async function openEyeEdits(
   if (
     marks.covered?.side !== hidden ||
     marks.covered?.layer !== authorized.covered?.layer ||
+    marks.covered?.profile !== authorized.covered?.profile ||
     (hidden && marks[hidden].some((n, i) => n !== authorized[hidden][i]))
   )
     throw new SelectionProblem('请保留补画时指定的遮挡图层和被挡眼框。');

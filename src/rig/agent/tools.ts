@@ -126,7 +126,15 @@ export function available(job: Production, name: string, choice?: Choice) {
       !job.unbound.length
     );
   if (r.needsFace && name === 'complete_underlap')
-    return job.canStudyCover && !!r.candidate?.fitted && !r.undoable && !r.painting && !r.opening && remaining >= 5;
+    return (
+      job.canStudyCover &&
+      !!job.eyeCovers?.length &&
+      !!r.candidate?.fitted &&
+      !r.undoable &&
+      !r.painting &&
+      !r.opening &&
+      remaining >= 5
+    );
   if (r.needsFace && r.originalEyes && r.originalEyes !== 'open')
     return name === 'finish_take' || (name === 'mark_features' && (!!r.opening || job.canStudyCover));
   if (name === 'complete_underlap' && !job.repairable) return false;
@@ -473,8 +481,8 @@ export function productionTools(
                   ? 'Use paint_open_eyes only for closed eyes if available. Otherwise report review. Never use a lid as an iris.'
                   : r.originalEyes === 'obscured'
                     ? job.canStudyCover
-                      ? 'Check the crop. For one fully covered eye use covered and mark only visible ink. If its mate is closed, paint only that visible lid. If uncertain return review.'
-                      : 'No independent eye cover was found. Return review.'
+                      ? 'Check the crop for a profile or a foreground occlusion. Mark only visible ink. Paint only a visibly closed lid. If uncertain return review.'
+                      : 'No aligned face was found. Return review.'
                     : 'Identify both eyes and the lips on this crop with mark_features.'
               : !r.candidate?.fitted
                 ? 'The visible ink has not been extracted. Correct the guide or request review.'
@@ -766,13 +774,20 @@ export function productionTools(
   const covered = opt(
     obj({
       side: oneOf(['viewerLeft', 'viewerRight'], {
-        description:
-          'Image side of ONE completely hidden eye. Box its expected location, not the entire object. Never give a hidden iris.',
+        description: 'Image side of ONE completely hidden eye. Never give a hidden iris.',
       }),
-      layer: str({
-        pattern: '^p[0-9]+$',
-        description: 'Actual foreground layer ID covering that eye, from the face comparison.',
-      }),
+      layer: opt(
+        str({
+          pattern: '^p[0-9]+$',
+          description: 'For a foreground cover only. Give its ID and box the socket behind it.',
+        }),
+      ),
+      profile: opt(
+        bool({
+          description:
+            'True only when the nose hides the far eye in profile. Omit layer. On that side box the outer silhouette at eye height, across its edge.',
+        }),
+      ),
     }),
   );
   const eyeFields = { viewerLeft: mark, viewerRight: mark };
@@ -817,7 +832,7 @@ export function productionTools(
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Locate eyes (lids but no brows) and lips on the face crop, [top,left,bottom,right] in 0–1000. If ONE eye is fully hidden in an obscured source, identify its front layer with covered. Retain the same hidden box and cover after a paid study. Never turn a lid or foreground into a pupil. Mark mouthGap under visible upper teeth. On a cut face correct just the visible iris boxes or just mouthGap. Omit extra marks for a full recut.',
+      'Locate eyes (lids but no brows) and lips on the face crop, [top,left,bottom,right] in 0–1000. For one fully hidden eye use covered with either the profile contour or a foreground layer. Retain the same hidden box and cover after a paid study. Never turn a lid or foreground into a pupil. Mark mouthGap under visible upper teeth. On a cut face correct just the visible iris boxes or just mouthGap. Omit extra marks for a full recut.',
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
@@ -848,7 +863,7 @@ export function productionTools(
           const study = job.current.opening;
           if (job.current.needsFace && !job.matchesEyeCover(boxes.covered))
             throw new SelectionProblem(
-              '单眼被挡时，请指定实际盖住它的前景图层。不能用单眼取代原本可见的双眼。',
+              '请区分侧脸和前景遮挡。不能用单眼取代原本可见的双眼。',
             );
           if (
             !study &&

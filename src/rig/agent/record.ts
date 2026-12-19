@@ -173,20 +173,24 @@ export class Production {
     details?: Map<number, ReturnType<typeof referencePaint>>;
   };
   unbound: string[] = [];
-  eyeCovers: { id: string; name: string }[] = [];
+  // An empty list still permits a profile with a visible face contour.
+  eyeCovers?: { id: string; name: string }[];
   get canStudyCover() {
     return (
       !!this.current.needsFace &&
       this.current.originalEyes === 'obscured' &&
       this.faceInView &&
-      this.eyeCovers.length > 0 &&
+      !!this.eyeCovers &&
       !this.current.eyesOnly &&
       !this.current.restoreOnly
     );
   }
-  matchesEyeCover(covered?: { layer: string }) {
+  matchesEyeCover(covered?: { layer?: string; profile?: boolean }) {
     if (this.current.originalEyes !== 'obscured') return !covered;
-    return !!covered && this.canStudyCover && this.eyeCovers.some((l) => l.id === covered.layer);
+    if (!covered || !this.canStudyCover) return false;
+    return covered.profile === true
+      ? !covered.layer
+      : covered.profile === undefined && !!this.eyeCovers?.some((l) => l.id === covered.layer);
   }
   canGrip = false;
   canExtractProp = false;
@@ -198,7 +202,7 @@ export class Production {
     this.closedAtRest = !!work.figure.structure.motion.closedAtRest;
     // These are choices for inspection only. A bounding box cannot prove
     // that the eye stays under opaque paint in the exported motion.
-    this.eyeCovers = [];
+    this.eyeCovers = undefined;
     if (this.current.needsFace && this.current.originalEyes === 'obscured' && work.doc.kind === 'psd') {
       const { parts } = work.figure;
       const index = parts.findIndex((p) => p.joint.role === 'face');

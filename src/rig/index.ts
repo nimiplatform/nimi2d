@@ -1132,7 +1132,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const binding = current.figure.structure.bindings.get(l.id)!;
     const visible = current.figure.parts;
     const cover = binding.coveredEye;
-    if (cover) {
+    if (cover?.layer) {
       const layer = visible.find((p) => p.layer.id === cover.layer)?.layer;
       if (layer) {
         eyeCover.hidden = false;
@@ -2174,7 +2174,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         else if (r.originalEyes === 'closed')
           lead = '分层已保留。原画中的双眼闭着，还需要睁眼时的画面才能制作注视动作。';
         else if (r.originalEyes === 'obscured')
-          lead = '眼睛被挡住或看不清，请核对眼位和前景遮挡。分层已保留，暂时无法导出动画。';
+          lead = '还需确认侧脸或遮挡处的眼位。分层已保留，暂时无法导出动画。';
         else lead = '眼睛和嘴唇还没分开。分层已保留，暂时无法导出动画。';
       }
       job(lead, undefined, r.result);

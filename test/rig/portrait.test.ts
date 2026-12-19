@@ -31,8 +31,13 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
   assert.deepEqual(lastMarks([action('mark_features', eye), first]), eye);
   const covered = { ...eye, covered: { side: 'viewerLeft', layer: 'p2' } };
   assert.deepEqual(lastMarks([action('mark_features', covered)]), covered);
+  const profile = { ...eye, covered: { side: 'viewerLeft', profile: true } };
+  assert.deepEqual(lastMarks([action('mark_features', profile)]), profile);
   for (const change of [
     { viewerLeftIris: [210, 222, 300, 320] },
+    { covered: { side: 'viewerLeft' } },
+    { covered: { ...profile.covered, profile: false } },
+    { covered: { ...profile.covered, layer: 'p2' } },
     { covered: { side: 'viewerRight', layer: 'p2' } },
     { covered: { side: 'viewerLeft', layer: 'hat' } },
     { covered: { side: 'left', layer: 'p2' } },
