@@ -1,0 +1,78 @@
+import { pack } from '../document';
+import type { Active } from '../project';
+import { editSchema, operations, type Motion } from '../rig';
+import type { Receipt } from './record';
+
+export function pastDirections(work: Active) {
+  return work.doc.past.flatMap((row) => (row.kind === 'group' && row.direction ? [row.direction] : []));
+}
+
+export function belongsTo(work: Active, record: Receipt) {
+  return record.editBase?.project === work.doc.id && record.editBase.original === work.doc.original;
+}
+
+export function considered(work: Active, record: Receipt) {
+  return (
+    record.dismissed ||
+    [...work.doc.past, ...work.doc.future].some(
+      (row) => row.kind === 'group' && row.direction?.turn === record.id,
+    )
+  );
+}
+
+// Give the agent actual changes, including the artist's partial selections.
+// An earlier summary might describe a change the artist did not accept.
+export function directionContext(work: Active) {
+  let m = work.original.structure.motion;
+  const rows = [];
+  for (const row of work.doc.past) {
+    const prior = m,
+      parts = new Set<string>();
+    for (const op of operations([row])) {
+      if (op.kind === 'motion') m = op.motion;
+      else if (op.kind === 'shade') for (const id of op.stain.layers) parts.add(id);
+      else parts.add(op.layer);
+    }
+    const changes: Record<string, [number | boolean | null, number | boolean | null]> = {};
+    for (const key of new Set([...Object.keys(m), ...Object.keys(prior)] as (keyof Motion)[])) {
+      if (m[key] === prior[key]) continue;
+      const value = key === 'openEyes' || key === 'hairFlow' || key === 'clothFlow' ? 1 : null;
+      changes[key] = [prior[key] ?? value, m[key] ?? value];
+    }
+    const note = row.kind === 'group' ? row.direction : undefined;
+    if (note || Object.keys(changes).length || parts.size)
+      rows.push({
+        ...(note && { request: note.request }),
+        changes,
+        layers: [...parts],
+      });
+  }
+  return rows.slice(-8);
+}
+
+// Acceptance annotates the same undo step. Undo and redo travel with the
+// accepted direction, including a decision to use only some of the changes.
+export function markAccepted(before: Active, next: Active, record: Receipt, partial: boolean) {
+  if (
+    !belongsTo(before, record) ||
+    considered(before, record) ||
+    before.doc.id !== next.doc.id ||
+    before.doc.original !== next.doc.original ||
+    next.doc.revision !== before.doc.revision + 1 ||
+    next.doc.past.length !== before.doc.past.length + 1
+  )
+    throw new Error('当前工程已改变，请重新对照这次修改。');
+  const step = next.doc.past.at(-1)!;
+  const annotated = editSchema.parse({
+    kind: 'group',
+    changes: [...operations([step])],
+    direction: {
+      turn: record.id,
+      request: record.intent,
+      response: partial ? '已采用选中的部分。' : record.result,
+    },
+  });
+  const result = { ...next, doc: { ...next.doc, past: [...before.doc.past, annotated] } };
+  pack(result);
+  return result;
+}

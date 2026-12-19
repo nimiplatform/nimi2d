@@ -1,0 +1,254 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { applyChoices, propose } from '../../src/rig/agent/reconcile';
+import { considered, directionContext, markAccepted, pastDirections } from '../../src/rig/agent/direction';
+import type { Receipt } from '../../src/rig/agent/record';
+import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
+import { revise, buildRevision, type Active } from '../../src/rig/project';
+import { buildFigure } from '../../src/rig/stage';
+import {
+  poseMesh,
+  sample,
+  structure,
+  type Motion,
+  type Layer,
+  type Page,
+  type Binding,
+  type Operation,
+  type FlexPin,
+} from '../../src/rig/rig';
+
+function layer(id: string, name: string, x: number, y: number, w: number, h: number): Layer {
+  const image = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) };
+  const texture = {
+    width: w,
+    height: h,
+    getContext: () => ({ getImageData: () => ({ ...image, data: image.data.slice() }) }),
+  } as unknown as HTMLCanvasElement;
+  return { id, name, x, y, w, h, texture };
+}
+const page: Page = {
+  w: 180,
+  h: 190,
+  warnings: [],
+  layers: [
+    layer('p0', 'face', 68, 12, 44, 46),
+    layer('p1', 'body', 41, 49, 98, 129),
+    layer('p2', 'arm_R', 13, 66, 44, 88),
+    layer('p3', 'arm_L', 124, 60, 43, 94),
+    layer('p4', 'film', 42, 110, 99, 28),
+  ],
+};
+const bind = (layer: string, settings: Binding): Operation => ({ kind: 'bind', layer, settings });
+const motion = (w: Active, changes: Partial<Motion>): Operation => ({
+  kind: 'motion',
+  motion: { ...w.figure.structure.motion, ...changes },
+});
+const draft = (w: Active) => ({ ...w, doc: { ...w.doc, id: crypto.randomUUID() } });
+async function drawing() {
+  const file = await start(Uint8Array.of(1, 2, 3), '放映员', 'psd');
+  const original = buildFigure(page, structure(page, []));
+  return revise({ ...file, page, original, figure: original, basis: original.basis, textures: new Map() }, [
+    bind('p4', { role: 'stationary' }),
+    bind('p2', { role: 'arm', gain: 0.8 }),
+  ]);
+}
+async function reopen(w: Active): Promise<Active> {
+  const file = await unpack(pack(w));
+  const original = buildFigure(page, structure(page, [], matchBasis(page, file.basis)), file.basis);
+  const figure = buildRevision(original, file.doc.past, w.textures);
+  return { ...file, original, figure, page: figure.page, textures: w.textures };
+}
+const pins: FlexPin[] = [
+  { target: 'p2', point: [49.5, 122.5] },
+  { target: 'p3', point: [131.5, 122.5] },
+];
+
+test('an accepted request and only its chosen effects travel with the project', async () => {
+  let current = await drawing();
+  const before = current;
+  const rounds = [
+    ['眼睛睁小一点。', { openEyes: 0.72 }],
+    ['头发再自然一点，衣服少动些。', { hairFlow: 1.15, clothFlow: 0.62 }],
+    ['衣服用上一版。', { clothFlow: 1 }],
+  ] as const;
+  for (const [intent, changes] of rounds) {
+    const job = {
+      id: crypto.randomUUID(),
+      intent,
+      result: '已调整。',
+      editBase: { project: current.doc.id, original: current.doc.original },
+    } as Receipt;
+    const proposal = await revise(draft(current), [motion(current, changes)]);
+    const next = await applyChoices(
+      current,
+      proposal,
+      current,
+      propose(current, proposal, current).choices.map((c) => c.id),
+    );
+    assert.throws(
+      () => markAccepted({ ...current, doc: { ...current.doc, id: crypto.randomUUID() } }, next, job, false),
+      /工程/,
+    );
+    current = await reopen(markAccepted(current, next, job, false));
+    assert.equal(considered(current, job), true);
+  }
+  const values = current.figure.structure.motion;
+  assert.equal(values.openEyes, 0.72);
+  assert.equal(values.hairFlow, 1.15);
+  assert.equal(values.clothFlow, 1);
+  assert.deepEqual(
+    pastDirections(current).map((d) => d.request),
+    rounds.map(([text]) => text),
+  );
+  assert.deepEqual(directionContext(current).at(-1)?.changes, { clothFlow: [0.62, 1] });
+  assert.equal(current.doc.revision, before.doc.revision + 3);
+  const undo = await reopen({ ...current, doc: edit(current.doc, 'undo') });
+  assert.equal(undo.figure.structure.motion.clothFlow, 0.62);
+  assert.equal(pastDirections(undo).length, 2);
+  const again = await reopen({ ...undo, doc: edit(undo.doc, 'redo') });
+  assert.deepEqual(directionContext(again), directionContext(current));
+});
+
+test('late edits retain the latest author controls and replay as one undoable change', async () => {
+  const base = await drawing();
+  const suggestion = await reopen(
+    await revise(draft(base), [
+      motion(base, { hairFlow: 0.45, clothFlow: 0.32, openEyes: 0.61 }),
+      bind('p2', { role: 'arm', gain: 0.52 }),
+      bind('p4', { role: 'fixed', flex: pins }),
+    ]),
+  );
+  const current = await reopen(
+    await revise(base, [
+      motion(base, { hairFlow: 0.7, gaze: 0.4, blinkMs: 200 }),
+      bind('p2', { role: 'arm', gain: 0.8, pivot: [0.42, 0.14] }),
+    ]),
+  );
+  const { choices } = propose(base, suggestion, current);
+  assert.deepEqual(
+    choices.filter((c) => c.conflict).map((c) => c.id),
+    ['motion.hairFlow'],
+  );
+  const selected = choices.filter((c) => !c.conflict).map((c) => c.id);
+  const next = await applyChoices(base, suggestion, current, selected);
+  assert.equal(next.doc.id, current.doc.id);
+  assert.equal(next.bytes, current.bytes);
+  assert.equal(next.doc.revision, current.doc.revision + 1);
+  assert.deepEqual(next.figure.structure.motion, {
+    ...current.figure.structure.motion,
+    clothFlow: 0.32,
+    openEyes: 0.61,
+  });
+  assert.deepEqual(next.figure.structure.bindings.get('p2'), {
+    role: 'arm',
+    gain: 0.52,
+    pivot: [0.42, 0.14],
+  });
+  assert.equal(await applyChoices(base, suggestion, next, selected), next);
+  const saved = await reopen(next);
+  const film = saved.figure.parts.find((p) => p.layer.id === 'p4')!;
+  assert.deepEqual(film.joint.flex, pins);
+  const at = (ms: number) =>
+    poseMesh(film.mesh, film.layer, film.joint, sample(saved.figure.structure.motion, ms), 0);
+  assert.notDeepEqual(at(1450), at(0));
+  const undo = await reopen({ ...saved, doc: edit(saved.doc, 'undo') });
+  assert.deepEqual(undo.doc.past, current.doc.past);
+  const redo = await reopen({ ...undo, doc: edit(undo.doc, 'redo') });
+  assert.deepEqual(redo.figure.structure.bindings, saved.figure.structure.bindings);
+  const accepted = await applyChoices(base, suggestion, redo, ['motion.hairFlow']);
+  assert.deepEqual(accepted.figure.structure.motion, { ...saved.figure.structure.motion, hairFlow: 0.45 });
+  assert.deepEqual(propose(base, suggestion, accepted).choices, []);
+});
+
+test('returning to a previous value protects that choice while a separate change remains selectable', async () => {
+  const base = await drawing();
+  const first = await revise(base, [
+    motion(base, { openEyes: 0.4 }),
+    bind('p2', { role: 'arm', gain: 0.32 }),
+  ]);
+  const latest = await revise(first, [motion(base, { gaze: 0.25 }), bind('p2', { role: 'arm', gain: 0.8 })]);
+  const candidate = await revise(draft(base), [
+    motion(base, { openEyes: 0.7, clothFlow: 0.5 }),
+    bind('p2', { role: 'arm', gain: 0.5 }),
+  ]);
+  const choices = propose(base, candidate, latest).choices;
+  const undone = await reopen({ ...first, doc: edit(first.doc, 'undo') });
+  assert.deepEqual(
+    propose(base, candidate, undone).choices.map((c) => c.conflict),
+    choices.map((c) => c.conflict),
+  );
+  assert.deepEqual(
+    choices
+      .filter((c) => c.conflict)
+      .map((c) => c.id)
+      .sort(),
+    ['motion.openEyes', 'p2.gain'],
+  );
+  const only = await applyChoices(base, candidate, latest, ['motion.clothFlow']);
+  assert.deepEqual(only.figure.structure.motion, { ...latest.figure.structure.motion, clothFlow: 0.5 });
+  const restore = await revise(draft(only), [motion(only, { clothFlow: undefined })]);
+  const final = await applyChoices(only, restore, only, ['motion.clothFlow']);
+  assert.deepEqual(final.figure.structure.motion, latest.figure.structure.motion);
+});
+
+test('different artwork, changed binding basis and a rewritten candidate history cannot be applied', async () => {
+  const base = await drawing();
+  const candidate = await revise(draft(base), [motion(base, { turn: 0.35 })]);
+  const other = await start(Uint8Array.of(9, 8, 7), 'other', 'psd');
+  assert.throws(() => propose(base, candidate, { ...base, ...other }), /原稿/);
+  const changed = { ...base, basis: { ...base.basis, motion: { ...base.basis.motion, gaze: 0 } } };
+  assert.throws(() => propose(base, changed, base), /绑定/);
+  const old = { ...candidate, doc: edit(edit(candidate.doc, 'undo'), 'undo') };
+  await assert.rejects(applyChoices(base, old, base, ['motion.turn']), /版本/);
+  assert.equal(await applyChoices(base, candidate, base, []), base);
+});
+
+test('a tint applies once over an existing mask and cannot miss its selection or erase another layer', async (t) => {
+  // The Node fixture only needs a destination for the editor's tinted pixels.
+  Object.assign(globalThis, {
+    document: { createElement: () => ({ getContext: () => ({ putImageData() {} }) }) },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'document');
+  });
+  const base = await drawing();
+  const author = await revise(base, [{ kind: 'shade', stain: { layers: ['p2', 'p3'], shade: 0.89 } }]);
+  const candidate = await revise(draft(base), [
+    { kind: 'shade', stain: { layers: ['p2'], shade: 0.7 } },
+    { kind: 'shade', stain: { layers: ['p1'], shade: 0.95 } },
+  ]);
+  const [choice, independent] = propose(base, candidate, author).choices;
+  assert.ok(choice.conflict);
+  assert.equal(independent.conflict, false);
+  const accepted = await applyChoices(base, candidate, author, [choice.id]);
+  const saved = await reopen(accepted);
+  assert.deepEqual(saved.figure.structure.stains, [
+    { layers: ['p2', 'p3'], shade: 0.89 },
+    { layers: ['p2'], shade: 0.7 },
+  ]);
+  assert.equal(await applyChoices(base, candidate, saved, [choice.id]), saved);
+  const miss = await revise(draft(base), [
+    { kind: 'shade', stain: { layers: ['p2'], shade: 0.7, rect: [0.8, 0.8, 1, 1] } },
+  ]);
+  await assert.rejects(applyChoices(base, miss, base, [choice.id]), /选区/);
+  const patch: Operation = {
+    kind: 'redraw',
+    layer: 'p2',
+    sourceName: 'arm_R',
+    generated: true,
+    settings: base.figure.structure.bindings.get('p2')!,
+    png: 'AQID',
+    digest: 'f'.repeat(64),
+    bounds: [13, 66, 44, 88],
+    keepShade: false,
+  };
+  // A valid in-memory preview must not be used to bypass payload verification.
+  const doc = edit(draft(base).doc, patch);
+  const figure = buildRevision(base.original, doc.past, new Map([[patch.digest, page.layers[2].texture]]));
+  const broken = { ...base, figure, doc };
+  const [ink] = propose(base, broken, author).choices;
+  assert.match(ink.blocked!, /调色/);
+  await assert.rejects(applyChoices(base, broken, author, [ink.id]), /调色/);
+  await assert.rejects(applyChoices(base, broken, base, [ink.id]), /损坏/);
+});

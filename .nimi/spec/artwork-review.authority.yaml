@@ -20,9 +20,29 @@ units:
     kind: rule
     title: Judge the rendered work
     modality: must
-    statement: The production agent compares the final rendered motion with the illustration and intent, judges the relevance of visual observations and chooses whether to repair, finish or request author review. Studio distinguishes measured facts from observations about style, framing, occlusion, contact and contours.
+    statement: The production agent compares the rendered motion with the illustration and the author's goal for this round. A usable result may be delivered with minor visible limitations. The agent explains their effect and stops once further work would add little value. Studio distinguishes measurements from visual judgments.
     condition: When the production agent evaluates an artwork take.
-    failure: Missing visual evidence, unresolved defects or conflicting requirements leave a candidate for the author.
+    failure: A broken or unusable result, an unmet essential requirement, missing evidence or a decision reserved for the author prevents completion.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
+  - id: rule.studio.artwork-feedback
+    kind: rule
+    title: Continue the same artwork
+    modality: must
+    statement: The author can request changes in natural language while looking at the animation. Studio carries forward the accepted work and preferences, lets the author compare the proposal with their latest revision, and applies only chosen changes as an undoable edit. Reviewing or reopening work preserves the editing position and the author's choices.
+    condition: When continuing an existing project.
+    failure: A stale or conflicting proposal cannot overwrite the author's edits. Independent changes can be reapplied. Conflicts require a decision about the affected part.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
+  - id: rule.studio.artwork-automation
+    kind: rule
+    title: Distinguish creative direction from manual production
+    modality: must
+    statement: Feedback, aesthetic choices, version selection and revision requests are normal parts of assisted creation. Studio evaluates practical usefulness, the need for manual technical work and unattended first attempts separately.
+    condition: When evaluating automated creation from an illustration.
+    failure: Work needing a person to mask, rig, animate or repair the asset cannot be reported as unattended production.
     relations:
       - type: applies_to
         target: definition.studio.artwork-take

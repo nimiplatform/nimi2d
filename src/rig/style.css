@@ -171,8 +171,80 @@
 .rig-workspace .sections button {
   background: none;
   border: 0;
-  padding: 0 16px;
+  padding: 0 clamp(6px, .85vw, 15px);
   color: var(--muted);
+}
+.rig-workspace .sections #rig-talkTab.waiting::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 0 7px 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#rig-feedback {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.6;
+  :is(p,details) { margin: 0 0 14px; }
+  p { white-space: pre-wrap; }
+  p:empty { display:none; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  details[open] summary { margin-bottom: 12px; }
+  .request {
+    width: fit-content;
+    max-width: 96%;
+    margin-left: auto;
+    border-radius: 14px 14px 2px;
+    padding: 9px 13px;
+    background: #253b36;
+    color: #cdf4e8;
+  }
+  .row { display: flex; flex-wrap: wrap; margin: 10px 0; }
+  .row button { flex: 1; }
+  #rig-turnProgress:not(:empty) { font-size: 13px; margin-top: 12px; }
+  #rig-conversation:not(:empty) { margin-bottom: 20px; }
+  #rig-proposal { padding-bottom: 4px; }
+  #rig-conversation summary { font-size: 12px; }
+  #rig-changeList label { display:flex; align-items:start; gap: 8px; padding: 5px 0; cursor: pointer; }
+  #rig-changeList input { margin: 5px 0 0; accent-color: var(--accent); }
+  #rig-changeList small { display: block; }
+  #rig-requestScope { font-weight: 600; }
+  #rig-requestTerms { color: var(--muted); }
+  #rig-watchChange, #rig-askForChange { width:100%; min-height:38px; }
+  #rig-comment {
+    display:block;
+    width:100%;
+    min-height:104px;
+    resize:vertical;
+    line-height:1.6;
+    margin:10px 0 12px;
+    padding:10px;
+    border-radius:10px;
+  }
+  #rig-paintOption { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); margin-bottom:12px; }
+}
+#rig-duet {
+  width: min(1120px,96vw);
+  max-width: none;
+  padding: 18px;
+  form {display:grid;gap:14px;}
+  .row {justify-content:space-between;}
+  #rig-duetFrames {display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:12px;}
+  figure {
+    position:relative;
+    margin:0;
+    display:grid;
+    border-radius:10px;
+    background:radial-gradient(ellipse at center,#32383f,#1d2026);
+    place-items:center;
+    height:min(62vh,590px);
+  }
+  figcaption { position:absolute;left:12px;top:12px;background:#101217c9;border-radius:5px;padding:4px 9px; }
+  canvas {max-width:100%;max-height:100%;min-width:0;min-height:0;}
+  #rig-duetTime {flex:1;}
+  time {font-variant-numeric:tabular-nums;min-width:64px;}
 }
 .rig-workspace .sections button[aria-pressed='true'] {
   font-weight: 600;

@@ -14,6 +14,10 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 
 ## Animate artwork
 
+Open a take and choose **一起改** to describe your next change. For example, soften the eyes, then change the hair movement while keeping that gaze. **对照试放** plays the current and proposed versions side by side. A useful take can have minor imperfections. The assistant explains visible limits. You decide which changes to keep. You can carry on editing while you wait. Where the edits overlap, your version stays selected until you decide.
+
+Motion edits need only a vision model. Each request shows the media, recent changes and instructions it will send, and the maximum number of calls. Choose additional painting only when needed. Accepted changes and requests stay with the project through undo, redo and reopening. An exported NRIG includes accepted feedback. Use GLB for playback.
+
 Choose **让原画动起来** and describe the motion you want for your PNG. Transparent or solid backgrounds are easier to separate. For a character in a scene, check for missing hair tips, openings and props. If you have a layered SVG of the same composition, use **选择分层 SVG** to extract the drawing locally. The SVG supplies closed eyes, the open mouth and details hidden behind other parts. Check the eyes, lips, collar and wrists in motion before saving. Keep both source files for further edits.
 
 Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.

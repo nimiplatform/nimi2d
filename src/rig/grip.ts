@@ -344,14 +344,21 @@ function mount(
     const prior = cache.get(pose);
     if (prior) return prior;
     const out = new Map<string, Float32Array>();
-    const driven = sides.map(({ palm, arm }) => ({ hand: vertices(palm, pose), cuff: vertices(arm, pose) }));
+    // Solve the wrist and held item on the original motion. A fabric
+    // edit reaches only the free cloth outside the wrist constraint.
+    const gripPose = (pose.clothFlow ?? 1) === 1 ? pose : { ...pose, clothFlow: 1 };
+    const driven = sides.map(({ palm, arm }) => ({
+      hand: vertices(palm, gripPose),
+      cuff: vertices(arm, gripPose),
+    }));
     const wants = sides.flatMap(({ hold, end }, i) => [hold.at(driven[i].hand), end.at(driven[i].cuff)]);
     const transform = planted ? planted(driven[0]) : fit(rest, wants);
     const prop = support ? sides[0].prop.flat : transform(sides[0].prop.flat);
     out.set(item.layer.id, prop);
     for (const [i, s] of sides.entries()) {
+      const fabric = gripPose !== pose && s.arm.joint.role === 'sleeve' ? vertices(s.arm, pose) : driven[i].cuff;
       const hand = transform(s.hold.flat),
-        cuff = transform(s.end.flat, driven[i].cuff, s.weight);
+        cuff = transform(s.end.flat, fabric, s.weight);
       out.set(s.palm.layer.id, hand);
       out.set(s.arm.layer.id, cuff);
       if (review) {
@@ -366,7 +373,7 @@ function mount(
         // the final contact centre alone would hide that correction.
         for (const [actual, original] of [
           [hand, driven[i].hand],
-          [cuff, driven[i].cuff],
+          [cuff, fabric],
         ]) {
           for (let v = 0; v < actual.length; v += 2) {
             report.correctionPx = Math.max(

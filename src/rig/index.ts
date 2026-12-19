@@ -59,6 +59,7 @@ import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
+import { feedback } from './feedback';
 import { chooseFlex } from './flex-editor';
 import { canFlex, releaseFlex } from './flex-options';
 import { chooseIris, extractedEye } from './iris-editor';
@@ -234,7 +235,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     scenePiece.textContent = '圈选静物';
     scenePiece.setAttribute('aria-pressed', 'false');
     backdrop.setAttribute('aria-pressed', 'false');
-    button('adopt').textContent = '打开候选工程';
+    button('adopt').textContent = '打开工程，继续改';
     el('sceneNote').hidden = true;
     studio.classList.remove('reviewing');
     viewport.hidden = button('motionView').hidden = true;
@@ -351,6 +352,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el(b.dataset.pane!).hidden = b.dataset.pane !== next;
     }
     studio.querySelector('.scroll')!.scrollTop = 0;
+    if (next==='feedback') directions.open();
   }
   function editTool(next: string) {
     if (next !== 'shadeTool' || !selected.size) cancelSample();
@@ -1488,6 +1490,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     });
   function refresh() {
     if (!current) return;
+    directions.refresh();
     button('eyeStudy').hidden = !hasIris(current);
     refreshTitle();
     const { motion } = current.figure.structure;
@@ -1529,11 +1532,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const controls = [
       ['turn', '转头', -1],
       ['gaze', '注视', -1],
+      ['openEyes','睁眼幅度',0],
       ['blink', '闭眼', 0],
       ['blinkMs', '停顿 ms', 40],
       ['mouth', '张口', 0],
       ['arm', '摆臂', 0],
-      ['drag', '发梢与袖摆', 0],
+      ['drag', '跟随强度', 0],
+      ['hairFlow','发梢摆动',0],
+      ['clothFlow','衣料摆动',0],
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls) {
@@ -1545,15 +1551,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const control = slider(
         panel,
         label,
-        motion[key],
+        motion[key] ?? 1,
         min,
-        key === 'blinkMs' ? 420 : 1,
+        key === 'blinkMs' ? 420 : key === 'hairFlow' || key === 'clothFlow' ? 1.5 : 1,
         key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
         (n) => {
           const next = { ...motion, [key]: n };
           commit({ kind: 'motion', motion: next });
           const at =
-            key === 'blink' || key === 'blinkMs' || key === 'leftCorrection'
+            key === 'blink' || key === 'blinkMs' || key === 'leftCorrection' || key === 'openEyes'
               ? blinkReviewTime(next, key)
               : key === 'gaze'
                 ? 720
@@ -1567,6 +1573,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         },
       );
       if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
+      if (key === 'hairFlow' || key === 'clothFlow') {
+        const shown = key==='hairFlow' ? ['hair'] : ['sleeve','skirt'];
+        control.parentElement!.hidden=!current.figure.parts.some(p=>shown.includes(p.joint.role));
+      }
       if (key === 'mouth') {
         let cadence = panel.querySelector<HTMLSelectElement>('[aria-label="张口节奏"]');
         if (!cadence) {
@@ -1898,6 +1908,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       trailDialog.close('cancel');
       holdDialog.close('cancel');
       gazeDialog.close();
+      directions.close();
       irisDialog.close('cancel');
     }
     epoch++;
@@ -2295,6 +2306,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       current = undefined;
       selected.clear();
       studio.classList.add('empty');
+      directions.refresh();
       el('diagnostic').hidden = el('editing').hidden = true;
       viewport.hidden = true;
       status('');
@@ -2702,7 +2714,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const prior = continuing ? production?.current : undefined;
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
-    const verified = await choices(await scope());
+    const drawing = seed ? seed==='eyes'||seed==='occlusion' : !prior || !!prior.illustrator;
+    let verified = await choices(await scope(),drawing);
     if (
       file !== selectedPNG ||
       lifetime.signal.aborted ||
@@ -2716,17 +2729,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       prior.candidate?.fitted &&
       !prior.painting &&
       (prior.directorRevision !== verified.director.revision ||
-        prior.illustrationRevision !== verified.illustrator.revision ||
+        prior.illustrationRevision !== verified.illustrator?.revision ||
         prior.director !== verified.director.provider ||
-        prior.illustrator !== verified.illustrator.provider)
+        prior.illustrator !== verified.illustrator?.provider)
     ) {
       seed = 'candidate';
+      verified = { director: verified.director };
     }
     reviewSource = seed;
     choice = verified;
     previousRun = prior?.id ?? '';
     extension = prior && !seed ? correctionLimit(prior) : undefined;
-    if ((seed === 'occlusion' || seed === 'eyes') && !verified.illustrator.mask) {
+    if ((seed === 'occlusion' || seed === 'eyes') && !verified.illustrator?.mask) {
       choice = undefined;
       throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
     }
@@ -2755,7 +2769,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
     else if (seed) note('检查结果另存为新候选，原记录不变。');
     limit('看图和修正', decisions, verified.director.provider);
-    if (remaining > 0) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
+    if (remaining > 0 && !verified.illustrator) throw new Error('这次修改需要支持补画的绘图模型。');
+    if (remaining > 0 && verified.illustrator) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
     else if (prior?.painting && !seed) note('将按上次请求找回绘图，不重新提交。');
     else note('沿用已有分层，不重新绘图。');
     note(
@@ -2763,7 +2778,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         (remaining > 0
           ? seed === 'eyes'
             ? '绘图模型只收到面部特写、眼部选区和要求。'
-            : verified.illustrator.mask
+            : verified.illustrator?.mask
               ? '绘图会发送原画、要求和局部选区。'
               : '绘图会发送原画和要求。'
           : ''),
@@ -2776,8 +2791,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       !prior?.painting &&
       remaining > 1 &&
       decisions > afterDrawing.png + 1 &&
-      verified.illustrator.role === 'reference' &&
-      verified.illustrator.formats.includes('png')
+      verified.illustrator?.role === 'reference' &&
+      verified.illustrator?.formats.includes('png')
     )
       note('分区输入超限时，助手可在上述额度内用较小副本再画一次。');
     if (
@@ -2789,8 +2804,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       !prior.eyesOnly &&
       remaining > 0 &&
       decisions > afterDrawing.png &&
-      verified.illustrator.role === 'reference' &&
-      verified.illustrator.formats.includes('png') &&
+      verified.illustrator?.role === 'reference' &&
+      verified.illustrator?.formats.includes('png') &&
       prior.failedDrawing !== 'png'
     ) {
       const guideNote = '只缩小绘制分区时的参考图。细小部件可能更难识别，剪图和取色仍用原画。';
@@ -2805,7 +2820,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         note(guideNote);
       }
     }
-    if (remaining > 0 && verified.illustrator.mask && !seed && !prior?.restoreOnly)
+    if (remaining > 0 && verified.illustrator?.mask && !seed && !prior?.restoreOnly)
       note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
     for (const line of requirementSummary(prior?.intent ?? el<HTMLTextAreaElement>('intent').value)) note(line);
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
@@ -2846,6 +2861,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     void run(() => verify(true, production?.current.needsFace ? 'eyes' : 'occlusion'));
   async function make() {
     if (jobAbort || !choice) return;
+    if(directions.running()) { job('请先等本轮修改结束，或在「一起改」里暂停。'); return; }
     const authorized = choice;
     const seed = reviewSource;
     const prior = previousRun ? production : undefined;
@@ -2882,7 +2898,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     try {
       const s = await scope();
       signal.throwIfAborted();
-      const verified = await choices(s);
+      const verified = await choices(s,!!authorized.illustrator);
       if (JSON.stringify(verified) !== JSON.stringify(authorized))
         throw new Error('模型已变化，请重新核对。');
       production = prior
@@ -3021,7 +3037,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     backdrop.setAttribute('aria-pressed', String(whole));
     scenePiece.setAttribute('aria-pressed', String(cut));
     scenePiece.textContent = piece ? '所选静物' : '圈选静物';
-    button('adopt').textContent = whole ? '打开带背景的工程' : cut ? '打开带静物的工程' : '打开候选工程';
+    button('adopt').textContent = whole ? '打开带背景的工程' : cut ? '打开带静物的工程' : '打开工程，继续改';
     el('sceneNote').hidden = !whole && !cut;
     el('backdropNote').hidden = !whole;
     el('pieceNote').hidden = !cut;
@@ -3087,9 +3103,27 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         seek(position.at);
       }
       job('已打开候选「' + target.doc.name + '」，请核对后保存。', target.doc.id);
+      if (!target.figure.issues.length) inspect('feedback');
       candidate = undefined;
       button('redrawAi').hidden = button('adopt').hidden = true;
     });
+  const directions = feedback(studio, {
+    current: () => current,
+    scope,
+    time: () => timeline.valueAsNumber,
+    source: (work) => artwork.get(work.original),
+    link: (work, source) => artwork.set(work.original, source),
+    unavailable: () => !!(jobAbort || trial || busy),
+    signal: lifetime.signal,
+    message,
+    apply: (work) => {
+      current = work;
+      renderLayers(work);
+      refresh();
+      draw();
+      status('已应用这次修改。保存工程后可以重开继续。');
+    },
+  });
   inspect('generate');
   return {
     open,
@@ -3112,6 +3146,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       trailDialog.close('cancel');
       holdDialog.close('cancel');
       gazeDialog.close();
+      directions.close();
       irisDialog.close('cancel');
       el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();

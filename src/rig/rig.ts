@@ -90,6 +90,7 @@ const stain = z.object({
   rect: z.tuple([value, value, value, value]).optional(),
   sample: z.object({ rgb: z.tuple([value, value, value]), tolerance: value }).optional(),
 });
+const flow = z.number().min(0).max(1.5);
 export const motion = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
@@ -97,11 +98,14 @@ export const motion = z.strictObject({
   singleOpening: z.boolean().optional(),
   reduceLipOverlap: z.boolean().optional(),
   blink: value,
+  openEyes: value.optional(),
   closedAtRest: z.literal(true).optional(),
   arm: value,
   leftInward: value.optional(),
   rightInward: value.optional(),
   drag: value,
+  hairFlow: flow.optional(),
+  clothFlow: flow.optional(),
   blinkMs: z.number().int().min(40).max(420),
   leftCorrection: z.number().min(-1).max(1),
 });
@@ -144,7 +148,19 @@ export type Operation = z.infer<typeof operation>;
 // half of that action to undo, redo or a saved project.
 export const editSchema = z.discriminatedUnion('kind', [
   ...operation.options,
-  z.strictObject({ kind: z.literal('group'), changes: z.array(operation).min(2).max(128) }),
+  z
+    .strictObject({
+      kind: z.literal('group'),
+      changes: z.array(operation).min(1).max(128),
+      direction: z
+        .strictObject({
+          turn: z.uuid(),
+          request: z.string().trim().min(1).max(1600),
+          response: z.string().max(1200),
+        })
+        .optional(),
+    })
+    .refine((group) => group.changes.length > 1 || !!group.direction),
 ]);
 export type Edit = z.infer<typeof editSchema>;
 export function* operations(edits: Edit[]) {
@@ -175,12 +191,14 @@ export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, swa
 export const duration = 3200;
 
 export function restPose(m: Motion): Pose {
-  return m.closedAtRest ? { ...neutral, blink: 1 } : neutral;
+  const pose = m.closedAtRest ? { ...neutral, blink: 1 } : neutral;
+  return m.openEyes === undefined ? pose : { ...pose, openEyes: m.openEyes };
 }
 
 export const openingMs = 720;
 export const blinkHoldStart = (m: Motion) => (m.closedAtRest ? 1500 : 860);
-export function blinkReviewTime(m: Motion, control: 'blink' | 'blinkMs' | 'leftCorrection') {
+export function blinkReviewTime(m: Motion, control: 'blink' | 'blinkMs' | 'leftCorrection' | 'openEyes') {
+  if (control === 'openEyes') return m.closedAtRest ? openingMs : 0;
   const start = blinkHoldStart(m);
   if (control === 'leftCorrection') return start - 53;
   if (control === 'blinkMs') return start + m.blinkMs;
@@ -273,11 +291,14 @@ export function sample(m: Motion, ms: number): Pose {
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
     blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
+    ...(m.openEyes === undefined ? {} : { openEyes: m.openEyes }),
     mouth: aperture(m, ms),
     ...(m.reduceLipOverlap ? { reduceLipOverlap: true } : {}),
     arm: m.arm * lift(ms),
     ...(m.leftInward ? { leftInward: m.leftInward * lift(ms) } : {}),
     ...(m.rightInward ? { rightInward: m.rightInward * lift(ms) } : {}),
+    ...(m.hairFlow === undefined ? {} : { hairFlow: m.hairFlow }),
+    ...(m.clothFlow === undefined ? {} : { clothFlow: m.clothFlow }),
     sway: m.drag && m.turn && ms < duration ? m.drag * m.turn * follow(ms, turn, 12) : 0,
     cloth: m.drag && m.arm && ms < duration ? m.drag * m.arm * follow(ms, lift, 16) : 0,
   };
@@ -906,6 +927,8 @@ function eyeProjection(j: Joint, turn: number, gaze: number) {
   if (follow || inset) return { follow, inset, skin };
 }
 
+const closedStrokeStart = 0.68;
+
 export function poseMesh(
   mesh: Mesh,
   layer: Box & { paintBase?: Box },
@@ -944,8 +967,15 @@ export function poseMesh(
   const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
   const surface = j.eyeSurface ? eyeProjection(j, pose.turn, pose.gaze * (1 - blink)) : undefined;
   const travel = isEye ? gazeTravel(j) : 0;
-  const stroke = isEye ? ease((blink - 0.68) / 0.32) : 0;
-  const opening = j.closed ? (1 - blink) * (1 - ease((blink - 0.8) / 0.2)) : 1 - 0.91 * blink;
+  const stroke = isEye ? ease((blink - closedStrokeStart) / (1 - closedStrokeStart)) : 0;
+  // At the narrowest setting keep the last open shape before the
+  // closed stroke appears. Only the blink curve can bring in that ink.
+  const natural = j.closed ? (1 - blink) * (1 - ease((blink - 0.8) / 0.2)) : 1 - 0.91 * blink;
+  const opening = natural * (1 - closedStrokeStart * (1 - (pose.openEyes ?? 1)));
+  const lid = j.closed ? center(j.closed)[1] : eye ? eye.y + 0.66 * eye.h : 0;
+  // Narrow around the pupil. Preserve its projected centre and the
+  // authored tilt through a turn, including the handoff to the closed lid.
+  const offsetY = isEye && eye ? (center(iris ?? eye)[1] - lid) * (natural - opening) : 0;
   // Once covered by the closed stroke, return the hidden surface to
   // zero height. A curved surface alone would leave nonzero triangles.
   // Correcting a single eye must not extend the authored closed interval.
@@ -973,7 +1003,6 @@ export function poseMesh(
     let aperture = 1;
     let axis = headX;
     if (isEye && eye) {
-      const lid = j.closed ? center(j.closed)[1] : eye.y + 0.66 * eye.h;
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
       if (white && iris && (role === 'white' || role === 'lash')) {
         const u = clamp((x - white.x) / white.w);
@@ -981,15 +1010,18 @@ export function poseMesh(
       }
       const scale = role === 'blink' ? stroke : opening;
       y = lid + (y - lid) * scale;
-      aperture = scale;
+      if (role !== 'blink') y += offsetY;
+      aperture = role === 'blink' ? stroke : natural;
       if (role === 'blink' && stroke && opening) {
         // During overlap, both painted lines share the upper lash's path
         // and head tilt. A single-piece eye has only its aperture as a guide.
         const upper = j.eyeSurface?.lashY?.(x, pose.gaze);
-        const amount = opening * ease((blink - 0.68) / 0.06);
+        const overlap = ease((blink - closedStrokeStart) / 0.06);
+        const amount = opening * overlap;
+        y += offsetY * overlap;
         if (upper !== undefined) {
           y += (upper - lid) * amount;
-          aperture += amount;
+          aperture += natural * overlap;
         } else {
           const u = clamp((x - eye.x) / eye.w);
           y -= 0.45 * eye.h * Math.sin(Math.PI * u) * amount;
@@ -1040,18 +1072,20 @@ export function poseMesh(
       }
       const tilt = u * aperture + ((axis - headX) / head.w) * (1 - aperture);
       y += head.h * pose.turn * tiltGain * tilt * 0.018;
-      if (role === 'hair') x += pose.sway * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
+      if (role === 'hair')
+        x += pose.sway * (pose.hairFlow ?? 1) * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
     }
     if (role !== 'fixed') {
       const upper = isHead || limb ? 1 : ease((j.waistY - y) / Math.max(j.waistY - j.shoulderY, 1));
       x += upper * shiftX;
       y += upper * shiftY;
-      if (role === 'skirt') x += pose.sway * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
+      if (role === 'skirt')
+        x += pose.sway * (pose.clothFlow ?? 1) * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
     }
     if (role === 'sleeve') {
       const base = layer.paintBase;
       const v = base ? (mesh.rest[i + 1] - base.y) / base.h : mesh.uv[i + 1];
-      x += dir * pose.cloth * gain * (base ?? layer).w * 0.095 * ease(v);
+      x += dir * pose.cloth * (pose.clothFlow ?? 1) * gain * (base ?? layer).w * 0.095 * ease(v);
       if (j.seam) {
         const lock = j.seam[i / 2] * (j.attachment ?? 1);
         const originalX = layer.x + mesh.uv[i] * layer.w;

@@ -20,6 +20,14 @@ const base = (id: string) => 'rig/production/' + id + '/';
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const eyePair = z.strictObject({ eyes: eyesSelection, target: digest });
 const count = z.int().nonnegative();
+const editBase = z.strictObject({
+  project: z.uuid(),
+  original: z.hash('sha256'),
+  number: z.int().positive(),
+  digest,
+  stageReference: z.boolean(),
+  at: z.int().min(0).max(3200),
+});
 const timing = z.strictObject({
   step: z.int().positive(),
   mode: z.enum(['stream', 'execute']),
@@ -29,78 +37,93 @@ const timing = z.strictObject({
   traceId: z.string().max(512).optional(),
 });
 export type ModelTime = z.infer<typeof timing>;
-const receipt = z.strictObject({
-  id: z.uuid(),
-  name: z.string().min(1).max(240),
-  intent: z.string().max(1600),
-  lockBaseline: motion.optional(),
-  created: count,
-  source: digest,
-  director: z.string(),
-  illustrator: z.string(),
-  directorRevision: z.string(),
-  illustrationRevision: z.string(),
-  calls: count,
-  drawings: count,
-  inputTokens: count,
-  outputTokens: count,
-  missingUsage: count.optional(),
-  timings: z.array(timing).optional(),
-  maxCalls: z.int().min(1),
-  maxDrawings: count,
-  restoreOnly: z.literal(true).optional(),
-  eyesOnly: z.literal(true).optional(),
-  originalEyes: z.enum(['open', 'closed', 'obscured']).optional(),
-  status: z.enum(['working', 'paused', 'review', 'ready']),
-  submission: count.optional(),
-  waiting: z.boolean(),
-  painting: z
-    .strictObject({
-      task: count,
-      request: z.uuid(),
-      map: planSchema.optional(),
-      opening: eyePair.optional(),
-      patch: z
-        .strictObject({
-          base: z.string().regex(/^p\d+$/),
-          covers: z
-            .array(z.string().regex(/^p\d+$/))
-            .min(1)
-            .max(128),
-          target: digest,
-        })
-        .optional(),
-    })
-    .refine((r) => [r.patch, r.map, r.opening].filter(Boolean).length <= 1)
-    .optional(),
-  failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
-  // Reduce the drawing reference only. The stored source and extraction stay full size.
-  smallMap: z.literal(true).optional(),
-  opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
-  partition: z.uuid().optional(),
-  needsFace: z.boolean().optional(),
-  // A successfully imported SVG remains available for local alignment or
-  // a new fit, without asking the drawing model to paint it again.
-  guide: z.uuid().optional(),
-  candidate: z
-    .strictObject({
-      number: count,
-      digest,
-      fitted: z.boolean(),
-      motion: motion.optional(),
-      paintedEyes: z.literal(true).optional(),
-      blinkHoldMs: count.optional(),
-      // The reviewed crop belongs to this source and immutable PSD. An
-      // imported project or a new separation cannot grant this approval.
-      crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
-    })
-    .optional(),
-  undoable: z.literal(true).optional(),
-  checked: count.optional(),
-  steps: z.array(z.strictObject({ task: count, label: z.string().max(180), time: count })),
-  result: z.string().max(1200),
-  findings: z.array(z.string()).optional(),
-});
+const receipt = z
+  .strictObject({
+    id: z.uuid(),
+    name: z.string().min(1).max(240),
+    intent: z.string().max(1600),
+    editBase: editBase.optional(),
+    dismissed: z.literal(true).optional(),
+    lockBaseline: motion.optional(),
+    created: count,
+    source: digest,
+    director: z.string(),
+    illustrator: z.string().min(1).optional(),
+    directorRevision: z.string(),
+    illustrationRevision: z.string().min(1).optional(),
+    calls: count,
+    drawings: count,
+    inputTokens: count,
+    outputTokens: count,
+    missingUsage: count.optional(),
+    timings: z.array(timing).optional(),
+    maxCalls: z.int().min(1),
+    maxDrawings: count,
+    restoreOnly: z.literal(true).optional(),
+    eyesOnly: z.literal(true).optional(),
+    originalEyes: z.enum(['open', 'closed', 'obscured']).optional(),
+    status: z.enum(['working', 'paused', 'review', 'ready']),
+    submission: count.optional(),
+    waiting: z.boolean(),
+    painting: z
+      .strictObject({
+        task: count,
+        request: z.uuid(),
+        map: planSchema.optional(),
+        opening: eyePair.optional(),
+        patch: z
+          .strictObject({
+            base: z.string().regex(/^p\d+$/),
+            covers: z
+              .array(z.string().regex(/^p\d+$/))
+              .min(1)
+              .max(128),
+            target: digest,
+          })
+          .optional(),
+      })
+      .refine((r) => [r.patch, r.map, r.opening].filter(Boolean).length <= 1)
+      .optional(),
+    failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
+    // Reduce the drawing reference only. The stored source and extraction stay full size.
+    smallMap: z.literal(true).optional(),
+    opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
+    partition: z.uuid().optional(),
+    needsFace: z.boolean().optional(),
+    // A successfully imported SVG remains available for local alignment or
+    // a new fit, without asking the drawing model to paint it again.
+    guide: z.uuid().optional(),
+    candidate: z
+      .strictObject({
+        number: count,
+        digest,
+        fitted: z.boolean(),
+        motion: motion.optional(),
+        paintedEyes: z.literal(true).optional(),
+        blinkHoldMs: count.optional(),
+        // The reviewed crop belongs to this source and immutable PSD. An
+        // imported project or a new separation cannot grant this approval.
+        crop: z.strictObject({ source: digest, original: z.hash('sha256') }).optional(),
+      })
+      .optional(),
+    undoable: z.literal(true).optional(),
+    checked: count.optional(),
+    steps: z.array(z.strictObject({ task: count, label: z.string().max(180), time: count })),
+    result: z.string().max(1200),
+    findings: z.array(z.string()).optional(),
+  })
+  .refine(
+    (r) =>
+      r.illustrator
+        ? !!r.illustrationRevision
+        : !r.illustrationRevision &&
+          !r.maxDrawings &&
+          !r.drawings &&
+          !r.painting &&
+          !r.eyesOnly &&
+          !r.restoreOnly,
+    { message: '绘图配置与本次制作额度不符。' },
+  );
 export type Receipt = z.infer<typeof receipt>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export const productionBudgets = [
@@ -253,7 +276,7 @@ export class Production {
     intent: string,
     choice: {
       director: { revision: string; provider: string };
-      illustrator: { revision: string; provider: string };
+      illustrator?: { revision: string; provider: string };
     },
     limits: Limits,
     onChange: Change,
@@ -266,8 +289,14 @@ export class Production {
           needsFace?: boolean;
           restoreOnly?: true;
           eyesOnly?: true;
+          feedback?: { stageReference: boolean; at: number };
         },
   ) {
+    if (
+      !choice.illustrator &&
+      (!seed || limits.maxDrawings !== 0 || ('take' in seed && (seed.eyesOnly || seed.restoreOnly)))
+    )
+      throw new Error('制作原画或补画需要选择绘图模型。');
     const id = crypto.randomUUID();
     const archive = new Archive(scope.client.storage.assets);
     const source = await archive.write(
@@ -300,9 +329,11 @@ export class Production {
         created: Date.now(),
         source,
         director: choice.director.provider,
-        illustrator: choice.illustrator.provider,
         directorRevision: choice.director.revision,
-        illustrationRevision: choice.illustrator.revision,
+        ...(choice.illustrator && {
+          illustrator: choice.illustrator.provider,
+          illustrationRevision: choice.illustrator.revision,
+        }),
         ...limits,
         calls: 0,
         drawings: 0,
@@ -318,8 +349,11 @@ export class Production {
     // Publish a review only after both its immutable seed and its limits
     // are stored. An interrupted copy must not look like a new drawing job.
     if (seed && 'take' in seed) {
-      const { take, ...mode } = seed;
-      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, mode);
+      const { take, feedback, ...mode } = seed;
+      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, {
+        ...mode,
+        ...(feedback && { editing: { ...feedback, project: take.doc.id } }),
+      });
     } else await job.update(seed ?? {});
     return job;
   }
@@ -416,6 +450,8 @@ export class Production {
   }
   async update(patch: Partial<Receipt>) {
     this.scope.signal.throwIfAborted();
+    if (!this.current.illustrator && patch.illustrator)
+      throw new Error('本次只调整已有工程。需要绘图时请另开补画。');
     const next = receipt.parse({ ...this.current, ...patch });
     try {
       this.digest = await this.archive.write(receiptPath(next.id), encode(next), this.digest);
@@ -457,7 +493,16 @@ export class Production {
   async checkpoint(
     work: Active,
     fitted: boolean,
-    { acceptCrop, review, ...patch }: Partial<Receipt> & { acceptCrop?: boolean; review?: Production } = {},
+    {
+      acceptCrop,
+      review,
+      editing,
+      ...patch
+    }: Partial<Receipt> & {
+      acceptCrop?: boolean;
+      review?: Production;
+      editing?: { stageReference: boolean; project: string; at: number };
+    } = {},
   ) {
     const { source, partition, lockBaseline } = this.current;
     const motion = work.figure.structure.motion;
@@ -501,6 +546,7 @@ export class Production {
     await this.update({
       undoable: undefined,
       ...patch,
+      ...(editing && { editBase: { ...editing, original: work.doc.original, number, digest } }),
       opening: undefined,
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
       candidate: {
@@ -514,6 +560,15 @@ export class Production {
       checked: undefined,
     });
     this.inspect(work);
+  }
+  async editSource() {
+    const seed = this.current.editBase;
+    if (!seed) throw new Error('这份记录没有关联编辑中的作品。');
+    const entry = await this.archive.read(base(this.current.id) + 'take-' + seed.number + '.nrig');
+    if (entry.digest !== seed.digest) throw new Error('开始修改时的版本已改变。未覆盖当前作品。');
+    const work = await prepare(await unpack(entry.bytes));
+    if (work.doc.original !== seed.original) throw new Error('原稿不匹配，未应用修改。');
+    return work;
   }
   async draft() {
     const { id, candidate } = this.current;

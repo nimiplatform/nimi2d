@@ -65,8 +65,16 @@ const reason = str({
   description: 'Describe this change in one short sentence in the author’s language. At most 160 characters.',
 });
 
+const drawingTools = new Set(['draw_layers', 'separate_ink', 'paint_open_eyes', 'restore_hidden']);
+
+function matchesIllustrator(job: Production, choice: Choice) {
+  return job.current.illustrator === choice.provider && job.current.illustrationRevision === choice.revision;
+}
+
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
+  if (r.editBase && ['draw_layers','separate_ink','fit_source','assign_regions'].includes(name)) return false;
+  if (drawingTools.has(name) && (!r.illustrator || (choice && !matchesIllustrator(job, choice)))) return false;
   const remaining = r.maxCalls - r.calls;
   if (r.partition) {
     if (name === 'assign_regions') return true;
@@ -272,7 +280,7 @@ export function plots(figure: Active['figure']) {
     }),
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
-    motion: figure.structure.motion,
+    motion: {openEyes: 1, hairFlow: 1, clothFlow: 1, ...figure.structure.motion},
     neckStrip: figure.neck,
     articulatedJaw: !!figure.structure.jaw.size,
     armControlTravelPx: armResponse(figure),
@@ -295,12 +303,21 @@ function part(work: Active, key: string) {
 export function productionTools(
   job: Production,
   source: HTMLCanvasElement,
-  illustrator: Choice,
+  illustrator: Choice | undefined,
   signal: AbortSignal,
   progress: (s: string) => void,
   pause: () => boolean,
   show?: Preview,
 ) {
+  function authorized(name: string) {
+    if (job.current.editBase && (name === 'draw_layers' || name === 'separate_ink')) return false;
+    return !!illustrator && job.current.maxDrawings > 0 && matchesIllustrator(job, illustrator);
+  }
+  function drawingChoice(name: string) {
+    if (!illustrator || !authorized(name))
+      throw new ToolProblem('本次没有授权用这个模型绘图。');
+    return illustrator;
+  }
   let take: Active | undefined;
   job.paintReview = undefined;
   let edgeReview: { work: Active; layers: string[]; adjusted: Active } | undefined;
@@ -551,7 +568,7 @@ export function productionTools(
           throw new ToolProblem(
             'Specify a single visible face and a torso role body. Use a unique label for each moving piece.',
           );
-        const drawing = await draw(job, api.taskId, source, illustrator, plan.data, signal, (text) =>
+        const drawing = await draw(job, api.taskId, source, drawingChoice('separate_ink'), plan.data, signal, (text) =>
           progress(text + ' ' + reason),
         );
         await completeDrawing(job, source, drawing, reason);
@@ -859,7 +876,7 @@ export function productionTools(
         if (job.current.steps.some((s) => s.task === api.taskId)) return portrait();
         let paid;
         try {
-          paid = await draw(job, api.taskId, source, illustrator, { eyes }, signal, () =>
+          paid = await draw(job, api.taskId, source, drawingChoice('paint_open_eyes'), { eyes }, signal, () =>
             progress('正在补画睁眼时的样子…'),
           );
         } catch (error) {
@@ -1038,7 +1055,7 @@ export function productionTools(
           return job.current.candidate?.fitted && job.current.failedDrawing === 'svg'
             ? retained()
             : summary('all');
-        const drawing = await draw(job, api.taskId, source, illustrator, plan, signal, (text) =>
+        const drawing = await draw(job, api.taskId, source, drawingChoice('draw_layers'), plan, signal, (text) =>
           progress(text + ' ' + reason),
         );
         take = await completeDrawing(job, source, drawing, reason);
@@ -1112,6 +1129,18 @@ export function productionTools(
       turn: opt(signed),
       gaze: opt(signed),
       blink: opt(unit),
+      openEyes: opt(
+        num({
+          minimum: 0,
+          maximum: 1,
+          description:
+            'Openness between blinks. 1 is the original eye, 0 the narrowest open eye. Keeps blink timing.',
+        }),
+      ),
+      hairFlow: opt(num({ minimum: 0, maximum: 1.5, description: 'Hair follow-through only. Default 1.' })),
+      clothFlow: opt(
+        num({ minimum: 0, maximum: 1.5, description: 'Sleeve and skirt follow-through only. Default 1.' }),
+      ),
       mouth: opt(unit),
       singleOpening: opt(
         bool({
@@ -1802,7 +1831,7 @@ export function productionTools(
           job,
           api.taskId,
           source,
-          illustrator,
+          drawingChoice('restore_hidden'),
           { base, covers, instruction },
           signal,
           () => progress('正在补画遮挡处… ' + reason),
@@ -1875,14 +1904,14 @@ export function productionTools(
   const finish = defineTool({
     name: 'finish_take',
     description:
-      'End this attempt. Report visible results and remaining problems in the artist’s language. Use ready only after examining the complete take and the matching face frames including open and closed eyes, the turn and the return to rest. Otherwise use review. Only the author can adopt a work.',
+      'End this round after viewing the delivered animation. Use ready when it serves the artist’s current purpose, including with minor imperfections. Choose review for broken or unusable work, missing key requirements or evidence, or an author decision. Acceptance is separate.',
     parameters: obj({
       verdict: oneOf(['ready', 'review']),
       summary: str({
         minLength: 1,
         maxLength: 480,
         description:
-          'Write one brief paragraph for the artist, under 480 characters. Name the most important visible defect first.',
+          'In Chinese, say what visibly changed and what was preserved in one or two brief sentences. Mention a real limitation or choice only if it matters.',
       }),
     }),
     execute: ({ verdict, summary: report }, api) =>
@@ -1946,7 +1975,7 @@ export function productionTools(
         restore,
         fill,
         finish,
-      ],
+      ].filter(({ name }) => !drawingTools.has(name) || authorized(name)),
     }),
   );
   return registry;

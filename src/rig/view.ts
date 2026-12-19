@@ -13,7 +13,7 @@ export const layout = `
       <button id="framedFile">原画幅动画 · GLB<small>裁掉伸出画框的部分</small></button>
       <button id="framePreview" aria-label="预览原画幅">预览</button>
     </div>
-    <button id="carry" disabled>工程 · NRIG<small>包含原稿、绑定和可撤销的编辑记录</small></button>
+    <button id="carry" disabled>工程 · NRIG<small>含原稿、绑定、编辑记录和已采用的修改意见</small></button>
     <button id="sourceFile" disabled><span id="sourceKind"></span><small>用于绘图软件，不含后续编辑和动作</small></button>
   </div>
 </div>
@@ -74,6 +74,7 @@ export const layout = `
 <aside class="column controls">
   <nav class="sections" aria-label="原画属性">
     <button data-pane="animate">动作</button>
+    <button data-pane="feedback" id="talkTab">一起改</button>
     <button data-pane="layer">图层</button>
     <button data-pane="generate">分层</button>
   </nav>
@@ -182,6 +183,36 @@ export const layout = `
       </div>
     </section>
   </div>
+  <section class="block" id="feedback" hidden>
+    <div id="conversation"></div>
+    <section id="proposal" hidden>
+      <p class="request" id="lastRequest"></p>
+      <p id="reply"></p>
+      <p id="approval" class="warn" hidden></p>
+      <details id="differences">
+        <summary id="changeTitle">选择改动</summary>
+        <div id="changeList"></div>
+      </details>
+      <button id="watchChange" class="primary">对照试放</button>
+      <div class="row">
+        <button id="keepChange">采用修改</button>
+        <button id="passChange">保留当前版</button>
+      </div>
+    </section>
+    <p id="turnProgress" role="status"></p>
+    <button id="endTurn" hidden>完成这步后暂停</button>
+    <div id="composer">
+      <label for="rig-comment">想改哪里？</label>
+      <textarea id="comment" rows="3" maxlength="1600" placeholder="比如，眼睛睁小一点，保留现在的笑容。"></textarea>
+      <label id="paintOption"><input type="checkbox" id="allowPaint"/> 必要时补画一处遮挡</label>
+      <button id="askForChange" class="primary">试做一版</button>
+    </div>
+    <div id="turnQuote" hidden>
+      <p id="requestScope"></p>
+      <p id="requestTerms"></p>
+      <div class="row"><button id="returnToInput">返回</button><button class="primary" id="approveChange">同意并试做</button></div>
+    </div>
+  </section>
   <section class="block" id="generate" hidden>
     <h2 id="makingTitle">让原画动起来</h2>
     <div id="making" hidden>
@@ -209,7 +240,7 @@ export const layout = `
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
-    <button id="adopt" class="primary" hidden>打开候选工程</button>
+    <button id="adopt" class="primary" hidden>打开工程，继续改</button>
     <small id="sceneNote" hidden>
       <span id="backdropNote">背景会单独成层。被挡住的部分在本机补齐，请检查动作边缘。打开工程后可撤销。</span>
       <span id="pieceNote" hidden>静物单独成层。被挡住的部分在本机补齐，打开工程后可撤销。 <button id="pieceEdit" aria-haspopup="dialog">重选静物</button></span>
@@ -274,6 +305,26 @@ export const layout = `
       <p role="status" id="pieceMessage"></p>
       <button value="cancel" autofocus>取消</button>
       <button value="apply" class="primary" id="pieceApply" disabled>保留静物</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="duet" aria-labelledby="rig-duetTitle">
+  <form method="dialog">
+    <div class="row">
+      <h2 id="duetTitle">对照试放</h2>
+      <div class="segments">
+        <button type="button" data-focus="all">全身</button>
+        <button type="button" data-focus="face">面部</button>
+        <button type="button" data-focus="chest">肩袖</button>
+      </div>
+      <button value="close" aria-label="关闭试放">关闭</button>
+    </div>
+    <div id="duetFrames"></div>
+    <div class="row">
+      <button type="button" id="duetPlay">暂停</button>
+      <input id="duetTime" aria-label="对照时间" type="range" min="0" step="1" />
+      <time id="duetClock"></time>
+      <button class="primary" value="keep">采用修改</button>
     </div>
   </form>
 </dialog>

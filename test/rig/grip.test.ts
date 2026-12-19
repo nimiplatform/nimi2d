@@ -450,3 +450,24 @@ test('a redraw invalidating an exact wrist point cannot silently choose another 
   assert.ok(bad.issues.some((v) => v.includes('搭接')));
   await assert.rejects(exportGLB(bad), /搭接/);
 });
+
+test('fabric motion changes a free fold without pulling the gripping hand, item or bracelet', () => {
+  const motion = { ...defaultMotion, arm: 0.25 };
+  for (const [history, hands] of [
+    [base, pairs],
+    [supported, [pairs[0]]],
+  ] as const) {
+    const clothing: Edit[] = [...history, bind('p2', { role: 'sleeve' }), { kind: 'motion', motion }];
+    const grip = gripBinding(build(clothing), 'p4', hands);
+    const original = [...clothing, bind('p4', grip)];
+    const before = build(original);
+    const edited = build([...original, { kind: 'motion', motion: { ...motion, clothFlow: 0 } }]);
+    assert.equal(gripReview(before, 'p4')?.issue, undefined);
+    assert.equal(gripReview(edited, 'p4')?.issue, undefined);
+    assert.ok(gripReview(edited, 'p4')!.separationPx < 0.001);
+    assert.notDeepEqual(pose(before, 'p2', 720), pose(edited, 'p2', 720));
+    for (const t of [0, 720, 1460, 2200, 3200])
+      for (const id of ['p1', 'p3', 'p4', 'p5', 'p7'])
+        assert.deepEqual(pose(edited, id, t), pose(before, id, t), id + ' at ' + t);
+  }
+});
