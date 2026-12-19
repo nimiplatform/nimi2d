@@ -41,7 +41,8 @@ import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
 import { eyePoint, faceOf, faceWindow, featureEdits, openEyeEdits, SelectionProblem, smileSelection, suggestLidBounds, type Marks } from './portrait';
 import { MouthGapIssue } from './features';
-import { encodePNG, portraitPreview, readOpening } from './eye-art';
+import { encodePNG } from '../artwork';
+import { portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
   filmstrip,
@@ -344,6 +345,8 @@ export function motionGuidance(job: Production, reviewed: boolean) {
   if (reviewed) return 'Finish if this round serves the request. Mention minor visible limits. Use review if essential work is still missing.';
   if (maxCalls - calls === 2 || eyesOnly || (restoreOnly && !available(job, 'restore_hidden')))
     return 'Use check_face on this version now. Preserve the last decision for finish_take.';
+  if (!job.current.editBase && !job.hasMotionEdit && available(job, 'direct_motion'))
+    return 'The saved take still has the starting motion. Set the intended performance with direct_motion now unless it already fits. Check the actual poses before polishing small details. Reserve check_face and finish_take.';
   return 'Check the author request, make necessary edits then call check_face.';
 }
 
@@ -438,6 +441,22 @@ export function productionTools(
     return illustrator;
   }
   let take: Active | undefined;
+  let lastTake = job.current.candidate?.number;
+  let savedAt = job.current.calls;
+  function progressSinceSave() {
+    const { candidate, calls } = job.current;
+    if (candidate?.number !== lastTake) {
+      lastTake = candidate?.number;
+      savedAt = calls;
+    }
+    if (!candidate || !candidate.fitted || job.unbound.length || job.current.needsFace || calls <= savedAt)
+      return;
+    return {
+      take: candidate.number,
+      decisionsOnSameTake: calls - savedAt,
+      reminder: 'Inspection and previews do not change the saved work. If a repair keeps failing, reconsider its cause or leave a minor flaw. Compare with the requested motion and avoid repeating a view that has not changed.',
+    };
+  }
   job.paintReview = undefined;
   let edgeReview: { work: Active; layers: string[]; adjusted: Active } | undefined;
   const current = async () => requireDraft((take ??= await job.draft()));
@@ -687,6 +706,7 @@ export function productionTools(
             type: 'text',
             text: JSON.stringify({
               message,
+              progress: progressSinceSave(),
               ...(inspection && {
                 inspection,
                 applied: false,
@@ -721,6 +741,7 @@ export function productionTools(
       : 'Use assign_regions with the printed numbers. Check any proposed repairs.';
     const status = {
       ...stepsRemaining(job),
+      progress: progressSinceSave(),
       faceReviewed,
       ...(available(job, 'inspect_portrait') && r.needsFace && {
         recheckEyes: 'If the close-up contradicts your earlier reading, correct originalEyes with inspect_portrait on this take before choosing another action. Do not request a drawing here.',
@@ -2644,7 +2665,7 @@ export function productionTools(
         minLength: 1,
         maxLength: 480,
         description:
-          'In Chinese, say what visibly changed and what was preserved in one or two brief sentences. Mention a real limitation or choice only if it matters. Do not recite controls, parameter names or unrequested values.',
+          'Write a short Chinese note to the artist. Point out one change they can see, then the most relevant limitation or decision. Aim for 70 Chinese characters. Do not list the brief, controls or every part you preserved. State any important unresolved issue plainly.',
       }),
     }),
     execute: ({ verdict, summary: report }, api) =>

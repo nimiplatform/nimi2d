@@ -22,7 +22,7 @@ import { available, motionGuidance, productionTools } from '../../src/rig/agent/
 import {
   edit, importProject, pack, portable, reviewChanged, savedDraft, start, unpack,
 } from '../../src/rig/document';
-import { inspectReference, keepReference, readReference } from '../../src/rig/reference';
+import { inspectReference, keepReference, readIllustration, readReference } from '../../src/rig/reference';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import { revise, type Active } from '../../src/rig/project';
 import { defaultMotion, eyeTimes, sample, structure, type Page } from '../../src/rig/rig';
@@ -569,6 +569,38 @@ async function candidate(): Promise<Active> {
   const work = await start(Uint8Array.of(1, 2, 3), '衣袖', 'svg', true);
   return { ...work, figure, page, original: figure, basis: figure.basis, textures: new Map() };
 }
+
+test('report repeated trials on the same take and prioritise the requested motion before edge polish', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.draft = async () => work;
+  assert.match(motionGuidance(job, false), /direct_motion/);
+  const tools = productionTools(job, source, choice, job.scope.signal, noop, () => false);
+  const unchanged = async (step: number) => {
+    await job.update({ calls: step });
+    const handle = tools.snapshot().tools().find(t => t.tool.name === 'direct_motion')!;
+    const result = await handle.tool.execute(
+      { yaw: 0, reason: '试放眼神' }, { taskId: step } as ToolExecutionApi, BACKGROUND_CONTEXT,
+    );
+    assert.equal(result.isError, true);
+    const item = result.output?.[0];
+    assert.ok(item?.type === 'text');
+    return JSON.parse(item.text);
+  };
+  const first = await unchanged(1), second = await unchanged(2);
+  assert.equal(first.progress.decisionsOnSameTake, 1);
+  assert.equal(second.progress.decisionsOnSameTake, 2);
+  assert.equal(second.progress.take, job.current.candidate!.number);
+  const directed = await revise(work, [{ kind: 'motion', motion: { ...defaultMotion, breath: 0.45 } }]);
+  await job.checkpoint(directed, true);
+  assert.doesNotMatch(motionGuidance(job, false), /direct_motion/);
+  const third = await unchanged(3);
+  assert.equal(third.progress, undefined);
+  await job.update({ calls: job.current.maxCalls - 2 });
+  assert.match(motionGuidance(job, false), /check_face/);
+  assert.deepEqual(submits, []);
+});
 
 test('a local turn requires actual face geometry and zero yaw cannot spend a revision', async () => {
   const { job, choice, submits } = await session();
@@ -1829,9 +1861,15 @@ test('reopening a local edit carries its first brief without turning it into a n
   const { job, submits } = await session();
   const take = await candidate();
   const note = '保持第一版的发色。锁住眼神。';
+  const observation = '抬手时还会露出一根手指。要保留这个姿势吗？';
   take.firstRequest = note;
+  take.firstResponse = observation;
   const files = [pack(take), portable(take)];
-  for (const file of files) assert.equal(new TextDecoder().decode(file).includes(note), false);
+  for (const file of files) {
+    const content = new TextDecoder().decode(file);
+    assert.equal(content.includes(note), false);
+    assert.equal(content.includes(observation), false);
+  }
   const models = { director: { provider: '视觉', revision: '1' } };
   for (const stageReference of [false, true]) {
     const edit = await Production.start(
@@ -1845,13 +1883,32 @@ test('reopening a local edit carries its first brief without turning it into a n
     );
     const reopened = await Production.read(job.scope, edit.current.id, noop);
     assert.equal(reopened.firstRequest, stageReference ? undefined : note);
+    assert.equal(reopened.firstResponse, stageReference ? undefined : observation);
     assert.equal(reopened.current.intent, '请望向左边。');
     assert.equal(reopened.current.lockBaseline, undefined);
     const local = { ...take, ...(await unpack(await reopened.takeBytes())) };
     if (stageReference) assert.equal(await readReference(job.scope, local), undefined);
-    else assert.equal((await readReference(job.scope, local))?.firstRequest, note);
+    else {
+      const reference = await readReference(job.scope, local);
+      assert.equal(reference?.firstRequest, note);
+      assert.equal(reference?.firstResponse, observation);
+    }
   }
   assert.deepEqual(submits, []);
+});
+
+test('opening a review preserves the first assessment without treating later faults as feedback', async () => {
+  const { job, reopen } = await session();
+  const report = '这里还有露底。要调整一下吗？';
+  const take = await candidate();
+  await job.checkpoint(take, true);
+  await job.finish('review', report, { blockers: [], observations: [] });
+  const result = await reopen();
+  assert.equal(result.firstResponse, report);
+  const work = { ...take, ...(await unpack(await result.takeBytes())) };
+  assert.equal((await readReference(job.scope, work))?.firstResponse, report);
+  await result.update({ status: 'paused', result: '执行未确认。' });
+  assert.equal((await reopen()).firstResponse, undefined);
 });
 
 test('saving a take acknowledges only the local feedback in the written snapshot', async () => {
@@ -1969,6 +2026,17 @@ test('a paired source is stored once for local copies and missing or changed byt
   assert.deepEqual(submits, []);
 });
 
+test('reference input checks the JPEG frame size before decoding and rejects a truncated file', async () => {
+  const file = (hex: string) => new File([Buffer.from(hex, 'hex')], '朝阳.JpEg', { type: 'image/jpeg' });
+  // An APP marker can carry its own small thumbnail. The progressive
+  // outer frame is over the limit even though the thumbnail is not.
+  const start = 'ffd8ffe1000cffc00008080040004003ffc2000808';
+  await assert.rejects(readIllustration(file(start + '1000100003ffd9')), /1600 万/);
+  await assert.rejects(readIllustration(file(start + '0020200103ffd9')), /8192/);
+  await assert.rejects(readIllustration(file(start + '0020002003')), /完整/);
+  await assert.rejects(readIllustration(file('ffd8ffe10000ffd9')), /完整/);
+});
+
 test('a portable work needs the author’s choice, while an existing checksum can only be restored exactly', async () => {
   const { job, files, submits } = await session();
   const work = await candidate();
@@ -1980,6 +2048,8 @@ test('a portable work needs the author’s choice, while an existing checksum ca
   const paths = [...files.keys()];
   await assert.rejects(inspectReference(unpaired, new File(['bad'], '角色.png', { type: 'image/png' })), /PNG/);
   await assert.rejects(inspectReference(unpaired, new File([first], '角色.jpg', { type: 'image/jpeg' })), /PNG/);
+  await assert.rejects(inspectReference(unpaired, new File([first], '角色.jpg', { type: 'image/png' })), /扩展名/);
+  await assert.rejects(inspectReference(unpaired, new File([first.slice(0, -1)], '角色.png', { type: 'image/png' })), /不完整/);
   const choice = await inspectReference(unpaired, first);
   assert.equal(choice.matched, false);
   assert.equal((await inspectReference(unpaired, second)).matched, false);

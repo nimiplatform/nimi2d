@@ -1,4 +1,4 @@
-import { canvas, decodeCanvas, pixels } from '../artwork';
+import { canvas, decodeCanvas, encodePNG, pixels } from '../artwork';
 import { savedDrawing } from '../illustrate';
 import type { Active } from '../project';
 import { eyeGrid, type EyeStudy } from './eye-grid';
@@ -39,12 +39,6 @@ function portraitFrame(work: Active, source: HTMLCanvasElement) {
     },
     source.width,
     source.height,
-  );
-}
-
-export function encodePNG(bitmap: HTMLCanvasElement) {
-  return new Promise<Blob>((resolve, reject) =>
-    bitmap.toBlob((b) => (b ? resolve(b) : reject(new Error('无法生成补画素材。'))), 'image/png'),
   );
 }
 

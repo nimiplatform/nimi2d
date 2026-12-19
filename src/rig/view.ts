@@ -42,7 +42,7 @@ export const layout = `
       <h2>打开原画</h2>
       <button class="primary" id="pick">选择分层稿</button>
       <p>RGB 8 位 PSD 或静态 SVG</p>
-      <button id="png">选择 PNG 原画</button>
+      <button id="png">选择 PNG 或 JPEG 原画</button>
     </div>
     <input hidden type="file" id="file" accept=".svg,.psd,.nrig"/>
     <canvas id="canvas" hidden tabindex="-1" aria-label="原画画布"></canvas>
@@ -218,8 +218,8 @@ export const layout = `
         <button id="newTopic" hidden>另提要求</button>
       </div>
       <textarea id="comment" rows="3" maxlength="1600" placeholder="比如，眼睛睁小一点，保留现在的笑容。"></textarea>
-      <button id="pairReference" type="button" hidden>添加 PNG 参考图</button>
-      <input id="pairFile" type="file" accept="image/png" aria-label="为当前工程选择 PNG 参考图" hidden />
+      <button id="pairReference" type="button" hidden>添加参考图</button>
+      <input id="pairFile" type="file" accept="image/png,image/jpeg" aria-label="为当前工程选择 PNG 或 JPEG 参考图" hidden />
       <label id="paintOption"><input type="checkbox" id="allowPaint"/> 必要时补画一处遮挡</label>
       <button id="askForChange" class="primary">试做一版</button>
     </div>
@@ -236,8 +236,8 @@ export const layout = `
       <p id="brief"></p>
     </div>
     <button id="newTake" hidden>改要求，另做一版</button>
-    <button id="choosePNG">选择 PNG 参考图</button>
-    <input id="reference" hidden type="file" accept="image/png" aria-label="PNG 参考图" />
+    <button id="choosePNG">选择参考图</button>
+    <input id="reference" hidden type="file" accept="image/png,image/jpeg" aria-label="PNG 或 JPEG 参考图" />
     <img id="preview" class="reference" hidden alt="待提交参考图" />
     <textarea id="intent" placeholder="想让角色怎么动？例如，听到我说话时侧过头，轻轻眨一下眼。" maxlength="1600" rows="3" aria-label="制作要求"></textarea>
     <div class="models"><span>看图和修正</span><nimi-model-pill slot-id="director"></nimi-model-pill>

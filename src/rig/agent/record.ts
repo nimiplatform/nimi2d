@@ -11,7 +11,7 @@ import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import { hasBackdrop } from '../backdrop';
-import { dialogue, unbound, unseparatedFace } from '../rig';
+import { dialogue, operations, unbound, unseparatedFace } from '../rig';
 import { authorIntent, changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
@@ -29,6 +29,7 @@ const editBase = z.strictObject({
   project: z.uuid(),
   draftId: z.uuid().optional(),
   firstRequest: z.string().min(1).max(1600).optional(),
+  firstResponse: z.string().min(1).max(1200).optional(),
   dialogue: dialogue.optional(),
   original: z.hash('sha256'),
   number: z.int().positive(),
@@ -288,6 +289,7 @@ export class Production {
   canRecoverInk = false;
   canReworkSmile = false;
   canRestoreBackdrop = false;
+  hasMotionEdit = false;
   playableTake?: number;
   inspect(work: Active) {
     const { editBase, source, id } = this.current;
@@ -335,6 +337,7 @@ export class Production {
         return b && unbound(b);
       })
       .map((l) => l.id);
+    this.hasMotionEdit = Array.from(operations(work.doc.past)).some(op => op.kind === 'motion');
     this.playableTake = this.unbound.length || work.figure.issues.length ? undefined : this.current.candidate?.number;
     return work;
   }
@@ -349,7 +352,8 @@ export class Production {
   }
   get firstResponse() {
     const { editBase, status, result } = this.current;
-    return !editBase && status === 'ready' ? result.trim() || undefined : undefined;
+    if (editBase) return editBase.firstResponse;
+    return status === 'ready' || status === 'review' ? result.trim() || undefined : undefined;
   }
   constructor(scope: NimiAppScope, current: Receipt, onChange: Change, previous?: string) {
     this.scope = scope;
@@ -455,6 +459,7 @@ export class Production {
         ...feedback,
         project: take.doc.id,
         firstRequest: feedback.stageReference ? undefined : take.firstRequest,
+        firstResponse: feedback.stageReference ? undefined : take.firstResponse,
       };
       let inherited: Receipt['editBase'];
       if (prior && previous) {
@@ -465,6 +470,7 @@ export class Production {
             stageReference: prior.stageReference,
             draftId: prior.draftId,
             firstRequest: prior.firstRequest,
+            firstResponse: prior.firstResponse,
             dialogue: prior.dialogue,
           };
         } else {

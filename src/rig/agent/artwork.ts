@@ -1,4 +1,4 @@
-import { canvas, decodeCanvas, parseSVG } from '../artwork';
+import { canvas, decodeCanvas, encodePNG, parseSVG } from '../artwork';
 import { start } from '../document';
 import * as drawing from '../illustrate';
 import { matchArtwork, prepare, revise, type Active } from '../project';
@@ -8,7 +8,7 @@ import { MapIssue, maskBrief, readMap, numberedMap, type Plan } from './partitio
 import { sha256 } from '../../glb';
 import { dimensions, recommendPlacement, type Placement } from './registration';
 import { mapReview } from './map-review';
-import { encodePNG, eyeInputs, openView } from './eye-art';
+import { eyeInputs, openView } from './eye-art';
 import { SelectionProblem, type ClosedEyeMarks } from './portrait';
 
 // Preserve the source composition. The director, not a fixed character

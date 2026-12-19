@@ -14,6 +14,12 @@ export function pixels(c: HTMLCanvasElement) {
   return c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
 }
 
+export function encodePNG(bitmap: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) =>
+    bitmap.toBlob((b) => (b ? resolve(b) : reject(new Error('无法在本机生成 PNG。'))), 'image/png'),
+  );
+}
+
 export function checkExtent(w: number, h: number) {
   if (
     !Number.isSafeInteger(w) ||

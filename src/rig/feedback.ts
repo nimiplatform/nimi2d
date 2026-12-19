@@ -12,8 +12,7 @@ import {
 import { reviewChanged, savedDraft, type FeedbackDraft } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
 import { authorIntent, requirementSummary } from './agent/requirements';
-import { encodePNG } from './agent/eye-art';
-import { canvas, decodeCanvas } from './artwork';
+import { canvas, decodeCanvas, encodePNG } from './artwork';
 import { inspectReference } from './reference';
 import { compareTakes } from './compare-takes';
 import { restPose, type Dialogue } from './rig';
@@ -308,7 +307,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
     const hasSource = !!editor.source(work);
     pair.hidden = hasSource;
-    pair.textContent = work.sourceLink || work.expectedSource ? '找回原画 PNG' : '添加 PNG 参考图';
+    pair.textContent = work.sourceLink || work.expectedSource ? '找回原画' : '添加参考图';
     el('paintOption').hidden = !hasSource;
     controls();
   }
@@ -345,7 +344,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     try {
       const { image, matched, keep } = await inspectReference(work, selected);
       const preview = await decodeCanvas(image).catch(() => {
-        throw new Error('无法打开这张 PNG，请检查文件是否完整。');
+        throw new Error('无法打开这张原画，请检查文件是否完整。');
       });
       if (!valid()) return;
       const [first, next] = pairing.querySelectorAll('figure');
@@ -487,6 +486,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
         ' 次。' +
         (source ? '发送参考图' : '发送当前工程的画面') +
         (source && work.firstRequest ? '、初稿要求' : '') +
+        (source && work.firstResponse ? '、初稿说明' : '') +
         (reply ? '、试放、近期修改、上面的问答和这次回复。' : '、试放、近期修改和这次意见。') +
         (withPaint
           ? models.illustrator!.provider + ' 最多补画一次，会收到参考图、要求和选区。'

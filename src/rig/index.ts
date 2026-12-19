@@ -6,7 +6,7 @@ import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { addBackdrop, hasBackdrop } from './backdrop';
 import { edit, importProject, pack, portable, start, unpack, withoutReview } from './document';
-import { keepReference, readReference } from './reference';
+import { keepReference, readIllustration, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { hasIdle, idleDuration, idlePose } from './idle';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
@@ -2144,7 +2144,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('newTake').hidden = true;
       input('compare').disabled = true;
       input('compare').parentElement!.hidden = true;
-      button('choosePNG').textContent = '选择 PNG 参考图';
+      button('choosePNG').textContent = '选择参考图';
       for (const id of ['preview', 'comparison']) el(id).removeAttribute('src');
     }
     // Switching inspector panes can draw immediately and cache this
@@ -2541,6 +2541,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     },
     true,
   );
+  // Selecting an illustration and opening a saved take both replace the
+  // reference. Only the newest read may supply it or enable a cost approval.
+  let latestRead = 0;
   let fresh = false;
   async function paint(newProject = false) {
     if (jobAbort) {
@@ -2558,20 +2561,35 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current && !reference) studio.classList.remove('generating');
     fresh = false;
   };
-  input('reference').onchange = () => {
+  input('reference').onchange = async () => {
     const file = input('reference').files?.[0];
     input('reference').value = '';
+    const replace = fresh;
+    fresh = false;
     if (!file || jobAbort) return;
-    if (file.type !== 'image/png' || file.size > 32 * 1024 * 1024) {
-      fresh = false;
-      status('请选择 32 MiB 以内的 PNG 原画。', true);
-      return;
+    const before = current, place = epoch, request = ++latestRead;
+    const here = () => !lifetime.signal.aborted && !root.hidden && !jobAbort && request === latestRead;
+    invalidate();
+    button('verify').disabled = true;
+    try {
+      const { image } = await readIllustration(file);
+      if (file.type === 'image/png') await decodeCanvas(image).catch(() => {
+        throw new Error('无法打开这张 PNG，请检查文件是否完整。');
+      });
+      if (!here()) return;
+      if (before !== current || (replace && current && place !== epoch))
+        throw new Error('编辑位置已改变，请重新选择原画。');
+      status('');
+      startBrief(image, replace);
+    } catch (error) {
+      if (here()) fail(error);
+    } finally {
+      if (request === latestRead && !jobAbort) button('verify').disabled = false;
     }
-    startBrief(file);
   };
-  function startBrief(file: File) {
+  function startBrief(file: File, replace = false) {
     selectedPNG = file;
-    if (fresh && current) {
+    if (replace && current) {
       clearTrial();
       seek(0);
       current = undefined;
@@ -2583,7 +2601,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       status('');
       updateGenerationMode();
     }
-    fresh = false;
     clearFilm();
     previousRun = '';
     production = undefined;
@@ -2592,7 +2609,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('makingTitle').textContent = '让原画动起来';
     el('allowance').hidden = false;
     el<HTMLTextAreaElement>('intent').readOnly = false;
-    button('verify').hidden = false;
+    button('verify').hidden = button('verify').disabled = false;
     el('usage').hidden =
       el('steps').hidden =
       button('resume').hidden =
@@ -2612,7 +2629,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('intro').hidden = true;
       el('comparison').hidden = false;
     }
-    button('choosePNG').textContent = '更换 PNG 参考图';
+    button('choosePNG').textContent = '更换参考图';
   }
   button('newTake').onclick = () =>
     void run(async () => {
@@ -2621,7 +2638,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const { id, name } = owner.current;
       const source = await owner.source();
       if (owner !== production || id !== runs.value || jobAbort || lifetime.signal.aborted) return;
-      fresh = false;
       startBrief(new File([source], name + '.png', { type: 'image/png' }));
       const intent = el<HTMLTextAreaElement>('intent');
       intent.focus();
@@ -2887,7 +2903,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return { record, work, source, selection };
   }
   const loadingTakes = new Map<string, ReturnType<typeof readTake>>();
-  let latestRead = 0;
   async function restoreProduction() {
     const id = runs.value;
     if (!id || jobAbort) return;
@@ -3003,6 +3018,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   el('intent').oninput = invalidate;
   async function verify(continuing: boolean, seed?: ReviewSource) {
     invalidate();
+    const request = latestRead;
     const file = selectedPNG;
     const prior = continuing ? production?.current : undefined;
     const answer = prior && !el('clarify').hidden ? answerReview(prior, artistAnswer.value) : undefined;
@@ -3010,10 +3026,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     // original merge base in a new production.
     if (!seed && prior?.status === 'review' && (prior.editBase || prior.opening)) seed = 'candidate';
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
-    if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
+    if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 或 JPEG 原画。');
     const drawing = seed ? seed==='eyes'||seed==='occlusion' : !prior || !!prior.illustrator;
     let verified = await choices(await scope(),drawing);
     if (
+      request !== latestRead ||
       file !== selectedPNG ||
       lifetime.signal.aborted ||
       jobAbort ||
@@ -3478,6 +3495,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             throw new Error('工程或候选已变动，请重新选择。');
           if (!r.editBase!.stageReference) {
             base.firstRequest = record.firstRequest;
+            base.firstResponse = record.firstResponse;
             artwork.set(base.original, () => record.source());
           }
           display(base);
