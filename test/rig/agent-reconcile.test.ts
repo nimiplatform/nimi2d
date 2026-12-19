@@ -509,6 +509,37 @@ test('a tint applies once over an existing mask and cannot miss its selection or
   await assert.rejects(applyChoices(base, broken, base, [ink.id]), /损坏/);
 });
 
+test('a later tint only splits its own edge decision, while a shared gap stays together', async (t) => {
+  tintCanvas(t);
+  const base = await drawing();
+  const cleanup = (kind: 'edge' | 'paper') => {
+    const textures = new Map<string, HTMLCanvasElement>();
+    const changes = page.layers.slice(1, 4).map((item, i): Redraw => {
+      const digest = String(i + 1).repeat(64);
+      textures.set(digest, item.texture);
+      return {
+        kind: 'redraw', cleanup: kind, layer: item.id, sourceName: item.name,
+        generated: true, settings: base.figure.structure.bindings.get(item.id)!,
+        png: 'AQID', digest, bounds: [item.x, item.y, item.w, item.h], keepShade: true,
+      };
+    });
+    const doc = edit(draft(base).doc, { kind: 'group', changes });
+    const figure = buildRevision(base.original, doc.past, textures);
+    return { ...base, figure, doc, page: figure.page, textures };
+  };
+  const edges = cleanup('edge');
+  const [all] = propose(base, edges, base).choices;
+  assert.deepEqual(all.edgeIds, ['p1', 'p2', 'p3']);
+  assert.equal(all.proposed, '淡化亮边');
+  const latest = await revise(base, [{ kind: 'shade', stain: { layers: ['p2'], shade: 0.8 } }]);
+  const items = propose(base, edges, latest).choices;
+  assert.deepEqual(items.map(x => [x.edgeIds, x.conflict]), [[['p1', 'p3'], false], [['p2'], true]]);
+  const gap = propose(base, cleanup('paper'), latest).choices;
+  assert.equal(gap.length, 1);
+  assert.equal(gap[0].proposed, '清理底色');
+  assert.equal(gap[0].conflict, true);
+});
+
 test('review a new support with its hand and cuff, independently of the original back layer', async (t) => {
   tintCanvas(t);
   const art = { ...page, layers: [...page.layers, layer('p5', '手套', 30, 123, 42, 39)] };

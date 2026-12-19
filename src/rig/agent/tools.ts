@@ -59,7 +59,7 @@ import { canFollowTurn } from '../sleeve';
 import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
-import { inspectFringe, previewFringe, previewSpill } from './fringe';
+import { edgeLayerLimit, inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewShadow } from './shadow';
 import { previewPaint } from './paint-preview';
 import { canTiltGaze, canYaw, gazeComparison, gazeStudy } from './gaze-study';
@@ -2552,7 +2552,7 @@ export function productionTools(
         if (enclosed) {
           if (id || area || keep || remove || !job.canRecoverInk)
             throw new ToolProblem('请只选择当前原稿的封闭底色，不要同时指定单层取样。');
-          const { next, sample, layers } = await previewFringe(base, source, enclosed, 'enclosed').catch((error) => {
+          const { next, sample, layers, covered } = await previewFringe(base, source, enclosed, 'enclosed').catch((error) => {
             throw new ToolProblem(error instanceof Error ? error.message : '请核对选区和底色。');
           });
           const affectedLayers = layers.map(l => l.id);
@@ -2560,9 +2560,9 @@ export function productionTools(
           const previewId = offerPatch(api.taskId, layer, base, next, undefined, affectedLayers);
           show?.(sample, '夹缝去底色');
           return {
-            text: { take: version, layer, affectedLayers, layers, previewId, applied: false },
+            text: { take: version, layer, affectedLayers, layers, protectedPixelsByGap: covered, previewId, applied: false },
             sample,
-            preview: 'Only matching opaque samples are proposed. Overlaps and translucent edges stay. Compare rest and motion on dark and light backgrounds. If all affected layers improve, use keep_patch with id, previewId and affectedLayers exactly as returned.',
+            preview: 'Removes matching background and its generated edge copies. Protected overlaps can retain visible colour. Check each gap at rest and in motion against both backgrounds. Describe visible residue accurately. If the result improves, use keep_patch with id, previewId and affectedLayers exactly as returned.',
           };
         }
         if (!id || !area || !keep || !remove) throw new ToolProblem('请指定一个图层、区域和两处取样。');
@@ -2599,10 +2599,10 @@ export function productionTools(
   const refineEdges = defineTool({
     name: 'refine_edges',
     description:
-      'Compare possible edge halos on dark and light backgrounds. Choose 1–4 layer IDs from fringe (ID, affected pixels). Preview changes no paint. Apply only the exact selection just previewed if both backgrounds improve and the original luminous strokes remain intact. Otherwise leave the original unchanged.',
+      'Compare possible edge halos on dark and light backgrounds. Select IDs from fringe (ID, affected pixels). For a common halo around the whole silhouette, preview the affected layers together. For local requests select only the relevant parts. Each detail shows both backgrounds. Apply the exact list in preview order only if the result preserves legitimate bright strokes. Otherwise keep the original or preview a narrower selection.',
     parameters: obj({
       action: oneOf(['preview', 'apply']),
-      layers: arr(id, { minItems: 1, maxItems: 4 }),
+      layers: arr(id, { minItems: 1, maxItems: edgeLayerLimit }),
       reason,
     }),
     execute: ({ action, layers, reason }, api) =>

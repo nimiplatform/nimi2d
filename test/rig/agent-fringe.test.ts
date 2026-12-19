@@ -53,8 +53,12 @@ function example(mode: 'overshoot' | 'uniform' | 'highlight' | 'clean' | 'flat')
     return buildFigure(page, structure(page, []));
   };
   const original = rig([layer('p0', cut)]);
-  function work(current = cut, cover?: Uint8ClampedArray) {
-    const figure = rig([layer('p0', current), ...(cover ? [layer('p1', cover)] : [])]);
+  function work(current = cut, cover?: Uint8ClampedArray, behind?: Uint8ClampedArray) {
+    const figure = rig([
+      ...(behind ? [layer('p2', behind)] : []),
+      layer('p0', current),
+      ...(cover ? [layer('p1', cover)] : []),
+    ]);
     return { original, figure, page: figure.page } as Active;
   }
   return { source, cut, work };
@@ -79,6 +83,21 @@ test('only visible original strokes with distinct overshoots and an intermediate
   }
   assert.deepEqual(inspectFringe(work(donor), image), []);
   assert.deepEqual(cut, before);
+});
+
+test('an overshoot can use an equally valid exposed sample without touching covered paint', () => {
+  const { cut, source, work } = example('overshoot');
+  const image = raster(source);
+  const [visible] = inspectFringe(work(), image);
+  const under = new Uint8ClampedArray(cut.length);
+  for (let y = 36; y < 145; y++)
+    for (let x = 36; x < 120; x++)
+      if (y % 2 === 0 || x > 39) under.set([...stroke, 255], 4 * (y * w + x));
+  assert.deepEqual(inspectFringe(work(cut, undefined, under), image, ['p0']), [visible]);
+  for (let y = 37; y < 145; y += 2)
+    for (let x = 36; x <= 39; x++) under.set([...stroke, 255], 4 * (y * w + x));
+  const [blocked] = inspectFringe(work(cut, undefined, under), image, ['p0']);
+  assert.ok(blocked.pixels < visible.pixels);
 });
 
 test('a bright outline, ordinary antialiasing or colour variation alone cannot justify correction', async () => {

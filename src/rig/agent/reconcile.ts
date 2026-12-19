@@ -19,6 +19,8 @@ import {
 
 export type Choice = {
   id: string;
+  // The set of independent edges can shrink when the author edits a layer.
+  edgeIds?: string[];
   label: string;
   before: string;
   current: string;
@@ -184,7 +186,7 @@ function references(b: Binding) {
 
 // Keep a cut and its replacement layers together. A later brush stroke
 // on one of those layers belongs to the same replay, in original order.
-function artwork(edits: Edit[], base: Structure, proposed: Structure) {
+function artwork(edits: Edit[], base: Structure, proposed: Structure, current: Structure) {
   const groups: { layers: Set<string>; edits: Operation[] }[] = [];
   const batches = edits.flatMap((edit) => {
     const all = [...operations([edit])];
@@ -235,7 +237,22 @@ function artwork(edits: Edit[], base: Structure, proposed: Structure) {
     }
     groups.push(group);
   }
-  return groups;
+  // Keep a shared edge pass together for the author, except where a
+  // later brush stroke or tint needs its own decision. Never split a cut.
+  return groups.flatMap(group => {
+    if (group.layers.size < 2 || !group.edits.every(op =>
+      op.kind === 'redraw' && op.cleanup === 'edge' && op.keepShade && !op.insert &&
+      !op.outlineFrom && !op.backdropUnder && base.bindings.has(op.layer)
+    )) return [group];
+    const edited = [...group.layers].filter(id =>
+      !current.bindings.has(id) || !same(appearance(base, id), appearance(current, id)));
+    if (!edited.length) return [group];
+    const remaining = [...group.layers].filter(id => !edited.includes(id));
+    return [remaining, ...edited.map(id => [id])].filter(ids => ids.length).map(ids => ({
+      layers: new Set(ids),
+      edits: group.edits.filter(op => op.kind === 'redraw' && ids.includes(op.layer)),
+    }));
+  });
 }
 function plan(base: Active, proposed: Active, current: Active, selected: ReadonlySet<string>) {
   for (const work of [proposed, current]) {
@@ -427,7 +444,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     }
   }
   const chosen = new Set<Operation>();
-  for (const { layers, edits: ops } of artwork(changes, a, b)) {
+  for (const { layers, edits: ops } of artwork(changes, a, b, c)) {
     const ids = [...layers];
     const added = ids.filter((id) => !a.bindings.has(id));
     // The initial cut knows where to insert a new object. Its final
@@ -450,9 +467,13 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         target.paint.every((item, i) => applied(before.paint[i], item, now.paint[i])))
     )
       continue;
-    const redraw = ops.some((op) => op.kind === 'redraw');
+    const redraw = ops.filter((op) => op.kind === 'redraw');
+    const cleanup = redraw.length && redraw.every(op => op.cleanup === redraw[0].cleanup && !op.insert)
+      ? redraw[0].cleanup
+      : undefined;
+    const paintTitle = cleanup === 'edge' ? '淡化亮边' : cleanup === 'paper' ? '清理底色' : '重绘';
     const shade = ops.some((op) => op.kind === 'shade');
-    const title = [redraw ? '重绘' : '', shade ? '调色' : '', stacked.length ? '画序' : '']
+    const title = [redraw.length ? paintTitle : '', shade ? '调色' : '', stacked.length ? '画序' : '']
       .filter(Boolean)
       .join('与');
     const replace = ops.some(
@@ -474,7 +495,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       drivers.some(changedLayer) ||
       anchors.some((id) => a.order[0] === id && c.order[0] !== id) ||
       added.some((id) => armChanged(b.bindings.get(id)!));
-    let label = ids.map(name).join('、') + ' · ' + title;
+    let label = ids.map(name).join('、') + (cleanup ? '' : ' · ' + title);
+    if (cleanup && ids.length > 2) {
+      const regions = [...new Set(ids.map(id => roles[b.bindings.get(id)!.role]))];
+      label = (regions.length > 3 ? regions.slice(0, 3).join('、') + '等' : regions.join('、')) +
+        ' · ' + ids.length + ' 层';
+    }
     if (added.length === 1 && ids.length === 1) {
       const id = added[0],
         binding = b.bindings.get(id)!;
@@ -491,10 +517,11 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     if (
       take({
         id: 'art.' + ids.join('.'),
+        ...(cleanup === 'edge' && { edgeIds: ids }),
         label,
         before: '修改前',
         current: changed ? '已有其他修改' : '保持原样',
-        proposed: added.length ? '增加 ' + added.length + ' 层' : '采用' + title,
+        proposed: added.length ? '增加 ' + added.length + ' 层' : cleanup ? title : '采用' + title,
         conflict: changed,
         ...(blocked && { blocked }),
       })

@@ -59,7 +59,7 @@ import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
 import { takeChecks, tryDelivery } from './agent/assessment';
-import { inspectFringe, previewFringe } from './agent/fringe';
+import { edgeLayerLimit, inspectFringe, previewFringe } from './agent/fringe';
 import { inspectOpenings, recoverOpenings } from './agent/openings';
 import { canRepairTrail } from './agent/trail';
 import { readMap } from './agent/partition';
@@ -901,7 +901,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       !current ||
       !artwork.has(current.original) ||
       selected.size < 1 ||
-      selected.size > 4 ||
+      selected.size > edgeLayerLimit ||
       selecting ||
       !current.figure.parts.some((p) => selected.has(p.layer.id) && hasSurface(p.joint.role));
     const layer = currentLayer();

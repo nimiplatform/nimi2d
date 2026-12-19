@@ -85,20 +85,37 @@ test('a selected paper pocket follows the cut across sheets without clearing ano
   assert.throws(() => enclosedSpills(source, owner, [first]), /底色/);
 });
 
-test('a matching translucent paint is only a feather when it borders solid paint on this sheet', () => {
+test('a duplicate edge must match the generated cut and its solid original beneath', () => {
   const { data, index, set } = setup();
   const image = { width: 17, height: 12, data } as ImageData;
   const source = { ...image, data: data.slice() } as ImageData;
+  const below = { ...image, data: data.slice() } as ImageData;
   const p = index(8, 8);
-  for (let y = 7; y <= 9; y++)
-    for (let x = 7; x <= 9; x++) set(x, y, 1, 40, 24);
-  assert.equal(cutFeather(image, p, source, p), false);
+  const matches = () => cutFeather(image, p, source, p, below, p);
+  data.fill(0);
+  data.set([43, 53, 53, 24], p * 4); // [40, 48, 54] after the canvas round trip.
+  assert.equal(matches(), false);
   set(7, 9, 1, 40);
-  assert.equal(cutFeather(image, p, source, p), true);
-  set(8, 8, 1, 40, 255);
-  assert.equal(cutFeather(image, p, source, p), false);
+  assert.equal(matches(), true);
+  for (const alpha of [0, 23, 25, 127, 255]) {
+    data[p * 4 + 3] = alpha;
+    assert.equal(matches(), false);
+  }
   set(8, 8, 1, 150, 24);
-  assert.equal(cutFeather(image, p, source, p), false);
+  assert.equal(matches(), false);
+  set(8, 8, 1, 40, 24);
+  below.data[p * 4 + 3] = 254;
+  assert.equal(matches(), false);
+  below.data[p * 4 + 3] = 255;
+  below.data[p * 4 + 1] = 47; // A different premultiplied colour despite a close source.
+  assert.equal(matches(), false);
+  below.data[p * 4 + 1] = 48;
+  source.data[p * 4] += 2;
+  assert.equal(matches(), false);
+  source.data[p * 4] -= 2;
+  assert.equal(matches(), true);
+  set(9, 8, 1, 40, 24); // Wider than a generated edge.
+  assert.equal(matches(), false);
 });
 
 test('the visible material, sample positions, contrast and selection must agree', () => {

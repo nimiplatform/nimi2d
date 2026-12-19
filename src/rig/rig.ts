@@ -173,6 +173,9 @@ const redraw = z.strictObject({
   // Identifies the extraction that local brush edits were made against.
   fromSelection: z.literal(true).optional(),
   keepGrid: z.literal(true).optional(),
+  // Outside edges are independent. Removing a patch of background
+  // spanning several sheets must be reviewed and undone together.
+  cleanup: z.enum(['edge', 'paper']).optional(),
   // An assistant proposal can move original ink between two sheets. Track
   // which one it came from until the author reviews or undoes that edit.
   outlineFrom: identifier.optional(),

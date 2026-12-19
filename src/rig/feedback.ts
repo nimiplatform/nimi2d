@@ -217,14 +217,17 @@ export function feedback(root: HTMLElement, editor: Editor) {
         check = document.createElement('input');
       check.type = 'checkbox';
       check.value = c.id;
+      const keys = c.edgeIds?.map(id => 'edge.' + id) ?? [c.id];
       check.checked =
         !c.blocked &&
-        !suggestion.skipped.has(c.id) &&
+        !keys.some(key => suggestion.skipped.has(key)) &&
         (!(c.conflict || c.rebind) || suggestion.confirmed.get(c.id) === work.figure);
       check.disabled = !!c.blocked;
       check.onchange = () => {
-        if (check.checked) suggestion.skipped.delete(c.id);
-        else suggestion.skipped.add(c.id);
+        for (const key of keys) {
+          if (check.checked) suggestion.skipped.delete(key);
+          else suggestion.skipped.add(key);
+        }
         if (check.checked && (c.conflict || c.rebind)) suggestion.confirmed.set(c.id, work.figure);
         else suggestion.confirmed.delete(c.id);
         editor.reviewEdited();

@@ -369,6 +369,7 @@ export function separatePixels(
 }
 
 // Bilinear filtering mixes transparent black into an unassociated texture.
+export const cutFeatherAlpha = 24;
 // Feather the internal cut by a texel with the colour of its real neighbour.
 function feather(l: Plane, id: number, labels: Uint8Array, source: Uint8ClampedArray, stride: number) {
   const { width, height, data } = l.imageData;
@@ -380,7 +381,7 @@ function feather(l: Plane, id: number, labels: Uint8Array, source: Uint8ClampedA
       if (data[j + 3] || !labels[i] || labels[i] >= id || source[4 * i + 3] !== 255) continue;
       if (!offsets.some((delta) => data[j + 4 * delta + 3] >= 128)) continue;
       data.set(source.subarray(i * 4, i * 4 + 3), j);
-      data[j + 3] = 24;
+      data[j + 3] = cutFeatherAlpha;
     }
 }
 

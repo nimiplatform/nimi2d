@@ -1,7 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
 import { exterior } from './exterior';
-import { cutFeather, enclosedSpills, fit, spillMarks, type Spill } from './spill';
+import { cutFeather, enclosedSpills, fit, spillMarks, touches, type Spill } from './spill';
 import { inspectMatte } from './matte';
 import { hasBackdrop } from '../backdrop';
 import { revise, type Active } from '../project';
@@ -21,7 +21,7 @@ type Subject = NonNullable<ReturnType<typeof extractSubject>>;
 type Mark = { pixel: number; texel: number; alpha: number; donor: number };
 type Selection = { part: Figure['parts'][number]; marks: Mark[]; info: FringeLayer };
 
-function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
+function fringe(source: ImageData, subject: Subject, owner: Uint8Array, blocked: Uint8Array) {
   const { width: w, height: h, data } = source;
   const { ink } = subject;
   const { background, contrast, tolerance } = subject.paper!;
@@ -46,6 +46,7 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
       best = Infinity,
       alpha = 1,
       donor = 0;
+    let exposed: { score: number; donor: number; alpha: number } | undefined;
     local(i, (q, dx, dy) => {
       if (owner[q] !== owner[i] || depth[q] <= depth[i] || ink[4 * q + 3] < 224) return;
       if (!ink[4 * (i + Math.round(dx / 2) + Math.round(dy / 2) * w) + 3]) return;
@@ -54,13 +55,18 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
       if (trial.alpha > 0.5 || (trial.alpha < 0 && d > tolerance * 4) || trial.error > 2 * tolerance) return;
       count++;
       const score = trial.error + Math.hypot(dx, dy);
+      if (trial.alpha < 0 && !blocked[q] && (!exposed || score < exposed.score))
+        exposed = { score, donor: q, alpha: trial.alpha };
       if (score < best) {
         best = score;
         alpha = trial.alpha;
         donor = q;
       }
     });
-    if (count >= 2) candidates.set(i, { alpha, donor });
+    // A sharpening overshoot can have several valid inward samples.
+    // Prefer a visible one on the same stroke to copying covered paint.
+    if (count >= 2)
+      candidates.set(i, alpha < 0 && blocked[donor] && exposed ? exposed : { alpha, donor });
   }
 
   // A uniform bright rim may be deliberate. Look for repeated, varying
@@ -134,21 +140,34 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
   const area = { x: 0, y: 0, w, h };
   const material = new Set(['arm', 'leg', 'sleeve', 'body', 'skirt', 'collar']);
   const local = (l: Layer, p: number) => (Math.floor(p / w) - l.y) * l.w + (p % w) - l.x;
-  for (const [index, { mesh, joint, layer, map }] of parts.entries()) {
+  const aligned = (layer: Layer, map: HTMLCanvasElement, basis?: Layer): basis is Layer =>
+    !!basis && layer.w === map.width && layer.h === map.height &&
+    basis.w === basis.texture.width && basis.h === basis.texture.height &&
+    [layer.x, layer.y, basis.x, basis.y].every(Number.isInteger);
+  const sheets = new Map<number, ImageData>();
+  const feathers = new Map<number, number>();
+  for (const [index, { mesh, joint, layer, map, lens }] of parts.entries()) {
     const xy = poseMesh(mesh, layer, joint, restPose(structure.motion), structure.motion.leftCorrection);
     const image = pixels(map);
-    const allowFeather = enclosed && material.has(joint.role) && map === layer.texture &&
-      layer.texture === originals.get(layer.id)?.texture;
+    const basis = originals.get(layer.id);
+    const allowFeather =
+      enclosed && material.has(joint.role) && !lens && aligned(layer, map, basis) &&
+      map === layer.texture && layer.texture === basis.texture && layer.x === basis.x && layer.y === basis.y;
+    if (allowFeather) sheets.set(index + 1, image);
     rasterize(
       { mesh, xy, image },
       area,
       w,
       h,
       (p, texel) => {
-        // A cut can feather a single source colour over itself. Keep that
-        // translucent edge intact and test only the solid sheet beneath it.
-        if (allowFeather && owner[p] && texel === local(layer, p) && cutFeather(image, texel, original, p))
-          return;
+        if (allowFeather && owner[p] && owner[p] !== index + 1 && !blocked[p] && texel === local(layer, p)) {
+          const below = sheets.get(owner[p]);
+          if (below && cutFeather(image, texel, original, p, below, local(parts[owner[p] - 1].layer, p))) {
+            if (feathers.has(p) && feathers.get(p) !== index + 1) blocked[p] = 1;
+            feathers.set(p, index + 1);
+            return;
+          }
+        }
         // A previously covered surface could show through after the change.
         if ((owner[p] && owner[p] !== index + 1) || texel !== local(layer, p)) blocked[p] = 1;
         owner[p] = index + 1;
@@ -174,11 +193,22 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
     }));
   }
   const marks = patches ? new Map<number, Pick<Mark, 'alpha' | 'donor'>>()
-    : sampled?.marks ?? fringe(original, subject!, owner);
+    : sampled?.marks ?? fringe(original, subject!, owner, blocked);
   for (const patch of patches ?? []) {
+    const selected = new Set(patch);
+    const solid = new Set<number>();
+    for (const p of patch) if (!blocked[p] && !feathers.has(p)) solid.add(owner[p]);
     for (const pixel of patch) {
       if (!material.has(parts[owner[pixel] - 1].joint.role))
         throw new Error('请避开五官、头发及道具。');
+      // The copy and the original belong to the same edit only when
+      // the same pocket includes solid paint on both sheets.
+      const upper = feathers.get(pixel);
+      if (
+        upper &&
+        (!solid.has(upper) || !solid.has(owner[pixel]) || !touches(pixel, w, q => selected.has(q) && owner[q] === upper))
+      )
+        blocked[pixel] = 1;
       marks.set(pixel, { alpha: 0, donor: pixel });
     }
   }
@@ -188,15 +218,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
       { id, name } = layer;
     if ((!patches && layers && !layers.includes(id)) || part.lens || !hasSurface(joint.role)) continue;
     const basis = originals.get(id);
-    if (
-      !basis ||
-      layer.w !== map.width ||
-      layer.h !== map.height ||
-      basis.w !== basis.texture.width ||
-      basis.h !== basis.texture.height ||
-      ![layer.x, layer.y, basis.x, basis.y].every(Number.isInteger)
-    )
-      continue;
+    if (!aligned(layer, map, basis)) continue;
     // A one-pixel change in the sleeve's outside width can alter the
     // shoulder weights even when the edited texel never touches the torso.
     const pinned = !patches && joint.seam && new Set(sleeveSeamRows.map((v) => Math.floor(v * layer.h)));
@@ -214,7 +236,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
       const x = p % w,
         y = Math.floor(p / w);
       if (x < basis.x || y < basis.y || x >= basis.x + basis.w || y >= basis.y + basis.h) return false;
-      current ??= pixels(map).data;
+      current ??= (sheets.get(index + 1) ?? pixels(map)).data;
       raw ??= map === layer.texture ? current : pixels(layer.texture).data;
       saved ??= layer.texture === basis.texture ? raw : pixels(basis.texture).data;
       const i = local(layer, p) * 4,
@@ -233,11 +255,12 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
       return true;
     };
     for (const [p, mark] of marks) {
-      if (owner[p] !== index + 1 || blocked[p] || blocked[mark.donor]) continue;
+      const copy = patches && feathers.get(p) === index + 1;
+      if ((!copy && owner[p] !== index + 1) || blocked[p] || blocked[mark.donor]) continue;
       const x = p % w,
         y = Math.floor(p / w);
       if (patches) {
-        if (!unchanged(p, true)) throw new Error('夹缝包含调色、重绘或半透明笔触，请保留该处。');
+        if (!copy && !unchanged(p, true)) throw new Error('夹缝包含调色、重绘或半透明笔触，请保留该处。');
       } else if ((pinned && pinned.has(y - layer.y)) || !unchanged(p) || !unchanged(mark.donor, !!spill)) continue;
       list.push({ pixel: p, texel: local(layer, p), ...mark });
       left = Math.min(left, x);
@@ -252,19 +275,25 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], meth
         info: { id, name, pixels: list.length, bounds: [left, top, right - left, bottom - top] },
       });
   }
+  let covered: number[] | undefined;
   if (patches && enclosed) {
     const picked = new Uint8Array(owner.length);
     for (const selection of selections)
       for (const p of selection.marks) picked[p.pixel] = owner[p.pixel];
-    for (const patch of patches) {
+    covered = patches.map(patch => {
       const materials = new Set<number>();
-      for (const p of patch) if (picked[p]) materials.add(picked[p]);
+      let retained = 0;
+      for (const p of patch) {
+        if (picked[p]) materials.add(picked[p]);
+        else retained++;
+      }
       if (materials.size < 2) throw new Error('此处未确认跨层夹缝，请保留笔触或另行取色。');
-    }
+      return retained;
+    });
     if (enclosed.some(id => !selections.some(s => s.info.id === id)))
       throw new Error('部分选区无法修改，请检查遮挡或已有的编辑。');
   }
-  return { selections, original, patches };
+  return { selections, original, patches, covered };
 }
 
 export function inspectFringe(work: Active, source: HTMLCanvasElement, layers?: string[]): FringeLayer[] {
@@ -309,6 +338,9 @@ function detail(marks: Mark[], w: number) {
   return [best.x / best.n, best.y / best.n];
 }
 
+// One row shows the same detail on both backgrounds. Two columns keep
+// a complete partition (up to 16 colours) within a 2304 × 2072 image.
+export const edgeLayerLimit = 16;
 async function compare(before: Figure, after: Figure, selections: Selection[], area?: Box, patches?: Uint32Array[]) {
   const windows = patches?.flatMap(patch => {
     let x = Infinity, y = Infinity, right = 0, bottom = 0;
@@ -320,7 +352,9 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
     const box = { x, y, w: right - x, h: bottom - y };
     return [0, 1460].map(ms => ({ ...box, ms }));
   });
-  const sheet = canvas(1152, 40 + 254 * (windows ?? selections).length),
+  const count = (windows ?? selections).length;
+  const columns = !windows && count > 4 ? 2 : 1;
+  const sheet = canvas(1152 * columns, 40 + 254 * Math.ceil(count / columns)),
     g = sheet.getContext('2d')!;
   // Reuse exactly these samples in the author's resizable comparison.
   const panels = selections.map(() => [] as [number, number, number, number][]);
@@ -329,8 +363,9 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
   g.fillStyle = '#f5f5f7';
   g.font = '17px sans-serif';
   g.textAlign = 'center';
-  for (const [i, title] of ['深底 · 当前', '深底 · 候选', '浅底 · 当前', '浅底 · 候选'].entries())
-    g.fillText(title, 144 + i * 288, 27);
+  for (let col = 0; col < columns; col++)
+    for (const [i, title] of ['深底 · 当前', '深底 · 候选', '浅底 · 当前', '浅底 · 候选'].entries())
+      g.fillText(title, col * 1152 + 144 + i * 288, 27);
   const surface = canvas(1, 1),
     stage = new Stage(surface);
   try {
@@ -346,9 +381,10 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
         const scale = bounds ? Math.min(286 / bounds.w, 218 / bounds.h) / (window ? 1.35 : 1) : 2;
         const dx = 143 / scale,
           dy = 109 / scale;
-        const top = 40 + row * 254;
+        const offset = (row % columns) * 1152;
+        const top = 40 + Math.floor(row / columns) * 254;
         for (const [k, color] of ['#18212a', '#f3ece4'].entries()) {
-          const left = 288 * (2 * k + index);
+          const left = offset + 288 * (2 * k + index);
           const destination: [number, number, number, number] = [left, top, 286, 218];
           if (!windows) panels[row][2 * k + index] = destination;
           g.fillStyle = color;
@@ -366,8 +402,8 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
           g.fillStyle = '#f5f5f7';
           g.fillText(
             window ? '夹缝 ' + (1 + Math.floor(row / 2)) + ' · ' + window.ms + ' ms'
-              : selections[row].info.name + (area ? ' · 框选内调整 ' : '（局部） · 全层候选 ') + selections[row].info.pixels + ' 像素',
-            576,
+              : selections[row].info.id + ' · ' + selections[row].info.name + (area ? ' · 框选内调整 ' : '（局部） · 全层候选 ') + selections[row].info.pixels + ' 像素',
+            offset + 576,
             top + 242,
             1110,
           );
@@ -395,8 +431,9 @@ export async function previewFringe(
 ) {
   const spill = method === 'enclosed' ? undefined : method;
   if (spill && layers.length !== 1) throw new Error('去底色时请只选择一个图层。');
-  if (!layers.length || layers.length > 4) throw new Error('一次请选择 1 至 4 个图层查看亮边对照。');
-  const { selections, original, reason, patches } = select(work, source, layers, method);
+  if (!layers.length || layers.length > edgeLayerLimit)
+    throw new Error('一次请选择 1 至 ' + edgeLayerLimit + ' 个图层查看亮边对照。');
+  const { selections, original, reason, patches, covered } = select(work, source, layers, method);
   if (!original) throw new Error(reason);
   if (patches) layers = selections.map(s => s.info.id);
   const edits: Redraw[] = [],
@@ -422,7 +459,8 @@ export async function previewFringe(
     const texture = canvas(image.width, image.height);
     texture.getContext('2d')!.putImageData(image, 0, 0);
     const binding = work.figure.structure.bindings.get(id)!;
-    edits.push(await paintEdit({ ...layer, texture }, layer, binding));
+    const edit = await paintEdit({ ...layer, texture }, layer, binding);
+    edits.push({ ...edit, cleanup: method ? 'paper' : 'edge' });
     ordered.push(selected);
   }
   const next = await revise(work, edits);
@@ -432,5 +470,5 @@ export async function previewFringe(
     if (issue) throw new Error(issue);
   }
   const { sample, panels } = await compare(work.figure, next.figure, ordered, spill?.area, patches);
-  return { sample, layers: ordered.map((s) => s.info), edits, panels, next };
+  return { sample, layers: ordered.map((s) => s.info), covered, edits, panels, next };
 }

@@ -1519,6 +1519,13 @@ test('an edge cleanup cannot write a layer without seeing the current preview', 
   assert.equal(available(job, 'refine_edges'), false);
   job.edgeReview = 'available';
   assert.equal(available(job, 'refine_edges'), true);
+  const tool = productionTools(job, source, choice, job.scope.signal, noop, () => false)
+    .snapshot().tools().find(t => t.tool.name === 'refine_edges')!.tool;
+  const layers = Array.from({ length: 16 }, (_, i) => 'p' + i);
+  const preview = { action: 'preview', reason: '查看外轮廓', layers };
+  const parameters = compile(tool.parameters);
+  assert.ok(parameters.check(preview));
+  assert.ok(!parameters.check({ ...preview, layers: [...layers, 'p16'] }));
   const before = job.current.candidate;
   const result = await invoke(job, choice, 3, 'refine_edges', {
     action: 'apply',
