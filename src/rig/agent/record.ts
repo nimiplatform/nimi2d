@@ -528,9 +528,12 @@ export class Production {
       const conflict = changedLock(this.current.intent, lockBaseline, motion);
       if (conflict) throw new LockedCurve(conflict);
     }
-    const paintedEyes = work.figure.parts.some(
-      (p) => p.joint.role === 'white' && paintedEye(work, p.layer.id),
-    );
+    // A painting already present in the edit's starting point remains
+    // visible in source review. An unrelated edit does not propose it anew.
+    const editingExisting = editing || patch.editBase || this.current.editBase;
+    const paintedEyes =
+      (!editingExisting || this.current.opening || this.current.candidate?.paintedEyes) &&
+      work.figure.parts.some((p) => p.joint.role === 'white' && paintedEye(work, p.layer.id));
     let crop = (review ?? this).reviewedCrop(work);
     if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
     if (acceptCrop) {

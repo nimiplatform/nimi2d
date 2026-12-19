@@ -2,6 +2,7 @@ import { pack } from '../document';
 import type { Active } from '../project';
 import { editSchema, operations, type Motion } from '../rig';
 import type { Receipt } from './record';
+import { motionValues } from './requirements';
 
 export function pastDirections(work: Active) {
   return work.doc.past.flatMap((row) => (row.kind === 'group' && row.direction ? [row.direction] : []));
@@ -24,20 +25,38 @@ export function considered(work: Active, record: Receipt) {
 // An earlier summary might describe a change the artist did not accept.
 export function directionContext(work: Active) {
   let m = work.original.structure.motion;
+  const bindings = new Map(work.original.structure.bindings);
   const rows = [];
   for (const row of work.doc.past) {
     const prior = m,
       parts = new Set<string>();
+    const adjustments = [];
     for (const op of operations([row])) {
       if (op.kind === 'motion') m = op.motion;
       else if (op.kind === 'shade') for (const id of op.stain.layers) parts.add(id);
-      else parts.add(op.layer);
+      else {
+        parts.add(op.layer);
+        if (op.kind === 'bind' || op.kind === 'redraw') {
+          const old = bindings.get(op.layer);
+          if (old) {
+            for (const field of ['gain', 'width', 'attachment', 'follow', 'breeze'] as const) {
+              const a = old[field],
+                b = op.settings[field];
+              if (JSON.stringify(a) === JSON.stringify(b)) continue;
+              const fallback = field === 'follow' || field === 'breeze' ? null : 1;
+              adjustments.push({ layer: op.layer, field, before: a ?? fallback, after: b ?? fallback });
+            }
+          }
+          bindings.set(op.layer, op.settings);
+        }
+      }
     }
     const changes: Record<string, [number | boolean | null, number | boolean | null]> = {};
+    const a = motionValues(prior),
+      b = motionValues(m);
     for (const key of new Set([...Object.keys(m), ...Object.keys(prior)] as (keyof Motion)[])) {
-      if (m[key] === prior[key]) continue;
-      const value = key === 'openEyes' || key === 'hairFlow' || key === 'clothFlow' ? 1 : null;
-      changes[key] = [prior[key] ?? value, m[key] ?? value];
+      if (a[key] === b[key]) continue;
+      changes[key] = [a[key] ?? null, b[key] ?? null];
     }
     const note = row.kind === 'group' ? row.direction : undefined;
     if (note || Object.keys(changes).length || parts.size)
@@ -45,6 +64,7 @@ export function directionContext(work: Active) {
         ...(note && { request: note.request }),
         changes,
         layers: [...parts],
+        ...(adjustments.length && { adjustments }),
       });
   }
   return rows.slice(-8);

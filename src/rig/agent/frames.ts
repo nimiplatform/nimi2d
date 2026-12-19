@@ -1,5 +1,5 @@
 import { canvas, pixels, tint } from '../artwork';
-import { duration, poseMesh, sample, neutral, eyeTimes, type Pose, type Motion } from '../rig';
+import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
@@ -149,8 +149,11 @@ export type Preview = (
   detailName?: string,
 ) => void;
 
-export const playback = (motion: Motion) =>
-  motion.closedAtRest ? eyeTimes(motion) : [0, 807, 890, 1460, 2220, 3200];
+export function playback(motion: Motion) {
+  const times = eyeTimes(motion);
+  if (motion.closedAtRest || blinkTiming(motion).retimed) return times;
+  return [0, times[1], times[2], 1460, 2220, duration];
+}
 
 export function motionDetails(work: Active, original: HTMLCanvasElement) {
   const overlaps: Overlap[] = [];

@@ -7,6 +7,7 @@ import { bottomContact, folded } from './crop';
 import { cropBakedSurface } from './frame-clip';
 import { extendMesh } from './extend-mesh';
 import { mountFlexible } from './flexible';
+import { mountBreeze } from './breeze';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
@@ -20,7 +21,10 @@ import {
   type Mesh,
   type Joint,
   type Structure,
-  blinkHoldStart,
+  blinkReviewTime,
+  blinkTiming,
+  defaultBlinkCloseMs,
+  defaultBlinkOpenMs,
   gripFor,
   openingMs,
   restPose,
@@ -282,7 +286,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   if (face && body) {
     for (const [name, ms] of [
       ['起始姿态', 0],
-      ['眨眼', blinkHoldStart(structure.motion) - 53],
+      ['眨眼', blinkReviewTime(structure.motion, 'leftCorrection')],
       ['转头', 950],
       ['摆臂', 1460],
       ['收臂', 2200],
@@ -331,6 +335,8 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     if (joint.flex)
       mountFlexible({ parts, structure, issues }, layer.id, joint.flex, poseTimes(structure.motion));
   }
+  for (const part of parts)
+    if (part.joint.breeze) mountBreeze({ parts, structure, issues }, part, part.joint.breeze);
   // A lens is one surface in the delivery mesh. Clip the pupil and
   // highlights against the sclera before warping that surface.
   const merged = new Set<Part>();
@@ -431,7 +437,9 @@ export function wholeTakeSpan(figure: Pick<Figure, 'page' | 'parts' | 'structure
     structure: { motion },
   } = figure;
   let span = 1;
-  for (const time of poseTimes(motion)) {
+  const times = new Set(poseTimes(motion));
+  for (const { joint } of figure.parts) if (joint.breezeReview) times.add(joint.breezeReview.peakMs);
+  for (const time of times) {
     const pose = sample(motion, time);
     for (const { mesh, layer, joint } of figure.parts) {
       const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
@@ -595,8 +603,7 @@ export class Stage {
 }
 
 function poseTimes(clip: Structure['motion']) {
-  const closed = blinkHoldStart(clip);
-  const end = closed + clip.blinkMs;
+  const { closed, end } = blinkTiming(clip);
   return [
     ...new Set([
       0,
@@ -607,7 +614,9 @@ function poseTimes(clip: Structure['motion']) {
       510,
       600,
       700,
-      ...(clip.closedAtRest ? [openingMs, closed - 105, closed - 52, closed, duration - openingMs] : []),
+      ...(clip.closedAtRest
+        ? [openingMs, closed - defaultBlinkCloseMs, closed - Math.floor(defaultBlinkCloseMs / 2), closed, duration - openingMs]
+        : []),
       755,
       790,
       817,
@@ -620,7 +629,7 @@ function poseTimes(clip: Structure['motion']) {
       end + 50,
       end + 85,
       end + 130,
-      end + 160,
+      end + defaultBlinkOpenMs,
       1100,
       1190,
       1270,
@@ -650,15 +659,40 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   const at = (ms: number) =>
     poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
   const times = poseTimes(motion);
+  // Change only the eye tracks. Other parts must keep their original
+  // interpolation, even when a short blink falls between two samples.
+  const timing = blinkTiming(motion);
+  const retimedEye = timing.retimed && ['eye', 'white', 'iris', 'light', 'lash', 'blink'].includes(part.joint.role);
+  if (retimedEye) {
+    const { start, closeMs, end, openMs, opened } = timing;
+    if (closeMs !== defaultBlinkCloseMs && !times.includes(start)) times.push(start);
+    if (openMs !== defaultBlinkOpenMs && !times.includes(opened)) times.push(opened);
+    times.sort((a, b) => a - b);
+  }
+  const { breeze, breezeReview } = part.joint;
+  if (breeze && breezeReview && !breezeReview.issue) {
+    for (const ms of [breeze.startMs, breezeReview.peakMs, breeze.endMs])
+      if (!times.includes(ms)) times.push(ms);
+    times.sort((a, b) => a - b);
+  }
   if (motion.reduceLipOverlap && !part.joint.jaw && (part.joint.role === 'mouth' || part.joint.role === 'lips')) {
     for (const key of lipTransitionKeys(motion)) if (!times.includes(key)) times.push(key);
     times.sort((a, b) => a - b);
   }
   const result = [times[0]];
   function visit(start: number, end: number, a: Float32Array, b: Float32Array) {
-    if (end - start > 1) {
-      const middle = Math.floor((start + end) / 2);
-      for (const t of [middle, Math.floor((start + middle) / 2), Math.ceil((middle + end) / 2)]) {
+    // GLB time is continuous. A one-ms transition still has a moving
+    // lash and an aperture between the two integer inspection frames.
+    const transition = retimedEye && (
+      (timing.closeMs !== defaultBlinkCloseMs && start >= timing.start && end <= timing.closed) ||
+      (timing.openMs !== defaultBlinkOpenMs && start >= timing.end && end <= timing.opened)
+    );
+    const midTime = (start + end) / 2;
+    const middle = transition ? midTime : Math.floor(midTime);
+    if (Math.fround(start / 1000) < Math.fround(middle / 1000) &&
+        Math.fround(middle / 1000) < Math.fround(end / 1000)) {
+      const early = (start + middle) / 2, late = (middle + end) / 2;
+      for (const t of [middle, transition ? early : Math.floor(early), transition ? late : Math.ceil(late)]) {
         if (t === start || t === end) continue;
         const p = at(t),
           fraction = (t - start) / (end - start);
@@ -740,11 +774,30 @@ export function bakeSurface(
   times = bakePart(part, f.structure.motion),
 ) {
   const motion = f.structure.motion;
+  // Keep the approved piecewise-linear track. New wind keys must add
+  // just the loose material's displacement, including at the two ends.
+  const calm = part.joint.breeze
+    ? { ...part, joint: { ...part.joint, breeze: undefined, held: undefined } }
+    : undefined;
+  const prior = calm && bakePart(calm, motion);
+  if (prior) times = [...new Set([...times, ...prior])].sort((a, b) => a - b);
   const mesh = makeMesh(part, f, z);
   const geometry = mesh.geometry;
   geometry.morphTargetsRelative = true;
   const base = geometry.getAttribute('position').array;
   const role = part.joint.role;
+  const { retimed, start, closed, end, opened } = blinkTiming(motion);
+  if (retimed && motion.blink === 1 && (role === 'white' || role === 'eye')) {
+    // A head key close to the hold can round a slowly moving aperture
+    // completely flat in Float32. Such a key would extend the hold.
+    // Let LINEAR interpolate to the first distinct shape on either side.
+    const vertices = part.mesh.triangles;
+    times = times.filter((ms) => {
+      if (!(ms > start && ms < closed) && !(ms > end && ms < opened)) return true;
+      const xyz = positions(part, f, sample(motion, ms), z);
+      return vertices.some((v) => xyz[v * 3 + 1] !== xyz[vertices[0] * 3 + 1]);
+    });
+  }
   // Both edges of an already open smile follow jawOpen. A second,
   // independently timed mouthClose would tear them apart during speech.
   const speech = part.joint.jaw ? 'mouth' : role === 'lips' || role === 'mouth' ? role : null;
@@ -768,6 +821,16 @@ export function bakeSurface(
     if (frame === 0 || frame === times.length - 1) continue;
     weights[frame * stride + frame - 1] = 1;
     const p = positions(part, f, pose, z);
+    if (calm && prior && !prior.includes(ms)) {
+      const i = prior.findIndex((t) => t > ms);
+      const a = prior[i - 1],
+        b = prior[i];
+      const start = positions(calm, f, sample(motion, a), z);
+      const end = positions(calm, f, sample(motion, b), z);
+      const raw = positions(calm, f, pose, z);
+      const u = (ms - a) / (b - a);
+      for (let k = 0; k < p.length; k++) p[k] += start[k] + (end[k] - start[k]) * u - raw[k];
+    }
     // Listening adds the exact per-layer aperture back during interpolation.
     for (let k = 0; k < p.length; k++) p[k] -= base[k] + (delta ? delta[k] * amount : 0);
     const attr = new THREE.BufferAttribute(p, 3);

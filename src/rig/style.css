@@ -1104,6 +1104,8 @@
 .rig-workspace #rig-canvas.picking {
   cursor: crosshair;
 }
+.rig-workspace .blink-pace summary { color:var(--muted);cursor:pointer;font-size:12px; }
+.rig-workspace .blink-pace[open] .slider { margin: 12px 0; }
 
 .rig-workspace #rig-locate {
   color: var(--accent);

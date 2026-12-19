@@ -1,4 +1,5 @@
 import { pack } from '../document';
+import { motionDefaults } from './requirements';
 import { revise, type Active } from '../project';
 import {
   operations,
@@ -26,6 +27,9 @@ const labels: Record<string, string> = {
   gaze: '注视',
   blink: '闭眼',
   blinkMs: '闭眼停顿',
+  blinkCloseMs: '合上眼睛',
+  blinkOpenMs: '睁开眼睛',
+  breeze: '轻风',
   openEyes: '睁眼幅度',
   mouth: '张口',
   arm: '摆臂',
@@ -71,18 +75,34 @@ function display(v: unknown, key: string): string {
   if (v === 'bottom') return '贴齐下缘';
   if (v === 'left' || v === 'right') return v === 'left' ? '角色左侧' : '角色右侧';
   if (Array.isArray(v)) return v.map((n) => display(n, '')).join('，');
-  if (typeof v === 'number') return Number(v.toFixed(3)) + (key === 'blinkMs' ? ' 毫秒' : '');
+  if (typeof v === 'number') return Number(v.toFixed(3)) + (key.endsWith('Ms') ? ' 毫秒' : '');
   return String(v);
 }
 
 function bindingLabel(b: Binding, key: keyof Binding, name: (id: string) => string) {
+  if (key === 'breeze') {
+    const wind = b.breeze;
+    if (!wind) return '无';
+    const direction = { left: '左', right: '右', up: '上', down: '下' }[wind.direction];
+    return (
+      '向' +
+      direction +
+      ' · ' +
+      Math.round(wind.strength * 100) +
+      '% · ' +
+      wind.startMs +
+      '–' +
+      wind.endMs +
+      ' 毫秒'
+    );
+  }
   if (key === 'coveredEye' && b.coveredEye) {
     const { side, layer } = b.coveredEye;
     return (side === 'left' ? '左眼' : '右眼') + (layer ? '被' + name(layer) + '遮住' : '在侧面');
   }
   if (key === 'role' || key === 'follow' || key === 'grip' || key === 'flex') {
     if (b.flex)
-      return b.flex.map(({ target, point }) => name(target) + '（' + display(point, '') + '）').join('、');
+      return [...new Set(b.flex.map((p) => name(p.target)))].join('、') + ' · ' + b.flex.length + ' 处接触';
     if (b.grip) return b.grip.map(({ hand, cuff }) => name(hand) + '与' + name(cuff)).join('、');
     if (b.follow) return '跟随' + name(b.follow);
     return roles[b.role];
@@ -126,6 +146,7 @@ function applied(before: Appearance, target: Appearance, now: Appearance) {
 function references(b: Binding) {
   return [
     ...(b.flex?.map((p) => p.target) ?? []),
+    ...(b.breeze ? [b.breeze.root.target] : []),
     ...(b.grip?.flatMap((p) => [p.hand, p.cuff]) ?? []),
     ...(b.follow ? [b.follow] : []),
     ...(b.coveredEye?.layer ? [b.coveredEye.layer] : []),
@@ -214,7 +235,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
   };
   const edits: Operation[] = [];
   const motion = { ...c.motion };
-  const defaults: Partial<Motion> = { openEyes: 1, hairFlow: 1, clothFlow: 1, leftInward: 0, rightInward: 0 };
+  const defaults: Partial<Motion> = motionDefaults;
   for (const k of new Set([...Object.keys(a.motion), ...Object.keys(b.motion)] as (keyof typeof motion)[])) {
     const before = a.motion[k] ?? defaults[k],
       target = b.motion[k] ?? defaults[k],
@@ -259,7 +280,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       const refs =
         k === 'coveredEye' && target.coveredEye?.layer
           ? [target.coveredEye.layer]
-          : linked
+          : linked || k === 'breeze'
             ? references(target)
             : [];
       const absent =

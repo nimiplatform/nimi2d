@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
-import { blinkHoldStart, duration, eyeTimes } from '../rig';
+import { blinkTiming, duration, eyeTimes, openingMs } from '../rig';
 import type { Figure } from '../stage';
 
 const cell = 384,
@@ -91,9 +91,8 @@ export function deliveredBlinkHold(
 ): number | null {
   const { motion } = figure.structure;
   if (motion.blink !== 1) return null;
-  const start = blinkHoldStart(motion),
-    end = start + motion.blinkMs;
-  const open = motion.closedAtRest ? 2 : 0,
+  const { closed: start, end } = blinkTiming(motion);
+  const open = motion.closedAtRest ? eyeTimes(motion).indexOf(openingMs) : 0,
     closed = motion.closedAtRest ? 3 : 2;
   const eyes = figure.parts.filter(({ joint }) => joint.role === 'white' || joint.role === 'eye');
   if (!eyes.length) return null;

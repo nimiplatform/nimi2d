@@ -1,9 +1,24 @@
-import { motion, type Motion } from '../rig';
+import { motion, defaultBlinkCloseMs, defaultBlinkOpenMs, type Motion } from '../rig';
+
+export const motionDefaults = {
+  openEyes: 1,
+  hairFlow: 1,
+  clothFlow: 1,
+  leftInward: 0,
+  rightInward: 0,
+  blinkCloseMs: defaultBlinkCloseMs,
+  blinkOpenMs: defaultBlinkOpenMs,
+  singleOpening: false,
+  reduceLipOverlap: false,
+} satisfies Partial<Motion>;
+export function motionValues(m: Motion) {
+  return { ...motionDefaults, ...m };
+}
 
 const curves = {
   转头: ['turn'],
   注视: ['gaze'],
-  眨眼: ['blink', 'blinkMs', 'closedAtRest', 'leftCorrection'],
+  眨眼: ['blink', 'blinkMs', 'blinkCloseMs', 'blinkOpenMs', 'closedAtRest', 'leftCorrection'],
   睁眼: ['openEyes'],
   发梢: ['hairFlow', 'drag'],
   衣摆: ['clothFlow', 'drag'],
@@ -76,8 +91,9 @@ export function lockBaseline(intent: string, seed?: Motion) {
 export function changedLock(intent: string, baseline?: Motion, motion?: Motion) {
   for (const name of requirements(intent).locks) {
     if (!baseline || !motion) return name + '曲线缺少可对照的原始设置，请手动核对。';
-    if (curves[name].some((key) => baseline[key] !== motion[key]))
-      return name + '曲线已锁定，请保留原有设置。';
+    const a = motionValues(baseline),
+      b = motionValues(motion);
+    if (curves[name].some((key) => a[key] !== b[key])) return name + '曲线已锁定，请保留原有设置。';
   }
 }
 

@@ -1,6 +1,6 @@
 import { canvas, pixels } from './artwork';
 import { mappedSubject } from './scene';
-import { center, classify, eyeTimes, neutral, poseMesh, sample, type Box, type Page, type Role } from './rig';
+import { blinkTiming, center, classify, eyeTimes, neutral, poseMesh, sample, type Box, type Page, type Role } from './rig';
 import { rasterize, type Raster } from './seam';
 import { bottomContact, brokenCut } from './crop';
 import type { Figure } from './stage';
@@ -186,7 +186,9 @@ function inspectFigure(
   const noLegs = !parts.some(({ joint }) => joint.role === 'leg');
   if (!crop && noLegs) warn('framing', '请核对下身的裁切和前景遮挡。若原画中能看到左腿或右腿，请检查分层。');
   const bodyTimes = [0, 650, 807, 890, 1460, 2200];
-  const times = motion.closedAtRest || cover ? new Set([...bodyTimes, ...eyeTimes(motion)]) : bodyTimes;
+  const times = motion.closedAtRest || cover || blinkTiming(motion).retimed
+    ? new Set([...bodyTimes, ...eyeTimes(motion)])
+    : bodyTimes;
   const frames = Array.from(times, (ms) => ({ ms, pose: sample(motion, ms) }));
   // The author can leave a control idle in this take. Check that both
   // mouth positions and the closed lid can still be drawn independently.

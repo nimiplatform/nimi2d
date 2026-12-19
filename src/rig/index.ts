@@ -10,6 +10,7 @@ import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw
 import {
   hasSurface,
   classify,
+  blinkTiming,
   blinkReviewTime,
   followTargets,
   gripFor,
@@ -93,12 +94,13 @@ function slider(
     row.className = 'slider';
     row.textContent = label;
     input = document.createElement('input');
-    Object.assign(input, { type: 'range', min, max, step });
+    input.type = 'range';
     input.setAttribute('aria-label', label);
     row.append(input, document.createElement('output'));
     box.append(row);
   }
   const output = input.nextElementSibling as HTMLOutputElement;
+  Object.assign(input, { min, max, step });
   input.value = String(value);
   output.value = input.value;
   input.oninput = () => {
@@ -1349,6 +1351,32 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       el('sleeveNote').hidden = true;
       return;
     }
+    if (binding.breeze) {
+      const breeze = binding.breeze;
+      const title = document.createElement('h2');
+      title.textContent = '轻风';
+      const direction = document.createElement('select');
+      direction.ariaLabel = '风向';
+      for (const [value, label] of Object.entries({ left: '向左', right: '向右', up: '向上', down: '向下' }))
+        direction.add(new Option(label, value));
+      direction.value = breeze.direction;
+      const change = (value?: typeof breeze) => {
+        const settings = { ...binding };
+        if (value) settings.breeze = value;
+        else delete settings.breeze;
+        if (commit({ kind: 'bind', layer: l.id, settings }) && value) {
+          const report = current?.figure.parts.find((p) => p.layer.id === l.id)?.joint.breezeReview;
+          if (report && !report.issue) offerFrame('风吹过时', report.peakMs);
+        }
+      };
+      direction.onchange = () => change({ ...breeze, direction: direction.value as typeof breeze.direction });
+      host.append(title, direction);
+      slider(host, '风力', breeze.strength, 0.01, 1, 0.01, (n) => change({ ...breeze, strength: n }));
+      const remove = document.createElement('button');
+      remove.textContent = '移除轻风';
+      remove.onclick = () => change();
+      host.append(remove);
+    }
     if (binding.role === 'sleeve')
       slider(host, '袖型宽度', binding.width ?? 1, 0.7, 1.5, 0.05, (n) => {
         if (commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } }))
@@ -1533,14 +1561,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const controls = [
       ['turn', '转头', -1],
       ['gaze', '注视', -1],
-      ['openEyes','睁眼幅度',0],
+      ['openEyes', '睁眼幅度', 0],
       ['blink', '闭眼', 0],
       ['blinkMs', '停顿 ms', 40],
       ['mouth', '张口', 0],
       ['arm', '摆臂', 0],
       ['drag', '跟随强度', 0],
-      ['hairFlow','发梢摆动',0],
-      ['clothFlow','衣料摆动',0],
+      ['hairFlow', '发梢摆动', 0],
+      ['clothFlow', '衣料摆动', 0],
       ['leftCorrection', '左眼补偿', -1],
     ] as const;
     for (const [key, label, min] of controls) {
@@ -1574,9 +1602,31 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         },
       );
       if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
+      if (key === 'blinkMs') {
+        let pace = panel.querySelector<HTMLDetailsElement>('.blink-pace');
+        if (!pace) {
+          pace = document.createElement('details');
+          pace.className = 'blink-pace';
+          const label = document.createElement('summary');
+          label.textContent = '合眼与睁眼速度';
+          pace.append(label);
+          panel.append(pace);
+        }
+        const times = blinkTiming(motion);
+        for (const [field, title, now, maximum] of [
+          ['blinkCloseMs', '合眼 ms', times.closeMs, times.maxCloseMs],
+          ['blinkOpenMs', '睁眼 ms', times.openMs, times.maxOpenMs],
+        ] as const) {
+          slider(pace, title, now, 1, maximum, 1, (n) => {
+            const next = { ...motion, [field]: n };
+            if (commit({ kind: 'motion', motion: next }))
+              offerFrame(title.split(' ')[0], blinkReviewTime(next, field));
+          });
+        }
+      }
       if (key === 'hairFlow' || key === 'clothFlow') {
-        const shown = key==='hairFlow' ? ['hair'] : ['sleeve','skirt'];
-        control.parentElement!.hidden=!current.figure.parts.some(p=>shown.includes(p.joint.role));
+        const shown = key === 'hairFlow' ? ['hair'] : ['sleeve', 'skirt'];
+        control.parentElement!.hidden = !current.figure.parts.some((p) => shown.includes(p.joint.role));
       }
       if (key === 'mouth') {
         let cadence = panel.querySelector<HTMLSelectElement>('[aria-label="张口节奏"]');

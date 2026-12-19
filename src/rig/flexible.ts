@@ -16,9 +16,22 @@ import type { Figure } from './stage';
 type Part = Figure['parts'][number];
 export type FlexReview = { separationPx: number; travelPx: number; issue?: string };
 
-function flood(seed: number, width: number, queue: Uint32Array, visit: (i: number, from: number) => boolean) {
-  let end = 1;
+export function flood(
+  seed: number,
+  width: number,
+  queue: Uint32Array,
+  visit: (i: number, from: number) => boolean,
+) {
   queue[0] = seed;
+  return spread(width, queue, 1, visit);
+}
+
+export function spread(
+  width: number,
+  queue: Uint32Array,
+  end: number,
+  visit: (i: number, from: number) => boolean,
+) {
   for (let j = 0; j < end; j++) {
     const i = queue[j];
     if (i % width && visit(i - 1, i)) queue[end++] = i - 1;

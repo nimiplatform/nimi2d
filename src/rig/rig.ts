@@ -63,6 +63,19 @@ export type GripAnchor = z.infer<typeof gripAnchor>;
 const flexPin = z.strictObject({ target: identifier, point: z.tuple([coordinate, coordinate]) });
 export type FlexPin = z.infer<typeof flexPin>;
 export const maxFlexPins = 12;
+export const duration = 3200;
+const gustTime = z.int().min(0).max(duration);
+const breeze = z
+  .strictObject({
+    root: flexPin,
+    tip: z.tuple([coordinate, coordinate]),
+    direction: z.enum(['left', 'right', 'up', 'down']),
+    strength: z.number().positive().max(1),
+    startMs: gustTime,
+    endMs: gustTime,
+  })
+  .refine(({ startMs, endMs }) => startMs < endMs, { message: '轻风结束时间须晚于开始时间。' });
+export type Breeze = z.infer<typeof breeze>;
 export function gripCount(role: Role) {
   return role === 'stationary' ? 1 : role === 'fixed' ? 2 : 0;
 }
@@ -75,6 +88,7 @@ export const slot = z
     follow: identifier.optional(),
     grip: z.array(gripAnchor).min(1).max(2).optional(),
     flex: z.array(flexPin).min(2).max(maxFlexPins).optional(),
+    breeze: breeze.optional(),
     cut: z.literal('bottom').optional(),
     pivot: z.tuple([value, value]).optional(),
     width: z.number().min(0.7).max(1.5).optional(),
@@ -91,7 +105,7 @@ const stain = z.object({
   sample: z.object({ rgb: z.tuple([value, value, value]), tolerance: value }).optional(),
 });
 const flow = z.number().min(0).max(1.5);
-export const motion = z.strictObject({
+const motionFields = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
   mouth: value,
@@ -106,8 +120,23 @@ export const motion = z.strictObject({
   drag: value,
   hairFlow: flow.optional(),
   clothFlow: flow.optional(),
+  blinkCloseMs: z.int().positive().optional(),
+  blinkOpenMs: z.int().positive().optional(),
   blinkMs: z.number().int().min(40).max(420),
   leftCorrection: z.number().min(-1).max(1),
+});
+export const motion = motionFields.superRefine((m, ctx) => {
+  const { closeMs, openMs, maxCloseMs, maxOpenMs } = blinkTiming(m);
+  if (closeMs > maxCloseMs)
+    ctx.addIssue({
+      code: 'custom', path: ['blinkCloseMs'],
+      message: '合眼时间超出可用时段。保留原动作时最多可用 ' + maxCloseMs + ' 毫秒。',
+    });
+  if (openMs > maxOpenMs)
+    ctx.addIssue({
+      code: 'custom', path: ['blinkOpenMs'],
+      message: '睁眼时间超出可用时段。保留当前停顿时最多可用 ' + maxOpenMs + ' 毫秒。',
+    });
 });
 const redraw = z.strictObject({
   kind: z.literal('redraw'),
@@ -170,7 +199,7 @@ export function* operations(edits: Edit[]) {
   }
 }
 export type Stain = z.infer<typeof stain>;
-export type Motion = z.infer<typeof motion>;
+export type Motion = z.infer<typeof motionFields>;
 export type Binding = z.infer<typeof slot>;
 export const defaultMotion: Motion = {
   turn: 0.7,
@@ -183,12 +212,14 @@ export const defaultMotion: Motion = {
   blinkMs: 120,
   leftCorrection: 0,
 };
-export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection' | 'closedAtRest' | 'singleOpening'> & {
+export type Pose = Omit<
+  Motion, 'drag' | 'blinkMs' | 'blinkCloseMs' | 'blinkOpenMs' | 'leftCorrection' | 'closedAtRest' | 'singleOpening'
+> & {
   sway: number;
   cloth: number;
+  timeMs?: number;
 };
 export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0, cloth: 0 };
-export const duration = 3200;
 
 export function restPose(m: Motion): Pose {
   const pose = m.closedAtRest ? { ...neutral, blink: 1 } : neutral;
@@ -196,20 +227,47 @@ export function restPose(m: Motion): Pose {
 }
 
 export const openingMs = 720;
+export const defaultBlinkCloseMs = 105;
+export const defaultBlinkOpenMs = 160;
 export const blinkHoldStart = (m: Motion) => (m.closedAtRest ? 1500 : 860);
-export function blinkReviewTime(m: Motion, control: 'blink' | 'blinkMs' | 'leftCorrection' | 'openEyes') {
+
+// Leave the authored hold on its beat. A slow blink borrows time from
+// either side, never from the initial awakening or the closing pose.
+export function blinkTiming(m: Motion) {
+  const closeMs = m.blinkCloseMs ?? defaultBlinkCloseMs;
+  const openMs = m.blinkOpenMs ?? defaultBlinkOpenMs;
+  const closed = blinkHoldStart(m), end = closed + m.blinkMs;
+  const reserved = m.closedAtRest ? openingMs : 0;
+  return {
+    closeMs, openMs, start: closed - closeMs, closed, end, opened: end + openMs,
+    maxCloseMs: closed - reserved, maxOpenMs: duration - reserved - end,
+    retimed: closeMs !== defaultBlinkCloseMs || openMs !== defaultBlinkOpenMs,
+  };
+}
+
+export function blinkReviewTime(
+  m: Motion,
+  control: 'blink' | 'blinkMs' | 'blinkCloseMs' | 'blinkOpenMs' | 'leftCorrection' | 'openEyes',
+) {
   if (control === 'openEyes') return m.closedAtRest ? openingMs : 0;
-  const start = blinkHoldStart(m);
-  if (control === 'leftCorrection') return start - 53;
-  if (control === 'blinkMs') return start + m.blinkMs;
-  return start + Math.floor(m.blinkMs / 2);
+  const { start, closeMs, closed, end, openMs } = blinkTiming(m);
+  // At one millisecond there is no integer midpoint. Show the open
+  // side of each transition next to the separate closed frame.
+  if (control === 'leftCorrection' || control === 'blinkCloseMs') return start + Math.floor(closeMs / 2);
+  if (control === 'blinkOpenMs') return end + Math.ceil(openMs / 2);
+  if (control === 'blinkMs') return end;
+  return closed + Math.floor(m.blinkMs / 2);
 }
 
 export function eyeTimes(m: Motion): number[] {
-  const closed = blinkHoldStart(m);
-  return m.closedAtRest
-    ? [0, openingMs / 2, openingMs, closed + 30, closed + m.blinkMs + 160, duration]
-    : [0, 807, closed + 30, closed + m.blinkMs + 45, 1460, duration];
+  const { closed, end, opened, retimed } = blinkTiming(m);
+  const closing = blinkReviewTime(m, 'blinkCloseMs'), opening = blinkReviewTime(m, 'blinkOpenMs');
+  if (m.closedAtRest)
+    return retimed
+      ? [0, openingMs, closing, closed + 30, opening, duration]
+      : [0, openingMs / 2, openingMs, closed + 30, opened, duration];
+  const after = Math.min(duration - 1, Math.max(1460, opened));
+  return [0, closing, closed + 30, retimed ? opening : end + 45, after, duration];
 }
 
 function clamp(n: number) {
@@ -285,9 +343,11 @@ export function sample(m: Motion, ms: number): Pose {
   const head = turn(ms);
   // The source expression and the later blink are independent. Setting
   // blink to zero must not expose the hidden eyes at rest.
-  const blink = m.blink * windowed(ms, blinkHoldStart(m) - 105, 105, m.blinkMs, 160);
+  const { start, closeMs, openMs } = blinkTiming(m);
+  const blink = m.blink * windowed(ms, start, closeMs, m.blinkMs, openMs);
   const open = m.closedAtRest ? windowed(ms, 0, openingMs, duration - 2 * openingMs, openingMs) : 1;
   return {
+    ...(ms > 0 && ms < duration ? { timeMs: ms } : {}),
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
     blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
@@ -341,6 +401,15 @@ export function unbound(binding: Binding) {
 
 export function canDrivePin(binding: Binding) {
   return hasSurface(binding.role) && !binding.flex && !unbound(binding);
+}
+
+export function freeForBreeze(bindings: Map<string, Binding>, id: string) {
+  const b = bindings.get(id);
+  if (!b || !['hair', 'collar', 'skirt'].includes(b.role) || b.follow || b.grip || b.flex) return false;
+  for (const other of bindings.values())
+    if (other.follow === id || other.flex?.some((p) => p.target === id) || other.breeze?.root.target === id)
+      return false;
+  return true;
 }
 
 function validFollow(bindings: Map<string, Binding>, id: string, target: string) {
@@ -477,6 +546,8 @@ export function structure(
   }
   checkGrips(bindings);
   for (const [id, binding] of bindings) {
+    if (binding.breeze && !freeForBreeze(bindings, id))
+      throw new Error('轻风需要独立的发片、飘带或裙摆，不能牵动已绑定的其他部件。');
     if (binding.flex) {
       if (binding.role !== 'fixed' || binding.grip || binding.follow)
         throw new Error('多点牵引的物件不能同时握持或跟随单层。');
@@ -644,6 +715,7 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   held?: (pose: Pose) => Float32Array;
   gripReview?: GripReview;
   flexReview?: { separationPx: number; travelPx: number; issue?: string };
+  breezeReview?: { travelPx: number; peakMs: number; issue?: string };
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;

@@ -17,7 +17,9 @@ import { addScenePiece } from '../backdrop';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes, maxFlexPins, unbound as needsBinding } from '../rig';
 import { takeChecks, tryDelivery } from './assessment';
 import { compareDelivery } from './take-comparison';
-import { LockedCurve } from './requirements';
+import { breezeSites, canBreeze } from '../breeze';
+import { blinkTiming, duration, motion as motionSpec } from '../rig';
+import { LockedCurve, motionValues } from './requirements';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
 import type { ExposedArea } from '../visibility';
@@ -182,6 +184,7 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (!r.candidate) return false;
   if (name === 'hold_object') return job.canGrip && r.candidate.fitted && r.maxCalls - r.calls >= 3;
   if (name === 'attach_flexible') return r.candidate.fitted && !job.unbound.length && remaining >= 4;
+  if (name === 'breeze') return r.candidate.fitted && !job.unbound.length && remaining >= 3;
   if (!r.candidate.fitted && r.guide) return name === 'view_motion' || name === 'finish_take';
   // Checking the current face is read-only. Binding a prop later invalidates
   // that inspection, and finish_take still rejects any unbound layer.
@@ -264,8 +267,9 @@ export function plots(figure: Active['figure']) {
     ),
     possibleGrips: parts.filter((p) => canHold(figure, p.id)).map((p) => p.id),
     attachments: figure.parts.flatMap(({ layer, joint }) =>
-      joint.flex ? [{id:layer.id, pins:joint.flex,...joint.flexReview}] : []),
-    coveredEye: figure.parts.find(p=>p.joint.role==='face')?.joint.coveredEye,
+      joint.flex ? [{ id: layer.id, pins: joint.flex, ...joint.flexReview }] : [],
+    ),
+    coveredEye: figure.parts.find((p) => p.joint.role === 'face')?.joint.coveredEye,
     grips: parts.flatMap(({ id }) => {
       const grip = figure.structure.bindings.get(id)?.grip;
       return grip
@@ -281,7 +285,11 @@ export function plots(figure: Active['figure']) {
     }),
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
-    motion: {openEyes: 1, hairFlow: 1, clothFlow: 1, ...figure.structure.motion},
+    motion: motionValues(figure.structure.motion),
+    blinkTiming: blinkTiming(figure.structure.motion),
+    breeze: figure.parts.flatMap(({ layer, joint }) =>
+      joint.breeze ? [{ layer: layer.id, ...joint.breeze, ...joint.breezeReview }] : [],
+    ),
     neckStrip: figure.neck,
     articulatedJaw: !!figure.structure.jaw.size,
     armControlTravelPx: armResponse(figure),
@@ -1161,7 +1169,17 @@ export function productionTools(
             'True for one gentle opening, false for two speaking beats. This affects the listening motion only.',
         }),
       ),
-      blinkMs: opt(int({ minimum: 40, maximum: 420 })),
+      blinkMs: opt(
+        int({
+          minimum: 40,
+          maximum: 420,
+          description: 'Time held fully closed, independent of closing and reopening speeds.',
+        }),
+      ),
+      blinkCloseMs: opt(
+        int({ minimum: 1, description: 'Time to close the lids. See blinkTiming for limits.' }),
+      ),
+      blinkOpenMs: opt(int({ minimum: 1, description: 'Time for reopening. See blinkTiming for limits.' })),
       arm: opt(unit),
       leftInward: opt(unit),
       rightInward: opt(unit),
@@ -1184,6 +1202,8 @@ export function productionTools(
         )
           throw new ToolProblem('左眼已被遮挡，不能检查左眼补偿效果。请保留该项。');
         const motion = { ...w.figure.structure.motion, ...patch };
+        const valid = motionSpec.safeParse(motion);
+        if (!valid.success) throw new ToolProblem(valid.error.issues[0].message);
         if (JSON.stringify(motion) === JSON.stringify(w.figure.structure.motion))
           throw new ToolProblem('These controls already have these values. Use check_face or finish_take.');
         return save(await revise(w, [{ kind: 'motion', motion }]));
@@ -1714,6 +1734,74 @@ export function productionTools(
         };
       }),
   });
+  const breeze = defineTool({
+    name: 'breeze',
+    description:
+      'Add a gentle breeze to free hair, scarf ends or a skirt only on request. First omit direction to inspect actual anchors and tips of the selected layers. Then specify each site number, one direction and strength. Use off to remove. Does not move the rest of the body.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      layers: arr(obj({ id, site: opt(int({ minimum: 1 })) }), { minItems: 1, maxItems: 6 }),
+      direction: opt(oneOf(['left', 'right', 'up', 'down', 'off'])),
+      strength: opt(unit),
+      startMs: opt(int({ minimum: 0, maximum: duration })),
+      endMs: opt(int({ minimum: 0, maximum: duration })),
+      reason,
+    }),
+    execute: ({ take: version, layers, direction, strength, startMs = 0, endMs = duration, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const w = await current();
+        if (version !== job.current.candidate?.number)
+          throw new ToolProblem('The take changed. Inspect the free ends again.');
+        const ids = layers.map((l) => l.id);
+        if (new Set(ids).size !== ids.length) throw new ToolProblem('Choose one free end per layer.');
+        const contacts = layers.map(({ id }) => ({
+          id,
+          name: part(w, id).name,
+          sites: breezeSites(w.figure, id),
+        }));
+        if (!direction) {
+          const sample = await filmstrip(w.figure, 'all', [0, 720, 1460], ids);
+          show?.(sample, '查看发梢与衣摆');
+          return {
+            sample,
+            text: {
+              take: version,
+              ends: contacts.map(({ id, name, sites }) => ({
+                id,
+                name,
+                sites: sites.map((p, i) => ({ site: i + 1, ...p, anchor: part(w, p.root.target).name })),
+              })),
+            },
+            preview:
+              'Choose the correct attached root and a free tip. Image coordinates in pixels. Do not attach two moving ends to one another. Leave unrelated material unchanged.',
+          };
+        }
+        const edits: Operation[] = layers.map(({ id, site }, i) => {
+          const settings = { ...w.figure.structure.bindings.get(id)! };
+          if (direction === 'off') {
+            if (!settings.breeze) throw new ToolProblem('No breeze is applied to that layer.');
+            delete settings.breeze;
+          } else {
+            const endpoint = site && contacts[i].sites[site - 1];
+            if (!endpoint || !canBreeze(w.figure, id))
+              throw new ToolProblem('Inspect the current layer and choose a free end with a visible anchor.');
+            if (!strength || startMs >= endMs)
+              throw new ToolProblem('Specify positive strength and a time interval within the clip.');
+            const { root, tip } = endpoint;
+            if (ids.includes(root.target))
+              throw new ToolProblem(
+                'Choose a stationary anchor on the head, body or collar, outside this breeze.',
+              );
+            settings.breeze = { root, tip, direction, strength, startMs, endMs };
+          }
+          return { kind: 'bind', layer: id, settings };
+        });
+        const next = await revise(w, edits);
+        const issue = next.figure.issues.find((i) => !w.figure.issues.includes(i));
+        if (issue) throw new ToolProblem(issue);
+        return save(next);
+      }),
+  });
   const sampleXY = arr(int({ minimum: 0 }), { minItems: 2, maxItems: 2 });
   const spill = defineTool({
     name: 'preview_spill',
@@ -1982,6 +2070,7 @@ export function productionTools(
         keep,
         hold,
         flexible,
+        breeze,
         spill,
         refineEdges,
         undoEdit,
