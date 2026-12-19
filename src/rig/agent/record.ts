@@ -740,8 +740,12 @@ export class Production {
     if (entry.digest !== candidate.digest) throw new Error('候选工程已改变，请保留当前作品并检查存档。');
     return entry.bytes;
   }
+  // Watching a saved take must not reset the agent's selected repair.
+  async preview() {
+    return prepare(await unpack(await this.takeBytes()));
+  }
   async draft() {
     if (!this.current.candidate) return;
-    return this.inspect(await prepare(await unpack(await this.takeBytes())));
+    return this.inspect(await this.preview());
   }
 }

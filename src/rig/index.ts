@@ -221,6 +221,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   // The history view shares the actual stage and transport with the
   // editor. Previewing a production never makes it the editable document.
   let reviewing: Figure | undefined;
+  let playingTake: number | undefined;
   const backdrop = button('backdrop');
   const scenePiece = button('scenePiece');
   const pieceDialog = el<HTMLDialogElement>('pieceDialog');
@@ -233,6 +234,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return candidate;
   };
   function endMotionReview() {
+    playingTake = undefined;
+    button('motionView').hidden = true;
+    button('motionView').textContent = '动作';
     if (!reviewing) return;
     if (playing) seek(timeline.valueAsNumber);
     reviewing = undefined;
@@ -248,7 +252,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('adopt').textContent = '打开工程，继续改';
     el('sceneNote').hidden = true;
     studio.classList.remove('reviewing');
-    viewport.hidden = button('motionView').hidden = true;
+    viewport.hidden = true;
     viewport.setAttribute('aria-label', '原画画布');
   }
   let pickedMap: MapResult | undefined;
@@ -276,7 +280,44 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (view === 'motionView') draw();
   }
   button('still').onclick = () => showFrames('still');
-  button('motionView').onclick = () => showFrames('motionView');
+  button('motionView').onclick = () => {
+    if (!jobAbort) return showFrames('motionView');
+    void previewDraft();
+  };
+  async function previewDraft() {
+    const owner = production;
+    const pending = jobAbort;
+    const take = owner?.current.candidate;
+    if (!owner || !take || !pending || current) return;
+    if (playingTake === take.number && reviewing) return showFrames('motionView');
+    const control = button('motionView');
+    control.disabled = true;
+    const valid = () => jobAbort === pending && !pending.signal.aborted && !lifetime.signal.aborted &&
+      !current && !candidate && owner === production && !root.hidden && !control.hidden;
+    try {
+      const work = await owner.preview();
+      if (!valid() || owner.current.candidate?.digest !== take.digest) return;
+      if (work.figure.issues.length) {
+        control.textContent = '等待绑定';
+        return;
+      }
+      stage ??= new Stage(viewport);
+      if (playing) seek(timeline.valueAsNumber);
+      if (!reviewing) select('focus').value = 'all';
+      reviewing = work.figure;
+      playingTake = take.number;
+      viewport.setAttribute('aria-label', '制作中的动作预览');
+      control.textContent = '动作草稿';
+      button('play').disabled = false;
+      timeline.valueAsNumber = 0;
+      showFrames('motionView');
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay(true);
+    } catch {
+      if (valid()) control.textContent = '重新试播';
+    } finally {
+      control.disabled = false;
+    }
+  }
   button('frames').onclick = () => showFrames('frames');
   button('zoomParts').onclick = () => showFrames('zoomParts');
   function showFilm(
@@ -291,7 +332,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('frames').textContent = reviewing && name === '试放画面' ? '关键帧' : name;
     el('film').setAttribute('alt', name);
     const selected =
-      reviewing && !viewport.hidden && name === '试放画面'
+      reviewing && !viewport.hidden && (making || name === '试放画面')
         ? 'motionView'
         : !sheet
           ? making ? 'still' : 'frames'
@@ -412,7 +453,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!figure || !stage || (!current && viewport.hidden)) return;
     if (loaded !== figure) {
       stage.load(figure);
-      if (!current && reviewing) {
+      if (!current && reviewing && playingTake === undefined) {
         reviewMoments(el('moments'), stage, viewport, figure, (ms, focus) => {
           if (reviewing !== figure || current || jobAbort) return;
           showFrames('motionView');
@@ -2465,6 +2506,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       // Watching a preview or reading the cost of a step doesn't move
       // the author to another project or editing position.
       if (event.target instanceof Element && event.target.closest('#rig-filmViews, #rig-steps')) return;
+      if (playingTake !== undefined && event.target instanceof Element && event.target.closest('#rig-play')) return;
       epoch++;
     },
     true,
@@ -2599,6 +2641,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let previousRun = '';
   function showReceipt(r: Receipt) {
     if (lifetime.signal.aborted) return;
+    if (jobAbort && !current && !r.editBase && !candidate && r.candidate?.fitted && !r.needsFace && !r.partition) {
+      const control = button('motionView');
+      el('filmViews').hidden = control.hidden = false;
+      if (!sheet) button('frames').hidden = true;
+      if (playingTake !== r.candidate.number) control.textContent = playingTake ? '试播新版' : '试播草稿';
+    }
     const usage = el('usage');
     usage.hidden = false;
     const tokens = r.inputTokens + r.outputTokens;
@@ -2679,10 +2727,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('retrieve').disabled = !runs.value;
   }
   function offer(work: Active | undefined, record?: Production, source?: Blob) {
-    if (reviewing) {
-      endMotionReview();
-      showFrames('still');
-    }
+    const position = playingTake !== undefined && !viewport.hidden && !playing
+      ? { at: timeline.valueAsNumber, focus: select('focus').value }
+      : undefined;
+    const wasReviewing = !!reviewing;
+    endMotionReview();
+    if (wasReviewing) showFrames('still');
     if (work && record?.current.candidate?.fitted && !record.current.editBase?.stageReference) {
       work.firstRequest = record.firstRequest;
       work.firstResponse = record.firstResponse;
@@ -2697,8 +2747,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       stage ??= new Stage(viewport);
       reviewing = work.figure;
       backdrop.hidden = scenePiece.hidden = hasBackdrop(work);
-      select('focus').value = 'all';
-      timeline.valueAsNumber = 0;
+      select('focus').value = position?.focus ?? 'all';
+      timeline.valueAsNumber = position?.at ?? 0;
       button('play').disabled = false;
       viewport.setAttribute('aria-label', '候选动作预览');
       button('frames').hidden = !sheet;

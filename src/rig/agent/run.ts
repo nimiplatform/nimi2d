@@ -112,13 +112,8 @@ export async function produce(
     async (step) => {
       if (pause()) throw new Error('已暂停制作。');
       await job.reserveDecision(AbortSignal.any([step, signal]));
-      progress(
-        state.editBase
-          ? job.current.steps.at(-1)?.label || '正在看这一版的动作…'
-          : job.current.candidate
-            ? '正在对照原画检查动作…'
-            : '正在看原画，安排图层和遮挡…',
-      );
+      progress(job.current.steps.at(-1)?.label ||
+        (state.editBase || job.current.candidate ? '正在看这一版的动作…' : '正在看原画，安排图层和遮挡…'));
     },
     async (usage, _, unavailableAction) => {
       const r = job.current;
