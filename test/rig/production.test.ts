@@ -312,14 +312,35 @@ test('stopping during the local decision reservation releases only that unsubmit
 });
 
 test('saved artwork can be inspected on a separate budget without reopening the old request or buying a drawing', async () => {
-  const { job, reopen, submits, choice } = await session();
+  const { job, reopen, submits, choice, files } = await session();
   await job.update({ waiting: true, calls: 1, status: 'paused' });
   assert.ok(canReviewMap((await reopen()).current));
   assert.equal(correctionLimit(job.current), undefined);
   assert.equal(canReviewMap({ ...job.current, painting: { task: 3, request: crypto.randomUUID() } }), false);
   const partition = crypto.randomUUID();
+  const map = { partition, digest: await sha256(Uint8Array.of(1, 2, 3)) };
+  const slot = { director: { provider: '新视觉', revision: '5' } };
+  const path = 'rig/candidates/' + partition + '.png';
+  files.set(
+    'rig/maps/' + partition + '.json',
+    new TextEncoder().encode(
+      JSON.stringify({
+        id: partition,
+        revision: '1',
+        provider: 'drawing',
+        reference: 'original',
+        instruction: '',
+        time: 1,
+      }),
+    ),
+  );
+  await assert.rejects(job.reviewFrom(map, slot, noop));
+  files.set(path, Uint8Array.of(2, 2, 3));
+  await assert.rejects(job.reviewFrom(map, slot, noop), /不符/);
+  files.set(path, Uint8Array.of(1, 2, 3));
+  assert.equal(canReviewMap({ ...job.current, restoreOnly: true }), false);
   const revision = await job.reviewFrom(
-    { partition },
+    map,
     { director: { provider: '新视觉', revision: '5' }, illustrator: choice },
     noop,
   );
@@ -329,6 +350,7 @@ test('saved artwork can be inspected on a separate budget without reopening the 
   assert.equal(revision.current.maxDrawings, 0);
   assert.equal(revision.current.waiting, false);
   assert.equal(revision.current.partition, partition);
+  assert.deepEqual(revision.current.mapResult, map);
   assert.ok(available(revision, 'assign_regions'));
   const take = await candidate();
   await revision.checkpoint(take, true, { partition: undefined });

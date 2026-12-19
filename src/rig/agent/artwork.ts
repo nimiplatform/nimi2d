@@ -283,6 +283,7 @@ export async function completeDrawing(
       await job.update({
         painting: undefined,
         partition: receipt.id,
+        mapResult: { partition: receipt.id, digest: await sha256(receipt.bytes) },
         opening: undefined,
         failedDrawing: undefined,
         steps: steps(label),
@@ -337,9 +338,10 @@ export async function completeDrawing(
 
 export async function mapBytes(job: Production, id = job.current.partition) {
   if (!id) throw new Error('还没有可用的分区图。');
-  const saved = await drawing.recover(job.scope, drawing.requestPath(id, 'png'), 'png');
-  if (!saved.bytes) throw new Error('分区图未保存在本机。');
-  return saved.bytes;
+  const { mapResult, cut } = job.current;
+  if (cut?.request === id) return drawing.savedMap(job.scope, { partition: id, digest: cut.digest });
+  if (mapResult?.partition !== id) throw new Error('分区图与当前制作不符。');
+  return drawing.savedMap(job.scope, mapResult);
 }
 
 export async function regionView(job: Production, source: HTMLCanvasElement) {

@@ -7,6 +7,7 @@ import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
+import { savedMap } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import { motion, unbound } from '../rig';
@@ -19,6 +20,8 @@ const index = 'rig/production/index/';
 const receiptPath = (id: string) => index + id + '.json';
 const base = (id: string) => 'rig/production/' + id + '/';
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const mapResult = z.strictObject({ partition: z.uuid(), digest: z.hash('sha256') });
+export type MapResult = z.infer<typeof mapResult>;
 const eyePair = z.strictObject({ eyes: eyesSelection, target: digest });
 const count = z.int().nonnegative();
 const editBase = z.strictObject({
@@ -89,7 +92,10 @@ const receipt = z
     // Reduce the drawing reference only. The stored source and extraction stay full size.
     smallMap: z.literal(true).optional(),
     opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
+    // The active assignment ends when the layers are cut. Keep the
+    // verified map for a new, separately approved attempt on this source.
     partition: z.uuid().optional(),
+    mapResult: mapResult.optional(),
     cut: cutRecipe.optional(),
     needsFace: z.boolean().optional(),
     // A successfully imported SVG remains available for local alignment or
@@ -135,7 +141,7 @@ export const productionBudgets = [
   { maxCalls: 24, maxDrawings: 3 },
 ] as const;
 export type Change = (r: Receipt) => void;
-export type ReviewSource = 'candidate' | 'occlusion' | 'eyes' | { partition: string };
+export type ReviewSource = 'candidate' | 'occlusion' | 'eyes' | MapResult;
 export const reviewLimit = (source: ReviewSource) => ({
   // A saved colour map still needs assignment, eye extraction and a
   // first playback. Leave room for a local repair without another drawing.
@@ -170,7 +176,10 @@ export function correctionLimit(r: Receipt): Limits | undefined {
 // The map is an already delivered asset. Starting a separate review never
 // resolves or resubmits a text request with a missing receipt.
 export function canReviewMap(r: Receipt) {
-  return !r.painting && (r.status === 'paused' || r.status === 'review' || r.waiting);
+  return (
+    !r.editBase && !r.restoreOnly && !r.eyesOnly && !r.painting &&
+    (r.status === 'paused' || r.status === 'review' || r.waiting)
+  );
 }
 
 export async function* listProductions(scope: NimiAppScope) {
@@ -295,7 +304,7 @@ export class Production {
     limits: Limits,
     onChange: Change,
     seed?:
-      | { partition: string }
+      | MapResult
       | {
           take: Active;
           review?: Production;
@@ -311,6 +320,7 @@ export class Production {
       (!seed || limits.maxDrawings !== 0 || ('take' in seed && (seed.eyesOnly || seed.restoreOnly)))
     )
       throw new Error('制作原画或补画需要选择绘图模型。');
+    if (seed && 'partition' in seed) await savedMap(scope, seed);
     const input = seed && 'take' in seed ? seed : undefined;
     const parent = input?.review?.current;
     const prior = parent?.editBase;
@@ -386,7 +396,7 @@ export class Production {
         ...(editing && { editing }),
         ...(inherited && { editBase: inherited }),
       });
-    } else await job.update(seed ?? {});
+    } else await job.update(seed ? { partition: seed.partition, mapResult: seed } : {});
     return job;
   }
   static async read(scope: NimiAppScope, id: string, onChange: Change) {
@@ -400,6 +410,7 @@ export class Production {
   // interrupted submission or writes to the author's previous project.
   async reviewFrom(source: ReviewSource, choice: Parameters<typeof Production.start>[3], onChange: Change) {
     const r = this.current;
+    if (typeof source === 'object' && !canReviewMap(r)) throw new Error('这份工程不能从分区图重新开始。');
     if (source === 'eyes' && !canRequestEyes(r)) throw new Error('请先核对闭眼原稿及已有补画。');
     const [original, take] = await Promise.all([
       this.source(),

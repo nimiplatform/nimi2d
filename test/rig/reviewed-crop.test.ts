@@ -86,7 +86,24 @@ test('only an explicit review of this plate can retain the approved crop across 
     const next = await restored.reviewFrom(mode, choices, noop);
     assert.deepEqual(next.current.candidate?.crop, crop);
   }
-  const other = await restored.reviewFrom({ partition: crypto.randomUUID() }, choices, noop);
+  const partition = crypto.randomUUID();
+  const map = Uint8Array.of(1, 2, 3);
+  await restored.archive.write(
+    'rig/maps/' + partition + '.json',
+    new TextEncoder().encode(
+      JSON.stringify({
+        id: partition,
+        revision: '1',
+        provider: 'illustrator',
+        reference: 'ref',
+        instruction: '',
+        time: 1,
+      }),
+    ),
+  );
+  await restored.archive.write('rig/candidates/' + partition + '.png', map);
+  await restored.update({ status: 'review' });
+  const other = await restored.reviewFrom({ partition, digest: await sha256(map) }, choices, noop);
   await other.checkpoint(work, true, { partition: undefined, acceptCrop: false });
   assert.equal(other.current.candidate?.crop, undefined);
   await restored.checkpoint(work, true, { acceptCrop: false });

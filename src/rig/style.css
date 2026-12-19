@@ -1051,7 +1051,7 @@
   #rig-newTake, #rig-choosePNG { order: 2; }
   .models { order: 1; }
   &:has(#rig-send[hidden]) #rig-choice { display: none; }
-  &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-moments, #rig-job, #rig-adopt, #rig-sceneNote, #rig-resume, #rig-underpaint, #rig-jobDetails, #rig-usage) { order: -1; }
+  &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-moments, #rig-job, #rig-adopt, #rig-sceneNote, #rig-useRegions, #rig-resume, #rig-underpaint, #rig-jobDetails, #rig-usage) { order: -1; }
   &:has(#rig-send:not([hidden])) :is(#rig-resume, #rig-underpaint) { display: none; }
 }
 .rig-workspace #rig-send[hidden] + #rig-cancelQuote,

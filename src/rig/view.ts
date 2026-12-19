@@ -251,6 +251,7 @@ export const layout = `
       <span id="backdropNote">背景会单独成层。被挡住的部分在本机补齐，请检查动作边缘。打开工程后可撤销。</span>
       <span id="pieceNote" hidden>静物单独成层。被挡住的部分在本机补齐，打开工程后可撤销。 <button id="pieceEdit" aria-haspopup="dialog">重选静物</button></span>
     </small>
+    <button id="useRegions" hidden>用已画好的分区继续</button>
     <button id="resume" hidden>继续制作</button>
     <button id="underpaint" hidden>检查并补画遮挡处</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary>
@@ -275,7 +276,6 @@ export const layout = `
     <select id="history" aria-label="原请求"><option value="">选择原请求</option></select>
     <button id="find">按原请求查找</button></details>
     <button id="raw" hidden>下载 AI 原稿文本</button>
-    <button id="useRegions" hidden>用这份分区图继续</button>
   </section>
   </div>
   <div class="block" id="diagnostic" hidden>

@@ -38,6 +38,7 @@ import {
   productionBudgets,
   reviewLimit,
   type ReviewSource,
+  type MapResult,
   type Receipt,
   type Limits,
 } from './agent/record';
@@ -245,7 +246,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     viewport.hidden = button('motionView').hidden = true;
     viewport.setAttribute('aria-label', '原画画布');
   }
+  let pickedMap: MapResult | undefined;
   function clearFilm() {
+    pickedMap = undefined;
     endMotionReview();
     if (sheet) URL.revokeObjectURL(sheet);
     sheet = undefined;
@@ -2613,7 +2616,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     for (const k of ['choosePNG', 'find', 'verify', 'retrieve']) button(k).disabled = running;
     button('pauseJob').hidden = button('stop').hidden = !running;
     button('pauseJob').disabled = button('stop').disabled = false;
-    budget.disabled = runs.disabled = running;
+    budget.disabled = runs.disabled = history.disabled = running;
     el<HTMLTextAreaElement>('intent').disabled = running;
     button('send').hidden = true;
     if (running)
@@ -2634,7 +2637,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('newTake').hidden = r.waiting || !!r.painting;
     resumeOption(r);
   }
+  function reviewMap(r: Receipt) {
+    if (current || r.id !== runs.value || !canReviewMap(r)) return;
+    if (pickedMap) return pickedMap;
+    if (r.opening || canRequestEyes(r) || (r.candidate?.fitted && !r.needsFace)) return;
+    return r.mapResult;
+  }
   function resumeOption(r: Receipt) {
+    const plate = reviewMap(r);
+    const regions = button('useRegions');
+    regions.hidden = !plate;
+    regions.textContent = pickedMap ? '用这份分区图继续' : '用已画好的分区继续';
     const needsDrawing = canRequestEyes(r);
     button('underpaint').textContent = r.needsFace ? '另建睁眼候选' : '检查并补画遮挡处';
     button('underpaint').hidden =
@@ -2803,7 +2816,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       file !== selectedPNG ||
       lifetime.signal.aborted ||
       jobAbort ||
-      (prior && (prior !== production?.current || prior.id !== runs.value))
+      (prior && (prior !== production?.current || prior.id !== runs.value)) ||
+      (typeof seed === 'object' && (!prior || reviewMap(prior) !== seed))
     )
       return;
     if (
@@ -2850,12 +2864,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (seed && prior?.waiting) note('上次云端结果未确认，仍可能计费。新任务会另计费用。', true);
     if (seed === 'eyes') note('只为闭眼的原稿补画睁眼特写。另存候选，眼形和瞳色由你确认。');
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
+    else if (typeof seed === 'object')
+      note('用' + (seed === pickedMap ? '你选的分区图' : '这次保存的分区图') + '重新分层并制作动作。另存候选，原记录不变。');
     else if (seed) note('检查结果另存为新候选，原记录不变。');
     limit('看图和修正', decisions, verified.director.provider);
     if (remaining > 0 && !verified.illustrator) throw new Error('这次修改需要支持补画的绘图模型。');
     if (remaining > 0 && verified.illustrator) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
     else if (prior?.painting && !seed) note('将按上次请求找回绘图，不重新提交。');
-    else note('沿用已有分层，不重新绘图。');
+    else note(typeof seed === 'object' ? '不重新绘图。' : '沿用已有分层，不重新绘图。');
     note(
       '看图模型会收到原画、要求和试放画面。' +
         (remaining > 0
@@ -2934,9 +2950,30 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('cancelQuote').onclick = () => {
     invalidate();
     if (production) outcome(production.current);
-    const back = production?.current.needsFace ? button('underpaint') : button('resume');
+    const back = !button('useRegions').hidden
+      ? button('useRegions')
+      : production?.current.needsFace
+        ? button('underpaint')
+        : button('resume');
     if (!back.hidden) back.focus();
     else if (!button('verify').hidden) button('verify').focus();
+  };
+  button('useRegions').onclick = () =>
+    void run(async () => {
+      const draft = production;
+      const map = draft && reviewMap(draft.current);
+      if (!draft || jobAbort || !map) return;
+      const [source, bytes] = await Promise.all([draft.source(), ai.savedMap(draft.scope, map)]);
+      await readMap(await decodeCanvas(source), bytes);
+      if (production !== draft || jobAbort || map !== reviewMap(draft.current)) return;
+      await verify(true, map);
+    });
+  history.onchange = () => {
+    if (!pickedMap) return;
+    pickedMap = undefined;
+    invalidate();
+    button('useRegions').hidden = true;
+    button('raw').hidden = true;
   };
   button('resume').onclick = () => void run(() => verify(true));
   button('newReview').onclick = () => void run(() => verify(true, 'candidate'));
@@ -2951,6 +2988,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const smallMap =
       !!prior && !seed && !!el('choice').querySelector<HTMLInputElement>('#rig-smallMap:checked');
     if (previousRun && (previousRun !== prior?.current.id || runs.value !== previousRun)) return;
+    if (typeof seed === 'object' && (!prior || reviewMap(prior.current) !== seed)) {
+      invalidate();
+      job('选择的分层已改变。请重新选择并核对费用。');
+      return;
+    }
     if (!prior) production = undefined;
     const file = selectedPNG;
     if (!prior && !file) return;
@@ -3048,11 +3090,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('find').onclick = () =>
     void run(async () => {
       if (jobAbort || !history.value) return;
+      invalidate();
       const controller = (jobAbort = new AbortController());
       busyProduction(true);
       button('pauseJob').hidden = true;
       const signal = AbortSignal.any([controller.signal, lifetime.signal]);
       const path = history.value;
+      pickedMap = undefined;
       let requestId: string | undefined;
       button('stop').onclick = () => controller.abort();
       try {
@@ -3076,18 +3120,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           if (!current && reference) {
             showFilm(raw, '分区图');
             const draft = production;
-            if (draft && canReviewMap(draft.current)) {
-              button('useRegions').hidden = false;
-              button('useRegions').onclick = () =>
-                void run(async () => {
-                  if (draft !== production || current || jobAbort || history.value !== path || !raw) return;
-                  await readMap(await decodeCanvas(await draft.source()), raw);
-                  if (draft !== production || current || jobAbort || history.value !== path) return;
-                  await verify(true, { partition: result.r.id });
-                });
+            if (draft && canReviewMap(draft.current) && history.value === path) {
+              pickedMap = { partition: result.r.id, digest: await sha256(raw) };
             }
           }
-          job('已找回分区图。不同颜色标出制作助手选择的部件。');
+          job('已找回分区图。请对照原画，确认是要继续的那一份。');
           return;
         }
         const work = await prepare(await start(raw, '分层原画', 'svg', true));
