@@ -86,18 +86,14 @@ export type Marks = z.infer<typeof selection>;
 
 // The original filmstrip and the local face selection use different
 // coordinates. Only reuse boxes within the most recent layout.
-export function lastMarks(newestFirst: readonly Pick<EntryRecord, 'model'>[]): Marks | undefined {
+export function lastMarks(newestFirst: readonly Pick<EntryRecord, 'model'>[]): Marks | ClosedEyeMarks | undefined {
   for (const entry of newestFirst)
     for (const message of entry.model ?? []) {
       if (message.role !== 'assistant') continue;
       for (const item of message.content) {
         if (item.type !== 'toolCall') continue;
-        if (
-          ['assign_regions', 'draw_layers', 'separate_ink', 'fit_source', 'paint_open_eyes'].includes(
-            item.name,
-          )
-        )
-          return;
+        if (['assign_regions', 'draw_layers', 'separate_ink', 'fit_source'].includes(item.name)) return;
+        if (item.name === 'paint_open_eyes') return eyesSelection.safeParse(item.arguments).data;
         if (item.name === 'mark_features') return selection.safeParse(item.arguments).data;
       }
     }
@@ -125,6 +121,7 @@ export async function faceDetail(
       faceSizePx: [w, h],
       faceOriginXY: [x, y],
       previousBoxes: marks,
+      lidCheck: original || marks?.mouth ? undefined : checkLids(work, source, marks),
       currentIrisBounds: irisBounds(work),
       focus:
         'The last picture is a tight crop of the ORIGINAL face. Use 0..1000 normalized [top,left,bottom,right] within this crop. For visible closed lids use paint_open_eyes, allowing room to open below the brows. Never infer pupils from closed lines or hidden eyes. For visible open eyes, use mark_features including lashes and the lip line. If upper teeth are visible, mark mouthGap [y,x] on the dark gap directly beneath them. Dashed yellow boxes show current iris cuts. For a misplaced pupil supply its tighter iris coordinates alongside the original eye and lip boxes. Keep highlights in place.',
@@ -593,6 +590,23 @@ function faceComparison(before: HTMLCanvasElement, after: HTMLCanvasElement) {
     ctx.fillText(index ? '睁眼试稿' : '原画', x + width / 2, height + 34);
   }
   return sheet;
+}
+
+// A previously rejected box may now lie on repaired ink. Recheck the live
+// surface; recovering coordinates never authorizes a new drawing.
+export function checkLids(work: Active, source: HTMLCanvasElement, marks?: Partial<Marks>) {
+  if (!marks?.viewerLeft || !marks.viewerRight) return;
+  try {
+    openingAreas(work, source, {
+      viewerLeft: marks.viewerLeft,
+      viewerRight: marks.viewerRight,
+      covered: marks.covered,
+    });
+    return { message: '这次眼框通过了本机检查。', eligible: true };
+  } catch (error) {
+    if (!(error instanceof SelectionProblem)) throw error;
+    return { message: error.message, eligible: false, evidence: error.lidEvidence };
+  }
 }
 
 function markPortrait(image: HTMLCanvasElement, work: Active, marks?: Partial<Marks>) {

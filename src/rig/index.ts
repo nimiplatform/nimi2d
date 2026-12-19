@@ -2801,6 +2801,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('paired').hidden = true;
     showBrief(r);
     outcome(r);
+    const check = selection?.text.lidCheck;
+    if (check && !r.waiting && !r.painting) {
+      const details = el<HTMLDetailsElement>('jobDetails');
+      if (details.hidden) details.querySelector('summary')!.textContent = '查看眼框检查';
+      details.hidden = false;
+      const row = document.createElement('li');
+      row.textContent = '上次眼框 · ' + check.message;
+      el('jobFindings').prepend(row);
+    }
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
       // Opening a saved result is local. Never require another model call
       // to see a sleeve or prop moving against the source illustration.

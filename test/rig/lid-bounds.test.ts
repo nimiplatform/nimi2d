@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   behindFeatures,
+  checkLids,
   eyeOpeningMask,
   featureBox,
   featureEdits,
@@ -159,6 +160,9 @@ test('a tall angled selection can shrink inside its own boundaries without cross
   });
   const suggestion = suggestLidBounds(work, plate, entered);
   assert.ok(suggestion);
+  assert.equal(checkLids(work, plate, entered)?.evidence?.spots[0].kind, 'foreground');
+  assert.equal(checkLids(work, plate, suggestion)?.eligible, true);
+  assert.equal(checkLids(work, plate, { viewerLeft: marks.viewerLeft }), undefined);
   assert.deepEqual(entered, marks);
   assert.deepEqual(suggestion.viewerLeft, marks.viewerLeft);
   const [top, left, bottom, right] = suggestion.viewerRight;

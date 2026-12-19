@@ -18,12 +18,19 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
     viewerRight: [217, 530, 327, 817],
     mouth: [602, 350, 685, 672],
   };
+  const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const action = (name: string, params: object = {}) => ({
     model: [
       {
         role: 'assistant',
+        api: 'nimi',
+        provider: 'local',
+        model: 'fixture',
+        usage: { ...empty, totalTokens: 0, cost: { ...empty, total: 0 } },
+        stopReason: 'toolUse',
+        timestamp: 1,
         content: [{ type: 'toolCall', id: 'one', name, arguments: { ...params, reason: 'private notes' } }],
-      } as AssistantMessage,
+      } satisfies AssistantMessage,
     ],
   });
   const first = action('mark_features', boxes);
@@ -56,6 +63,13 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
   assert.deepEqual(lastMarks([action('finish_take'), first, action('assign_regions')]), boxes);
   assert.equal(lastMarks([action('assign_regions'), first]), undefined);
   assert.equal(lastMarks([action('paint_open_eyes'), first]), undefined);
+  const lids = { viewerLeft: boxes.viewerLeft, viewerRight: boxes.viewerRight };
+  assert.deepEqual(lastMarks([action('finish_take'), action('paint_open_eyes', lids), first]), lids);
+  assert.equal(lastMarks([action('assign_regions'), action('paint_open_eyes', lids)]), undefined);
+  assert.equal(
+    lastMarks([action('paint_open_eyes', { ...lids, viewerRight: [200, 100, 199, 300] }), first]),
+    undefined,
+  );
   assert.equal(
     lastMarks([action('mark_features', { ...boxes, mouth: [100, 0, 1200, 230] }), first]),
     undefined,
