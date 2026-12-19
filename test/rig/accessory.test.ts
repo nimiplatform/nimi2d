@@ -146,6 +146,7 @@ test('a foreground rail stops the torso crossing its rim and exposes the retreat
   assert.deepEqual(next.figure.structure.order, ['p0', 'p2', 'p1']);
   const review = propContact(next.figure, 'p2', [60, 950, 1460, 2200]);
   assert.ok(review.gapPx > 0 && review.retreatPx >= review.gapPx);
+  assert.deepEqual(review.vacatedBy, ['p0']);
   assert.ok(review.behindPx > 0);
   assert.equal(review.overPx, 0);
   const old = owners(behind.figure, review.ms),
@@ -172,6 +173,30 @@ test('a foreground rail stops the torso crossing its rim and exposes the retreat
   const [choice] = propose(work, next, work).choices;
   const kept = await applyChoices(work, next, work, [choice.id]);
   assert.deepEqual(kept.figure.structure.order, next.figure.structure.order);
+});
+
+test('a body dividing a foreground stroke cannot strand its far edge or donate skin', async (t) => {
+  t.after(() => {
+    selection = rim;
+  });
+  selection = (x, y) => x >= 4 && x <= 40 && y >= 36 && y < 40 ? metal : transparent;
+  const { work, source } = await setup(selection);
+  const next = await addScenePiece(work, source, 'rail', 'M4 36H41V40H4Z', 'p0');
+  const { layer } = next.figure.parts.find((p) => p.layer.id === 'p2')!;
+  const data = pixels(layer.texture);
+  const at = (x: number) => {
+    const i = 4 * ((37 - layer.y) * data.width + x - layer.x);
+    return [...data.data.slice(i, i + 4)];
+  };
+  assert.deepEqual(at(40), metal);
+  assert.deepEqual(at(5), metal);
+  for (let x = 12; x < 40; x++) assert.deepEqual(at(x), transparent);
+  // An actual cut in the drawing still blocks colour propagation.
+  selection = (x, y) => ((x >= 4 && x < 15) || x === 40) && y >= 36 && y < 40 ? metal : transparent;
+  await assert.rejects(
+    addScenePiece(work, source, 'two rails', 'M4 36H15V40H4Z M40 36H41V40H40Z', 'p0'),
+    /缺少可见笔触/,
+  );
 });
 
 test('a support behind a moving hand fills only its own paint and keeps a real opening', async (t) => {

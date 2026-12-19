@@ -9,6 +9,7 @@ import type { Active } from './project';
 
 const pairedFile = (digest: string) => 'rig/references/' + digest.slice('sha256:'.length) + '.png';
 
+// @nimi-authority: rule.studio.artwork-reference
 export async function inspectReference(work: Active, file: File) {
   if (file.size > 32 * 1024 * 1024) throw new Error('请选择 32 MiB 以内的 PNG。');
   // Preview and retain the same bytes, even if the file is later edited.

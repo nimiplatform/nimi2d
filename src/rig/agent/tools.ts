@@ -38,7 +38,8 @@ import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
-import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
+import { eyePoint, faceOf, faceWindow, featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
+import { MouthGapIssue } from './features';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, draw, refit, requireDraft, stepsRemaining } from './artwork';
 import {
@@ -370,6 +371,7 @@ export function plots(figure: Active['figure']) {
     ),
     neckStrip: figure.neck,
     articulatedJaw: !!figure.structure.jaw.size,
+    matchedLipPaint: !!figure.matchedLips,
     armControlTravelPx: armResponse(figure),
   };
 }
@@ -511,7 +513,10 @@ export function productionTools(
         }),
         ...(delivery?.overview && {
           composition:
-            'Below the face frames: uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately.',
+            'Compare uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately.',
+        }),
+        ...(delivery?.mouthStrip && {
+          mouthReview: 'Mouth row below the face: rest, opening, peak, release. Check lips and any teeth at these times. Watch for a collapsed smile, doubled lines or a cut across the teeth. A highlight alone is not a tooth.',
         }),
         comparison: comparison?.measurements,
         readyIssues: view === 'final' ? job.readyIssues() : undefined,
@@ -1314,6 +1319,15 @@ export function productionTools(
             ? await openEyeEdits(w, source, await readOpening(job, w, source), boxes, study.eyes)
             : await featureEdits(w, source, boxes);
           next = await revise(w, changes);
+          // Only choose a binding for a newly extracted mouth. An eye
+          // correction or a later review cannot change an existing smile.
+          if (job.current.needsFace && !job.current.editBase && next.figure.matchedLips &&
+            !w.figure.parts.some(({ joint }) => joint.role === 'mouth' || joint.role === 'lips')) {
+            next = await revise(w, [
+              ...changes.filter((change) => change.kind !== 'motion'),
+              { kind: 'motion', motion: { ...next.figure.structure.motion, preserveLipShape: true } },
+            ]);
+          }
         } catch (error) {
           const view = await portrait(boxes);
           const evidence =
@@ -1349,6 +1363,14 @@ export function productionTools(
             text: {
               ...view.text,
               message: context,
+              mouthEvidence: error instanceof MouthGapIssue ? {
+                mouthGap: error.alternative && eyePoint(
+                  w.page, source, faceWindow(faceOf(w), w.page.w, w.page.h), ...error.alternative,
+                ).faceYX,
+                note: error.alternative
+                  ? 'A nearby dark edge under a bright band. Inspect the face before trying this mouthGap. It may be a reflection.'
+                  : 'No supported gap in this crop. If the opening is obscured or unclear, omit mouthGap and review the rendered smile.',
+              } : undefined,
               eyeEvidence: evidence?.details,
               lidEvidence: error instanceof SelectionProblem ? error.lidEvidence : undefined,
               faceRecovery:
@@ -1587,6 +1609,9 @@ export function productionTools(
       drag: opt(
         num({ minimum: 0, maximum: 1, description: 'Global spring amplitude. Does not change timing.' }),
       ),
+      preserveLipShape: opt(
+        bool({ description: 'Only for matchedLipPaint. Keep the original lip strokes at full thickness throughout opening. Inspect the smile and teeth in motion.' }),
+      ),
       reduceLipOverlap: opt(
         bool({ description: 'For replacement mouth layers only. Omit for an articulated jaw.' }),
       ),
@@ -1597,8 +1622,11 @@ export function productionTools(
       act(api.taskId, reason, async () => {
         if (!Object.keys(patch).length) throw new ToolProblem('未指定要调整的动作。');
         const w = await current();
-        if (patch.reduceLipOverlap !== undefined && w.figure.structure.jaw.size)
-          throw new ToolProblem('下颌已经带动原来的下唇，不能再叠加替换唇线。请直接调张口幅度。');
+        if (patch.preserveLipShape !== undefined && !w.figure.matchedLips)
+          throw new ToolProblem('这份嘴形没有可对应的两层笔触。请沿用原绑定。');
+        if (patch.reduceLipOverlap !== undefined &&
+          (w.figure.structure.jaw.size || (patch.preserveLipShape ?? w.figure.structure.motion.preserveLipShape)))
+          throw new ToolProblem('上唇和下唇已单独移动，不需要切换唇线。请直接调张口幅度。');
         if (
           patch.leftCorrection !== undefined &&
           w.figure.parts.some((p) => p.joint.role === 'face' && p.joint.coveredEye?.side === 'left')
@@ -1821,7 +1849,7 @@ export function productionTools(
         ...(contact && {
           contact,
           contactGuide:
-            'At the sampled frame shown, retreatPx counts vacated actor-side contact pixels, gapPx those left empty. overPx and behindPx count moving paint crossing above or behind the visible prop, revealedPx newly uncovered estimates. Inspect any gap or crossing at xy before keeping. A crossing may be intentional.',
+            'At the sampled frame shown, retreatPx counts vacated contact pixels, gapPx those left empty by vacatedBy layers. overPx and behindPx count strokes crossing the prop above or below. revealedPx counts uncovered estimates. Inspect xy. If the departing part should stay in front, preview the prop behind it. Preserve intentional openings.',
         }),
         rows: ['at rest', ms + ' ms', 'visible layers BEFORE editing: rest, motion, key'],
         owners: change.owners,

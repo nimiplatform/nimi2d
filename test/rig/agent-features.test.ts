@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   classify,
+  defaultMotion,
   editSchema,
   neutral,
   poseMesh,
@@ -19,6 +20,7 @@ import {
   EyeSelectionIssue,
   eyeLayers,
   irisLayers,
+  MouthGapIssue,
   mouthLayers,
   openedEyeLayers,
   restingLid,
@@ -713,6 +715,26 @@ test('a marked smile keeps both rows of teeth, moves the jaw, and exports one sy
   );
 });
 
+test('an unsupported mark can suggest a separate line below enamel without changing either layer', () => {
+  const face = smilingFace();
+  let suggestion: MouthGapIssue['alternative'];
+  assert.throws(
+    () => mouthLayers(face.texture, smile, { face, point: [40, 18] }),
+    (e: unknown) => {
+      if (!(e instanceof MouthGapIssue)) return false;
+      suggestion = e.alternative;
+      return true;
+    },
+  );
+  assert.ok(suggestion);
+  assert.ok(suggestion[1] >= 21 && suggestion[1] < 25);
+  const result = mouthLayers(face.texture, smile, { face, point: suggestion });
+  assert.ok(result.every((part) => part.jaw));
+  const closed = smilingFace(false);
+  assert.throws(() => mouthLayers(closed.texture, smile, { point: [40, 23], face: closed }),
+    (e: unknown) => e instanceof MouthGapIssue && !e.alternative);
+});
+
 test('a smile marker cannot force a closed drawing, exposed tooth, or interrupted jaw onto a live face', () => {
   const face = smilingFace();
   const closed = smilingFace(false);
@@ -804,7 +826,7 @@ test('a one-pixel curved pen stroke in a tall crop keeps its original corners an
   assert.ok(opened.h > base.h);
 });
 
-test('generated smile shares the same folded curve during a head turn and has no visible triangles at zero weight', () => {
+function smileDrawing() {
   const pieces = mouthLayers(profile([234, 216, 191, 255]), smile);
   const layers = pieces.map((part, i) => ({ ...part, id: 'p' + i }));
   const page = { w: 80, h: 48, warnings: [], layers };
@@ -822,6 +844,68 @@ test('generated smile shares the same folded curve during a head turn and has no
       settings: { role: classify(l.name) },
     }),
   );
+  return { layers, edits, page };
+}
+
+test('a matched smile keeps the painted lips and enamel through small openings and full speech', () => {
+  const { page, edits, layers } = smileDrawing();
+  const motion = { ...defaultMotion, preserveLipShape: true, reduceLipOverlap: true };
+  const settings = structure(page, [...edits, { kind: 'motion', motion }]);
+  const figure = buildFigure(page, settings);
+  assert.ok(figure.matchedLips);
+  const at = (mouth: number) => {
+    const result = new Uint32Array(page.w * page.h);
+    for (const { joint, layer, mesh, map } of figure.parts) {
+      const image = map.getContext('2d')!.getImageData(0, 0, map.width, map.height);
+      const ink = new Uint32Array(image.data.buffer);
+      const xy = poseMesh(mesh, layer, joint, { ...neutral, mouth }, 0);
+      rasterize({ mesh, xy, image }, { x: 0, y: 0, ...page }, page.w, page.h, (to, from) => {
+        result[to] = ink[from];
+      });
+    }
+    return result;
+  };
+  for (const [amount, layer] of layers.entries()) {
+    const expected = new Uint32Array(page.w * page.h);
+    scan(layer, (x, y, rgba) => {
+      expected[y * page.w + x] = new Uint32Array(Uint8Array.from(rgba).buffer)[0];
+    });
+    assert.deepEqual(at(amount), expected);
+  }
+  const enamel = new Uint32Array(Uint8Array.of(234, 216, 191, 255).buffer)[0];
+  const count = (mouth: number) => at(mouth).filter((pixel) => pixel === enamel).length;
+  const initial = count(0);
+  assert.ok(initial > 50);
+  // Centre sampling a half-pixel translation can drop a border texel.
+  // Check the actual stroke thickness as well, including every half-pixel tie.
+  for (const amount of [0.06, 0.11, 0.28, 0.45, 0.67]) assert.equal(count(amount), initial);
+  const lip = figure.parts.find((p) => p.joint.role === 'lips')!;
+  for (let percent = 0; percent <= 100; percent++) {
+    const posed = poseMesh(lip.mesh, lip.layer, lip.joint, { ...neutral, mouth: percent / 100 }, 0);
+    for (let i = 0; i < posed.length; i += 4) {
+      const original = lip.mesh.rest[i + 3] - lip.mesh.rest[i + 1];
+      assert.ok(Math.abs(posed[i + 3] - posed[i + 1] - original) < 0.00001);
+    }
+  }
+  for (const part of figure.parts) {
+    const { mesh } = bakeSurface(part, figure, 0);
+    const shapes = mesh.morphTargetDictionary!;
+    assert.ok('jawOpen' in shapes && !('mouthClose' in shapes));
+    assert.ok(mesh.geometry.morphAttributes.position![shapes.jawOpen].array.some((v) => v !== 0));
+  }
+
+  const changed = { ...page, layers: [layers[0], { ...layers[1], x: layers[1].x + 1 }] };
+  assert.throws(() => buildFigure(changed, settings), /无法对应/);
+  const tinted = layers[1].texture.getContext('2d')!;
+  const data = tinted.getImageData(0, 0, layers[1].w, layers[1].h);
+  const first = data.data.findIndex((v, i) => i % 4 === 3 && v === 255);
+  data.data[first - 3] ^= 1;
+  tinted.putImageData(data, 0, 0);
+  assert.throws(() => buildFigure(page, settings), /无法对应/);
+});
+
+test('generated smile shares the same folded curve during a head turn and has no visible triangles at zero weight', () => {
+  const { page, edits } = smileDrawing();
   const { parts } = buildFigure(page, structure(page, edits));
   for (const turn of [-1, 0, 1]) {
     const folds = parts.map(({ mesh, layer, joint }) => {

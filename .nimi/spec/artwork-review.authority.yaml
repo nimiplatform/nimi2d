@@ -36,6 +36,16 @@ units:
     relations:
       - type: applies_to
         target: definition.studio.artwork-take
+  - id: rule.studio.artwork-reference
+    kind: rule
+    title: Pair an illustration with a local project
+    modality: must
+    statement: Opening a transferred project starts a separate work without access to another project's private production records, drafts or proposals. To attach a reference, Studio checks the image against any recorded source digest and lets the author compare and confirm the pairing. This local choice grants no model call or partner adoption.
+    condition: When opening a project file or reconnecting a missing illustration.
+    failure: A mismatch, unreadable image, cancelled choice or changed project leaves the reference unattached and the editable layers intact.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
   - id: rule.studio.artwork-automation
     kind: rule
     title: Distinguish creative direction from manual production

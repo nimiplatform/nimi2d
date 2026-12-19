@@ -44,6 +44,7 @@ const labels: Record<string, string> = {
   leftInward: '左臂内收',
   rightInward: '右臂内收',
   singleOpening: '单次张口',
+  preserveLipShape: '保留原画唇形',
   reduceLipOverlap: '减轻唇线重叠',
   closedAtRest: '起始闭眼',
   gain: '运动幅度',
@@ -265,6 +266,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     return original !== (c.motion[key] ?? defaults[key]) ||
       authored.some((op) => op.kind === 'motion' && (op.motion[key] ?? defaults[key]) !== original);
   };
+  const conflict = (key: keyof Motion) => {
+    if (key === 'gaze' || key === 'centerGaze') return touched('gaze') || touched('centerGaze');
+    if (key === 'reduceLipOverlap' || key === 'preserveLipShape')
+      return touched('reduceLipOverlap') || touched('preserveLipShape');
+    return touched(key);
+  };
   for (const k of new Set([...Object.keys(a.motion), ...Object.keys(b.motion)] as (keyof typeof motion)[])) {
     const before = a.motion[k] ?? defaults[k],
       target = b.motion[k] ?? defaults[k],
@@ -277,8 +284,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         before: display(before, k),
         current: display(now, k),
         proposed: display(target, k),
-        // Steering an eye and choosing its centre both change where it looks.
-        conflict: k === 'gaze' || k === 'centerGaze' ? touched('gaze') || touched('centerGaze') : touched(k),
+        // Two controls acting on the same expression can override each
+        // other even when their individual values still look independent.
+        conflict: conflict(k),
+        ...(k === 'preserveLipShape' && target && base.figure.matchedLips && !current.figure.matchedLips && {
+          blocked: '口部图层已经改变，原来的开合方式不能直接套用。',
+        }),
       })
     ) {
       if (b.motion[k] === undefined) delete motion[k];

@@ -1827,6 +1827,10 @@ test('a portable work needs the author’s choice, while an existing checksum ca
   const external = pack({ ...local, sourceLink: { ...local.sourceLink!, production: job.current.id } });
   const imported = { ...work, ...(await importProject(external)) };
   assert.notEqual(imported.doc.id, local.doc.id);
+  await assert.rejects(
+    importProject(pack({ ...imported, sourceLink: local.sourceLink })),
+    /两份参考图/,
+  );
   assert.equal(await readReference(job.scope, imported), undefined);
   const reopened = { ...work, ...(await unpack(pack(imported))) };
   assert.equal(await readReference(job.scope, reopened), undefined);
@@ -1834,7 +1838,7 @@ test('a portable work needs the author’s choice, while an existing checksum ca
   const restored = await inspectReference(reopened, first);
   assert.equal(restored.matched, true);
   const linked = await restored.keep(job.scope);
-  assert.equal(linked.sourceLink?.production, undefined);
+  assert.equal('production' in linked.sourceLink, false);
   assert.equal(linked.expectedSource, undefined);
   assert.equal((await readReference(job.scope, linked))?.firstRequest, undefined);
   assert.equal((await unpack(portable(imported))).expectedSource, undefined);

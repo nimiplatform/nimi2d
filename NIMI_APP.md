@@ -14,7 +14,7 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 
 ## Animate artwork
 
-Open a take and choose **一起改** to describe your next change. For example, soften the eyes, then change the hair movement while keeping that gaze. **对照试放** plays the current and proposed versions side by side. A useful take can have minor imperfections. The assistant explains visible limits. You decide which changes to keep. You can carry on editing while you wait. Where the edits overlap, your version stays selected until you decide.
+An automatically saved first draft opens in **一起改**. Click the character to play or pause, then describe what you would like to change. For example, soften the eyes, then change the hair movement while keeping that gaze. **对照试放** plays the current and proposed versions side by side. A useful take can have minor imperfections. The assistant explains visible limits. You decide which changes to keep. You can carry on editing while you wait. Where the edits overlap, your version stays selected until you decide.
 
 If the assistant asks which effect you prefer, reply directly, even after reopening the project. Choose **另提要求** to leave that exchange and start a new request. Accepting an edit saves its clarifying questions and answers with the edit, including in exported NRIG files.
 
@@ -32,7 +32,7 @@ Choose **让原画动起来** and describe the motion you want for your PNG. Tra
 
 Choose **导入分层稿** and open a static SVG or an 8-bit RGB PSD with named layers. Select a part on the canvas or search by name or body part. Hold Shift to select multiple layers. Scrub the timeline to inspect the cuff and wrist as the selected outline follows the pose.
 
-- Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If two lip lines appear as the mouth opens, enable **轻微张口时避免双唇线** and check the transition again.
+- Preview head turns, eye and mouth changes and arm movement. Check the hair tips, collar and sleeve seams. If the lips get thin, try **张口时保留原画唇形**. This option requires matching strokes in the two mouth layers. For replacement frames with doubled outlines, try **轻微张口时避免双唇线**.
 - Select an arm or sleeve and adjust its inward bend in **绑定**. The hand and sleeve on that side follow the existing arm timing. Edits stay at the playhead. Choose **查看内收** to inspect the pose and **返回** to go back. If clothing hides the hand, bring the arm and sleeve in front together. This changes their stacking order for the entire take and can be undone.
 - Use **图层** for binding, pivots and stacking order. Select a region or sample a color to protect skin in a shared layer. Under **重绘**, open layered artwork of the same aspect ratio to replace one layer or add a missing part in front of or behind it. Preview the change before applying. Keep the source for vector edits because the project stores the accepted pixels.
 - If an outline remains after an arm moves away, select the layer underneath. When **修补残影** is available in **图层**, compare both versions in motion and at rest. By default only the lower layer changes. Choose **让轮廓跟随前景** to move the outline with the foreground. This edits both layers in one undoable step. Edges may look slightly different at other zoom levels. If the assistant proposes moving an outline, Studio names both layers for your review. The proposal stays separate from your work.

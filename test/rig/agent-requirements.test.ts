@@ -47,6 +47,7 @@ test('unresolved locks require the artist while a captured local curve permits i
   assert.ok(changedLock(brief, defaultMotion, { ...defaultMotion, arm: 0.9 }));
   assert.ok(changedLock('锁定眨眼曲线', defaultMotion, { ...defaultMotion, blinkMs: 240 }));
   assert.ok(changedLock('锁定注视曲线', defaultMotion, { ...defaultMotion, centerGaze: 1 }));
+  assert.ok(changedLock('锁定张口曲线', defaultMotion, { ...defaultMotion, preserveLipShape: true }));
   assert.equal(changedLock('锁定注视曲线', defaultMotion, { ...defaultMotion, centerGaze: 0 }), undefined);
   assert.ok(
     changedLock('锁定张口轨道', defaultMotion, {

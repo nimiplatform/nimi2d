@@ -1694,23 +1694,27 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           commit({ kind: 'motion', motion: { ...motion, singleOpening: cadence.value === 'once' } });
           offerFrame('开合过渡', 1110);
         };
-        let check = panel.querySelector<HTMLInputElement>('input[type="checkbox"]');
-        if (!check) {
-          const option = document.createElement('label');
-          option.className = 'row';
-          check = document.createElement('input');
-          check.type = 'checkbox';
-          option.append(check, ' 轻微张口时避免双唇线');
-          panel.append(option);
+        for (const [key, text, available] of [
+          ['preserveLipShape', '张口时保留原画唇形', current.figure.matchedLips],
+          ['reduceLipOverlap', '轻微张口时避免双唇线', !current.figure.structure.jaw.size && !motion.preserveLipShape],
+        ] as const) {
+          let check = panel.querySelector<HTMLInputElement>('input[name="' + key + '"]');
+          if (!check) {
+            const option = document.createElement('label');
+            option.className = 'row';
+            check = document.createElement('input');
+            check.name = key;
+            check.type = 'checkbox';
+            option.append(check, text);
+            panel.append(option);
+          }
+          check.parentElement!.hidden = !available;
+          check.checked = !!motion[key];
+          check.onchange = () => {
+            commit({ kind: 'motion', motion: { ...motion, [key]: check.checked } });
+            if (motion.mouth > 0) offerFrame('轻微张口', mouthReviewTime(motion));
+          };
         }
-        // An articulated jaw moves the original lower lip. There is no
-        // second replacement stroke for this switch to suppress.
-        check.parentElement!.hidden = current.figure.structure.jaw.size > 0;
-        check.checked = !!motion.reduceLipOverlap;
-        check.onchange = () => {
-          commit({ kind: 'motion', motion: { ...motion, reduceLipOverlap: check.checked } });
-          if (motion.mouth > 0) offerFrame('轻微张口', mouthReviewTime(motion));
-        };
       }
     }
     describeSelection();

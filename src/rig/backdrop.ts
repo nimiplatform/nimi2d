@@ -95,7 +95,9 @@ function checkPieces(
   atRest(figure, (p, rgba, j, role, id) => {
     const parent = follow ? follow === id : role !== 'stationary' && role !== 'fixed';
     front[p] = parent && rgba[j + 3] >= 128 && ink[4 * p + 3] >= 128 ? actor : occluded;
-    if (protect) protect[p] = lower.has(id) || rgba[j + 3] !== 255 ? 1 : 0;
+    // The soft edge of an upper hand still needs the same backing as
+    // the palm. Only a fully opaque upper stroke can hide lower artwork.
+    if (protect && (lower.has(id) || rgba[j + 3] === 255)) protect[p] = lower.has(id) ? 1 : 0;
   });
   for (let i = 0; i < front.length; i++) {
     if (front[i] === visited) continue;
@@ -114,8 +116,13 @@ function checkPieces(
       if (front[p] || ink[4 * p + 3]) {
         // A foreground piece may extend behind an opaque hand above it.
         // Never cover visible lower paint at rest or borrow a character pixel.
-        if (follow || (protect && (!front[p] || protect[p]))) data.fill(0, 4 * p, 4 * p + 4);
-        else if (protect) ink[4 * p + 3] = 255;
+        if (follow) data.fill(0, 4 * p, 4 * p + 4);
+        else if (protect) {
+          if (!front[p]) protect[p] = 1;
+          // Exclude the original character as a colour source. Wait
+          // until after completion to cut the protected silhouette.
+          ink[4 * p + 3] = 255;
+        }
       } else if (data[4 * p + 3] >= 128) visible = true;
       front[p] = visited;
       queue[count++] = p;
@@ -136,6 +143,7 @@ function checkPieces(
           : '选区中有未接触角色的部分，请检查物件位置和轮廓。',
       );
   }
+  return protect;
 }
 
 // A fitted cut copies most opaque colours exactly. Synthetic details and
@@ -157,7 +165,7 @@ function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure,
     queue = new Uint32Array(w * h);
   const alpha = (i: number) => ink[4 * i + 3];
   const aligned = matchesSubject(scene, ink);
-  if (piece) checkPieces(scene, ink, piece, queue, undefined, inFrontOf);
+  const protect = piece && checkPieces(scene, ink, piece, queue, undefined, inFrontOf);
   let end = 0;
   for (let i = 0; i < distance.length; i++) {
     if (!data[4 * i + 3]) {
@@ -199,6 +207,12 @@ function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure,
   const hidden = queue.subarray(donors, end);
   extendInk(scene, distance, hidden);
   for (const i of hidden) {
+    if (protect?.[i]) {
+      // Clipping first can disconnect a visible support from the paint
+      // under a hand. Authored holes were excluded from the fill itself.
+      data.fill(0, 4 * i, 4 * i + 4);
+      continue;
+    }
     const a = alpha(i) / 255;
     if (a === 1) continue;
     // Remove only the character's contribution at an antialiased edge.
@@ -276,6 +290,7 @@ export function propContact(figure: Figure, id: string, times: number[]) {
   }
   const frames = times.map((ms) => {
     const now = frame(ms);
+    const vacated = new Set<string>();
     let retreatPx = 0,
       gapPx = 0,
       overPx = 0,
@@ -286,6 +301,7 @@ export function propContact(figure: Figure, id: string, times: number[]) {
       if (!actor[now[p]] || (prop[p] && now[p] <= rank)) retreatPx++;
       if (!prop[p] && !now[p]) {
         gapPx++;
+        vacated.add(parts[rest[p] - 1].layer.id);
         gap ??= p;
       }
     }
@@ -306,7 +322,7 @@ export function propContact(figure: Figure, id: string, times: number[]) {
     }
     const spot = gap ?? over ?? reveal ?? behind;
     const xy = spot === undefined ? undefined : ([x + (spot % w), y + Math.floor(spot / w)] as const);
-    return { ms, retreatPx, gapPx, overPx, behindPx, revealedPx, xy };
+    return { ms, retreatPx, gapPx, overPx, behindPx, revealedPx, xy, vacatedBy: [...vacated] };
   });
   const [peak] = frames.sort(
     (a, b) =>

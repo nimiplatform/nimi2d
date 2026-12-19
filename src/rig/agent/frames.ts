@@ -192,7 +192,7 @@ export async function reviewMotion(
   show?: Preview,
   focus: Focus = 'all',
   times = playback(work.figure.structure.motion),
-  delivered?: { sheet: HTMLCanvasElement; overview?: HTMLCanvasElement },
+  delivered?: { sheet: HTMLCanvasElement; overview?: HTMLCanvasElement; mouthStrip?: HTMLCanvasElement },
   comparison?: HTMLCanvasElement,
 ) {
   const details = motionDetails(work, original);
@@ -213,7 +213,7 @@ export async function reviewMotion(
       sheet,
       comparisons(overview, closeUps),
       show,
-      comparison,
+      comparisons(delivered.mouthStrip, comparison),
       overview ? '原画对照' : undefined,
     );
     return { ...details, sample };

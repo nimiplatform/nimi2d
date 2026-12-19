@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
-import { blinkTiming, duration, eyeTimes, openingMs } from '../rig';
+import { blinkTiming, duration, eyeTimes, mouthReviewTime, openingMs, sample, type Motion } from '../rig';
 import type { Figure } from '../stage';
 import { compositionStrip } from './contacts';
 
@@ -144,6 +144,57 @@ function frameCamera(bounds: THREE.Box3, detail: boolean) {
   return camera;
 }
 
+// The two painted layers can both become very thin between the blink
+// frames. Projected triangle area only locates a frame to inspect. It
+// includes transparent texels and cannot measure an opening or its quality.
+export function deliveredMouthTimes(
+  motion: Motion,
+  clip: THREE.AnimationClip,
+  meshes: THREE.Mesh[],
+  seek: (seconds: number) => void,
+) {
+  if (!motion.mouth || !meshes.length) return;
+  const review = mouthReviewTime(motion);
+  const keys = new Set([review]);
+  const surfaces = meshes.map((mesh) => {
+    const track = clip.tracks.find((t) => t.name === mesh.name + '.morphTargetInfluences')!;
+    for (const t of track.times) keys.add(Math.round(t * 1000));
+    const points = Array.from({ length: mesh.geometry.attributes.position.count }, () => new THREE.Vector3());
+    return { mesh, points, indices: mesh.geometry.index!.array };
+  });
+  function area(ms: number) {
+    seek(ms / 1000);
+    let sum = 0;
+    for (const { mesh, points, indices } of surfaces) {
+      points.forEach((point, i) => mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld));
+      for (let i = 0; i < indices.length; i += 3) {
+        const a = points[indices[i]],
+          b = points[indices[i + 1]],
+          c = points[indices[i + 2]];
+        sum += Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      }
+    }
+    return sum;
+  }
+  const frames = [...keys].sort((a, b) => a - b).map((ms) => ({ ms, drive: sample(motion, ms).mouth }));
+  const peak = frames.reduce((best, f) => (f.drive > best.drive ? f : best));
+  const rising = frames.filter((f) => f.ms < peak.ms && f.drive > 0);
+  const falling = frames.filter((f, i) => f.ms > peak.ms && f.drive > 0 && f.drive < frames[i - 1].drive);
+  if (!rising.length || !falling.length) return;
+  const nearest = (list: typeof frames, target: number) =>
+    list.reduce((best, f) => (Math.abs(f.drive - target) < Math.abs(best.drive - target) ? f : best));
+  let opening = rising.find((f) => f.ms === review) ?? nearest(rising, peak.drive / 2);
+  let smallest = Math.min(area(0), area(peak.ms));
+  for (const frame of rising) {
+    const size = area(frame.ms);
+    if (size < smallest) {
+      smallest = size;
+      opening = frame;
+    }
+  }
+  return [0, opening.ms, peak.ms, nearest(falling, opening.drive).ms];
+}
+
 function checkLayer(mesh: THREE.Mesh, part: Figure['parts'][number]) {
   const {
     index,
@@ -259,11 +310,13 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
   let renderer: THREE.WebGLRenderer | undefined;
   try {
     const body = new THREE.Box3(),
-      face = new THREE.Box3();
+      face = new THREE.Box3(),
+      lips = new THREE.Box3();
     const layers = figure.parts.flatMap(({ layer, joint }, i) => {
       body.union(bounds[i]);
       if (!['white', 'eye', 'lash', 'blink', 'lips', 'mouth'].includes(joint.role)) return [];
       face.union(bounds[i]);
+      if (joint.role === 'mouth' || joint.role === 'lips') lips.union(bounds[i]);
       return [{ id: layer.id, role: joint.role, pixels: [] as number[], mesh: meshes[i] }];
     });
     if (face.isEmpty()) throw new Error('未找到可复核的眼口图层。');
@@ -331,6 +384,31 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
         }
       }
     }
+    const speech = layers.filter(({ role }) => role === 'mouth' || role === 'lips');
+    const mouthTimesMs = speech.some((l) => l.role === 'mouth') && speech.some((l) => l.pixels.some(Boolean))
+      ? deliveredMouthTimes(figure.structure.motion, clip, speech.map((l) => l.mesh), seek)
+      : undefined;
+    let mouthStrip: HTMLCanvasElement | undefined;
+    if (mouthTimesMs) {
+      // Keep one camera for the entire gesture. Render the complete GLB so
+      // the face, foreground occlusions and moving lips remain composited.
+      const camera = frameCamera(lips, true);
+      const w = sheet.width / mouthTimesMs.length,
+        h = Math.round((w * faceHeight) / cell);
+      mouthStrip = canvas(sheet.width, h + 26);
+      const ctx = mouthStrip.getContext('2d')!;
+      ctx.fillStyle = '#202933';
+      ctx.fillRect(0, 0, mouthStrip.width, mouthStrip.height);
+      ctx.fillStyle = 'white';
+      ctx.font = '600 16px sans-serif';
+      ctx.textAlign = 'center';
+      for (const [i, ms] of mouthTimesMs.entries()) {
+        seek(ms / 1000);
+        player.render(scene, camera);
+        ctx.fillText(ms + ' ms', (i + 0.5) * w, 19);
+        ctx.drawImage(player.domElement, i * w, 26, w, h);
+      }
+    }
     const motionFrame = changedFullPixelsFromStart.reduce(
       (peak, delta, i, changes) => i < changes.length - 1 && delta > changes[peak] ? i : peak,
       1,
@@ -342,12 +420,13 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
       durationMs: Math.round(clip.duration * 1000),
       blinkHoldMs: deliveredBlinkHold(figure, clip, layers, seek),
       timesMs,
+      mouthTimesMs,
       maxTravelPx,
       returnErrorPx,
       changedFullPixelsFromStart,
       changedFacePixelsWhenHidden: layers.map(({ id, role, pixels }) => ({ id, role, pixels })),
     };
-    return { sheet, measurements, overview };
+    return { sheet, measurements, overview, mouthStrip };
   } finally {
     renderer?.dispose();
     renderer?.forceContextLoss();

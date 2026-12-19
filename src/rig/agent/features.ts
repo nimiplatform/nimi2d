@@ -695,6 +695,11 @@ function smileEdge(c: Region, x: number, limit: number) {
 }
 
 const missingGap = '无法找到上牙下方的口腔暗线，请核对嘴角与牙齿范围。原画没有露齿时请省略口腔标记。';
+export class MouthGapIssue extends Error {
+  constructor(readonly alternative?: Point) {
+    super(missingGap);
+  }
+}
 const missingSupport =
   '无法找到下唇移动所需的完整脸部区域。请检查脸部边界、缺失笔触和遮挡，移动口腔标记无法补齐分区。';
 
@@ -721,31 +726,65 @@ function smilePath(c: Region, point: Point, gap: number) {
   const bounds = lipColumns(c);
   // The normalized marker may round onto the adjacent row. Require a
   // dark gap with a light band above it, not skin or a bright lower lip.
-  const dark = (v: number) => at(x, v) < low + 0.46 * range;
-  const mark = [y, y - 1, y + 1].find(dark);
-  if (mark === undefined) throw new Error(missingGap);
-  const enamel = (u: number) => {
-    let upper = 255;
-    let seen = false,
-      below = false;
+  const dark = (u: number, v: number) => at(u, v) < low + 0.46 * range;
+  const pale = (u: number, v: number, base: number) => {
+    const i = 4 * (v * c.w + u);
+    const r = c.data[i], g = c.data[i + 1], b = c.data[i + 2];
+    const min = Math.min(r, g, b);
+    return min - base > Math.max(Math.max(r, g, b) - min, range * 0.23);
+  };
+  const enamel = (u: number, mark: number) => {
+    let upper = 255, edge = -1, below = false;
     for (let v = bounds[u - start].top; v < mark; v++) {
-      const j = 4 * (v * c.w + u);
-      const r = c.data[j],
-        g = c.data[j + 1],
-        b = c.data[j + 2];
-      const min = Math.min(r, g, b),
-        spread = Math.max(r, g, b) - min;
-      if (min - Math.max(upper, at(u, mark)) > Math.max(spread, range * 0.23)) {
+      if (pale(u, v, Math.max(upper, at(u, mark)))) {
         // A second bright band separated by shadow is the lower row.
-        // Opening beneath it would move both rows with the upper lip.
-        if (below) return false;
-        seen = true;
-      } else if (seen && at(u, v) < low + 0.46 * range) below = true;
+        if (below) return -1;
+        edge = v;
+      } else if (edge >= 0 && dark(u, v)) below = true;
       upper = Math.min(upper, at(u, v));
     }
-    return seen;
+    return edge;
   };
-  if (!enamel(x) || (!enamel(x - 1) && !enamel(x + 1))) throw new Error(missingGap);
+  const supported = (u: number, v: number) =>
+    dark(u, v) && enamel(u, v) >= 0 && (enamel(u - 1, v) >= 0 || enamel(u + 1, v) >= 0);
+  const mark = [y, y - 1, y + 1].find((v) => dark(x, v));
+  if (mark === undefined || !supported(x, mark)) {
+    // Offer the closest observed dark edge for visual inspection. An
+    // invalid mark never moves itself or changes the author's artwork.
+    let alternative: Point | undefined, distance = Infinity;
+    for (const { x: u, top, bottom } of bounds.slice(1, -1)) {
+      let shadow = 255, lit = false;
+      for (let v = top; v <= bottom; v++) {
+        if (lit && dark(u, v)) {
+          const delta = Math.hypot(u - x, v - y);
+          if (delta < distance && supported(u, v)) {
+            alternative = [u + c.x, v + c.y];
+            distance = delta;
+          }
+          break;
+        }
+        lit ||= pale(u, v, shadow);
+        shadow = Math.min(shadow, at(u, v));
+      }
+    }
+    throw new MouthGapIssue(alternative);
+  }
+  // A shadow between two teeth can break the bright band. Locate the
+  // first lit span below the upper outline in each column independently.
+  // A second span can be a lower tooth or highlight and moves with the lip.
+  const floor = bounds.map(({ x: u, top, bottom }) => {
+    let rim = 255, edge = -1, peak = -1;
+    for (let v = top; v <= bottom; v++) {
+      if (pale(u, v, Math.max(rim, at(x, mark)))) {
+        edge = v;
+        if (peak < 0 || at(u, v) > at(u, peak)) peak = v;
+      } else if (edge >= 0) return edge;
+      rim = Math.min(rim, at(u, v));
+    }
+    // At a clipped edge only use a crest with an observed drop below it.
+    // A flat bright region running out of the crop can be bare skin.
+    return peak >= 0 && at(u, peak) > at(u, bottom) ? peak : -1;
+  });
   const anchor = bounds[x - start];
   const offset = (mark - anchor.mid) / anchor.arc;
   const path = trace(
@@ -755,7 +794,7 @@ function smilePath(c: Region, point: Point, gap: number) {
       const { x: u, top, bottom, mid, arc } = bounds[i];
       if (v < top || v > bottom || (u === x && v !== mark) || c.data[4 * (v * c.w + u) + 3] !== 255)
         return Infinity;
-      return (at(u, v) - low) / range + Math.abs(v - mid - offset * arc) / gap;
+      return (at(u, v) - low) / range + Math.abs(v - Math.max(floor[i], mid + offset * arc)) / gap;
     },
     missingGap,
   );

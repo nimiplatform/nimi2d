@@ -19,6 +19,7 @@ export const motionDefaults = {
   blinkCloseMs: defaultBlinkCloseMs,
   blinkOpenMs: defaultBlinkOpenMs,
   singleOpening: false,
+  preserveLipShape: false,
   reduceLipOverlap: false,
 } satisfies Partial<Motion>;
 export function motionValues(m: Motion) {
@@ -33,7 +34,7 @@ const curves = {
   发梢: ['hairFlow', 'drag'],
   衣摆: ['clothFlow', 'drag'],
   摆臂: ['arm', 'leftInward', 'rightInward'],
-  张口: ['mouth', 'singleOpening', 'reduceLipOverlap'],
+  张口: ['mouth', 'singleOpening', 'preserveLipShape', 'reduceLipOverlap'],
 } as const satisfies Record<string, readonly (keyof Motion)[]>;
 type Curve = keyof typeof curves;
 

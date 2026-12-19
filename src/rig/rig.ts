@@ -123,6 +123,7 @@ const motionFields = z.strictObject({
   centerGaze: value.optional(),
   mouth: value,
   singleOpening: z.boolean().optional(),
+  preserveLipShape: z.boolean().optional(),
   reduceLipOverlap: z.boolean().optional(),
   blink: value,
   openEyes: value.optional(),

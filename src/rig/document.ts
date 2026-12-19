@@ -200,6 +200,7 @@ export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work & { 
       expectedSource: expectedSource.optional(),
     })
     .parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + n))));
+  if (link && expected) throw new Error('工程中有两份参考图记录，请核对来源。');
   const bytes = packed.slice(4 + n);
   if (doc.original !== (await sha256(bytes))) throw new Error('工程原稿发生变化，不能应用旧绑定');
   return {
@@ -222,6 +223,7 @@ function detached({ doc, bytes, basis }: Work & { basis: Basis }) {
 export function portable(work: Work & { basis: Basis }) {
   return pack(detached(work));
 }
+// @nimi-authority: rule.studio.artwork-reference
 export async function importProject(bytes: Uint8Array<ArrayBuffer>) {
   const original = await unpack(bytes);
   const work = detached(original);

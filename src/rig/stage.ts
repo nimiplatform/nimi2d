@@ -9,7 +9,7 @@ import { extendMesh } from './extend-mesh';
 import { mountFlexible } from './flexible';
 import { mountBreeze } from './breeze';
 import { mountGrips } from './grip';
-import { articulateJaw } from './jaw';
+import { articulateJaw, matchLipPaint, partLips } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
 import { bindPupil, lensPaint } from './iris-motion';
 import { checkCoveredMotion } from './eye-cover';
@@ -42,6 +42,7 @@ import {
 type Part = { mesh: Mesh; joint: Joint; layer: Layer; map: HTMLCanvasElement; lens?: Part[] };
 export type Figure = {
   parts: Part[];
+  matchedLips?: boolean;
   basis: Basis;
   issues: string[];
   neck?: { layers: string[]; ms: number; gap: ReturnType<typeof neckGap> };
@@ -72,11 +73,18 @@ function foldMouth(parts: Part[], structure: Structure) {
       parts.filter((p) => p.joint.role === 'mouth' || p.joint.role === 'lips').length !== 2
     )
       throw new Error('露齿动作需要同一张脸上的一对唇部、口腔图层。');
-    return articulateJaw(lips, open, face);
+    articulateJaw(lips, open, face);
+    return;
   }
   if (!lips || !open || lips.layer.x !== open.layer.x || lips.layer.w !== open.layer.w) return;
   for (const { layer } of [lips, open]) {
     if (!structure.redraws.get(layer.id)?.fromSelection || structure.bindings.get(layer.id)?.pivot) return;
+  }
+  const matched = (lips.joint.gain ?? 1) === (open.joint.gain ?? 1) &&
+    matchLipPaint(lips.layer, open.layer);
+  if (matched && structure.motion.preserveLipShape) {
+    partLips(lips, open, matched);
+    return true;
   }
   const { data, width, height } = pixels(lips.layer.texture);
   const segments = Math.min(width, 256);
@@ -109,6 +117,7 @@ function foldMouth(parts: Part[], structure: Structure) {
     part.mesh = mesh;
     part.joint.lipLine = line;
   }
+  return !!matched;
 }
 
 // A saved index buffer has already been clipped to the original paint.
@@ -192,7 +201,9 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     }
     return { layer, joint, mesh, map };
   });
-  foldMouth(parts, structure);
+  const matchedLips = foldMouth(parts, structure);
+  if (structure.motion.preserveLipShape && !matchedLips && !structure.jaw.size)
+    throw new Error('这两层嘴形的笔触无法对应。请保留当前版本，或先取消「保留原画唇形」。');
   if (face) bindEyeSurfaces(parts, face);
   const lids = new Map<Layer, Float32Array>();
   for (const { joint } of parts) {
@@ -380,6 +391,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   }
   const figure: Figure = {
     page,
+    matchedLips,
     basis,
     parts: parts.filter((p) => !merged.has(p)),
     structure,

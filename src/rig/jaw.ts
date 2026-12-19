@@ -132,3 +132,78 @@ export function articulateJaw(lips: Part, mouth: Part, face: Part) {
   pad(lips, face);
   pad(mouth, face);
 }
+
+// A generated opening can contain the original strokes with a strip of
+// new paint between them. Establish the correspondence from both ends.
+// Two independently painted expressions do not imply such a seam.
+function mouthBands(layer: Layer) {
+  const { width, height, data } = pixels(layer.texture);
+  const ink = new Uint32Array(data.buffer, data.byteOffset, width * height);
+  return (x: number) => {
+    let top = 0, end = height;
+    while (top < end && !data[(top * width + x) * 4 + 3]) top++;
+    while (end > top && !data[((end - 1) * width + x) * 4 + 3]) end--;
+    if (top === end) return;
+    for (let y = top; y < end; y++) if (data[(y * width + x) * 4 + 3] !== 255) return;
+    return {
+      top: layer.y + top,
+      bottom: layer.y + end,
+      at: (y: number) => ink[(top + y) * width + x],
+    };
+  };
+}
+
+export function matchLipPaint(closed: Layer, opened: Layer) {
+  if (
+    closed.x !== opened.x || closed.w !== opened.w ||
+    [closed, opened].some((p) => p.w !== p.texture.width || p.h !== p.texture.height || !Number.isInteger(p.y))
+  ) return;
+  const before = mouthBands(closed), after = mouthBands(opened);
+  const columns = [];
+  let moves = false;
+  for (let x = 0; x < closed.w; x++) {
+    const a = before(x), b = after(x);
+    if (!a || !b || b.top > a.top || b.bottom < a.bottom) return;
+    const length = a.bottom - a.top;
+    const up = b.top - a.top, down = b.bottom - a.bottom;
+    const gap = down - up;
+    let first = 0, last = length;
+    while (first < length && a.at(first) === b.at(first)) first++;
+    while (last > 0 && a.at(last - 1) === b.at(last - 1 + gap)) last--;
+    if (last > first) return;
+    // Repeated colours can give several equivalent cuts.
+    const split = a.top + Math.round((first + last) / 2);
+    columns.push({ top: a.top, split, bottom: a.bottom, up, down });
+    moves ||= gap > 0;
+  }
+  return moves ? columns : undefined;
+}
+
+// Move both original contours at full thickness. Only the cavity changes
+// height. Its edges and the lips share one jawOpen in the exported GLB.
+export function partLips(lips: Part, mouth: Part, rows: NonNullable<ReturnType<typeof matchLipPaint>>) {
+  function surface(part: Part) {
+    const { layer } = part;
+    const mesh: Mesh = { rest: [], uv: [], triangles: [] };
+    const jaw = { rest: [] as number[], travel: [] as number[] };
+    part.mesh = mesh;
+    part.joint.jaw = jaw;
+    return (x: number, a: number, b: number, top: number, bottom: number, up: number, down: number) => {
+      if (a === b) return;
+      const n = mesh.rest.length / 2;
+      for (const u of [x, x + 1]) {
+        mesh.rest.push(layer.x + u, a, layer.x + u, b);
+        mesh.uv.push(u / layer.w, (a - layer.y) / layer.h, u / layer.w, (b - layer.y) / layer.h);
+        jaw.rest.push(top, bottom);
+        jaw.travel.push(up, down);
+      }
+      mesh.triangles.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+    };
+  }
+  const lip = surface(lips), cavity = surface(mouth);
+  for (const [x, { top, split, bottom, up, down }] of rows.entries()) {
+    lip(x, top, split, top, split, up, up);
+    lip(x, split, bottom, split, bottom, down, down);
+    cavity(x, split + up, split + down, split, split, up, down);
+  }
+}

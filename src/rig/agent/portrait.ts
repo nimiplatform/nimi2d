@@ -24,6 +24,7 @@ import {
   EyeSelectionIssue,
   irisLayers,
   minFeature,
+  MouthGapIssue,
   mouthLayers,
   openedEyeLayers,
 } from './features';
@@ -1110,7 +1111,7 @@ export async function featureEdits(
       const jaw = gap ? { point: gap, face: original, recover } : closedJaw(work, original, parts, lip);
       parts.push(...mouthLayers(plate, lip, jaw));
     } catch (error) {
-      if (!(error instanceof Error && /^无法找到/.test(error.message))) throw error;
+      if (error instanceof MouthGapIssue || !(error instanceof Error && /^无法找到/.test(error.message))) throw error;
       missing.push('mouth ' + error.message);
     }
   }
