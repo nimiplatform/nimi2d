@@ -1496,15 +1496,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('checkSummary').hidden = !issues.length;
     detail.hidden = !review.length && issues.length < 2;
     if (detail.hidden) detail.open = false;
-    const faceUncut =
-      issues.length &&
-      figure.parts.some(({ joint }) => joint.role === 'face') &&
-      !figure.parts.some(({ joint }) =>
-        ['eye', 'white', 'iris', 'blink', 'mouth', 'lips'].includes(joint.role),
-      );
-    const lead = faceUncut ? '请先把眼睛和嘴唇从脸部分出来' : findings[0];
     el('checkSummary').textContent = issues.length
-      ? (work === trial ? '试放 · ' : '') + '暂时无法导出动画。' + lead
+      ? (work === trial ? '试放 · ' : '') + '暂时无法导出动画。' + issues[0]
       : '';
     detail.querySelector('summary')!.textContent = [
       issues.length && issues.length + ' 项需修正',

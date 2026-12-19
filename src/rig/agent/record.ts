@@ -11,7 +11,7 @@ import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import { hasBackdrop } from '../backdrop';
-import { dialogue, unbound } from '../rig';
+import { dialogue, unbound, unseparatedFace } from '../rig';
 import { authorIntent, changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
@@ -532,7 +532,7 @@ export class Production {
     const { candidate, checked, needsFace, waiting, painting } = this.current;
     const blockers = [...checks.blockers];
     if (!candidate?.fitted) blockers.push('分层稿尚未对齐原画，当前仅保留分层候选。');
-    if (needsFace) blockers.push('原画还未分出可动的眼睛和嘴唇。');
+    if (needsFace) blockers.push(unseparatedFace);
     if (waiting || painting) throw new Error('仍有未确认的制作请求。');
     if (!candidate || checked !== candidate.number) blockers.push('本版还没有完成独立动画和眼口复核。');
     const pending = this.readyIssues();

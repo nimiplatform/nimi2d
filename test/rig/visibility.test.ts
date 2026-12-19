@@ -71,6 +71,23 @@ function check(page: Page, history: Edit[]) {
   return reviewFigure({ page, parts, structure: controls });
 }
 
+test('a face awaiting separation blocks export without claiming its absent layers were occluded', () => {
+  const page = art();
+  const whole = { ...page, layers: page.layers.filter((l) => !/^(eye|mouth)_/.test(l.name)) };
+  const wholeRig = skeleton(whole, structure(whole, []));
+  assert.equal(wholeRig.issues.length, 1);
+  assert.match(wholeRig.issues[0], /眼睛和嘴唇/);
+  assert.doesNotMatch(check(whole, []).join(), /不可见|闭眼线|虹膜|高光/);
+  // An independent problem with a sleeve must still be observable.
+  whole.layers.find((l) => l.name === 'arm_R')!.x = 2;
+  assert.match(check(whole, []).join(), /右臂.*搭接/);
+  const some = { ...page, layers: page.layers.filter((l) => l.name !== 'eye_R_closed') };
+  assert.match(skeleton(some, structure(some, [])).issues.join(), /缺少右眼闭眼线/);
+  const notes = check(some, []).join();
+  assert.match(notes, /左眼闭眼线在 890 ms 不可见/);
+  assert.doesNotMatch(notes, /右眼闭眼线.*不可见/);
+});
+
 test('closed artwork checks the original lids at rest and the iris after the eyes open', () => {
   const page = art();
   const take: Edit = { kind: 'motion', motion: { ...defaultMotion, closedAtRest: true } };

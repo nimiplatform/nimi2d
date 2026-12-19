@@ -167,7 +167,10 @@ function inspectFigure(
   const full = { x: 0, y: 0, w: page.w, h: page.h };
   const region = { x: head.x - 0.3 * head.w, y: head.y - 0.1 * head.h, w: 1.6 * head.w, h: 1.2 * head.h };
   const sides = [1, -1] as const;
-  const any = (role: Role, dir: number) => parts.some((p) => p.joint.role === role && p.joint.dir === dir);
+  const any = (role: Role, dir?: number) =>
+    parts.some((p) => p.joint.role === role && (dir === undefined || p.joint.dir === dir));
+  // Missing features already block delivery. Visibility observations describe
+  // existing layers. The single visible eye still needs a strict playback test.
   const name = (dir: number) => (dir > 0 ? '左' : '右');
   const noArms = !parts.some((p) => p.joint.role === 'arm' || p.joint.role === 'sleeve');
   if (noArms) warn('arms', '未分出手臂。若原画只到肩部，请核对裁切范围。若画中有手臂，请检查分层和绑定。');
@@ -175,7 +178,7 @@ function inspectFigure(
     if (!noArms && !any('arm', dir)) warn('arm' + dir, '未识别角色' + name(dir) + '臂，请核对缺层与部位绑定');
     if (any('sleeve', -dir) && !any('sleeve', dir))
       warn('sleeve' + dir, '仅识别一侧衣袖，请确认另一侧是否需要补层');
-    if (dir === obscured) continue;
+    if (dir === obscured || !any('white', dir)) continue;
     const lens = parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir);
     if (!lens?.lens?.some((child) => child.joint.role === 'light'))
       warn('light' + dir, name(dir) + '眼高光未单独分层，请对照原稿');
@@ -300,14 +303,14 @@ function inspectFigure(
       continue;
     }
     if (!eyesOnly) {
-      if (pose.mouth > 0.35 && !close.seen('mouth'))
+      if (pose.mouth > 0.35 && (requireFeatures || any('mouth')) && !close.seen('mouth'))
         feature('mouth', '张口' + label + '不可见，请检查口部图层和画序');
-      if (!pose.mouth && !close.seen('lips'))
+      if (!pose.mouth && (requireFeatures || any('lips')) && !close.seen('lips'))
         feature('lips', '闭唇' + label + '不可见，请检查口部图层和画序');
     }
     for (const dir of sides) {
       const side = name(dir);
-      if (dir !== obscured && pose.blink < 0.6) {
+      if (dir !== obscured && pose.blink < 0.6 && (requireFeatures || any('white', dir))) {
         if (requireFeatures && pose.blink === 0 && !close.seen('white', dir))
           throw new Error(side + '眼眼白' + label + '不可见，请检查虹膜范围和遮挡');
         if (!close.seen('white', dir, 1))
@@ -318,7 +321,12 @@ function inspectFigure(
           (sampledGlints.has(dir) || !glintInEye(posed, dir, page, region))
         )
           warn('light' + dir, side + '眼高光' + label + '未在虹膜上显现，请检查遮罩和画序');
-      } else if (dir !== obscured && pose.blink === 1 && !close.seen('blink', dir))
+      } else if (
+        dir !== obscured &&
+        pose.blink === 1 &&
+        (requireFeatures || any('blink', dir)) &&
+        !close.seen('blink', dir)
+      )
         feature('blink' + dir, side + '眼闭眼线' + label + '不可见，请检查画序');
       if (!figureView) continue;
       const arm = dir > 0 ? leftArm : rightArm,

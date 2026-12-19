@@ -626,6 +626,7 @@ export function structure(
   return { bindings, motion, stains, redraws, order, additions, jaw, paintBases };
 }
 export type Structure = ReturnType<typeof structure>;
+export const unseparatedFace = '眼睛和嘴唇还没从脸部分开，暂时不能眨眼、注视或说话。';
 export const center = (l: Box): Point => [l.x + l.w / 2, l.y + l.h / 2];
 export function skeleton(page: Page, structure: Structure) {
   const { bindings } = structure;
@@ -672,11 +673,13 @@ export function skeleton(page: Page, structure: Structure) {
     issues.push('遮挡一只眼时，另一只眼须有独立眼白、虹膜和闭眼线。被挡侧不能混入眼部图层。');
   if (!face) issues.push('请标记脸部，确认转头中心');
   if (!body) issues.push('请标记躯干，确认肩部与腰部');
-  if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
+  const wholeFace = face && !cover && !ocular.size && !group('lips', 'mouth').length;
+  if (wholeFace) issues.push(unseparatedFace);
+  else if (!group('mouth').length || !group('lips').length) issues.push('需分开绘制闭唇和张口');
   const loose = group('fixed').filter((l) => unbound(bindings.get(l.id)!));
   if (loose.length) issues.push(loose.length + ' 个部件未绑定，请在图层中选择绑定部位');
   for (const dir of [-1, 1]) {
-    if (dir === missing) continue;
+    if (wholeFace || dir === missing) continue;
     const label = dir === 1 ? '左' : '右';
     if (!eyes.some((l) => side(l) === dir)) issues.push('缺少' + label + '侧睁眼图层');
     if (!group('blink').some((l) => side(l) === dir)) issues.push('缺少' + label + '眼闭眼线');
