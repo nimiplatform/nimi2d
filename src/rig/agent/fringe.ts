@@ -1,5 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
+import { exterior } from './exterior';
 import { fit, spillMarks, type Spill } from './spill';
 import { revise, type Active } from '../project';
 import { paintEdit } from '../redraw';
@@ -17,37 +18,6 @@ export type FringeLayer = {
 type Subject = NonNullable<ReturnType<typeof extractSubject>>;
 type Mark = { pixel: number; texel: number; alpha: number; donor: number };
 type Selection = { part: Figure['parts'][number]; marks: Mark[]; info: FringeLayer };
-
-// Only the outside of the figure participates. A transparent opening in
-// a prop, a reflection in glass or the inside of a sleeve is not an edge.
-function exterior(ink: Uint8ClampedArray, w: number) {
-  const n = ink.length / 4;
-  const depth = new Uint8Array(n).fill(3),
-    queue = new Uint32Array(n);
-  let end = 0;
-  function visit(p: number) {
-    if (depth[p] !== 3) return;
-    if (ink[4 * p + 3]) depth[p] = 1;
-    else {
-      depth[p] = 0;
-      queue[end++] = p;
-    }
-  }
-  const around = (i: number, fn: (p: number) => void) => {
-    if (i % w) fn(i - 1);
-    if ((i + 1) % w) fn(i + 1);
-    if (i >= w) fn(i - w);
-    if (i < n - w) fn(i + w);
-  };
-  for (let i = 0; i < n; i++)
-    if ((i < w || i >= n - w || !(i % w) || !((i + 1) % w)) && !ink[4 * i + 3]) visit(i);
-  for (let j = 0; j < end; j++) around(queue[j], visit);
-  const second = (i: number) => {
-    if (depth[i] === 3 && ink[4 * i + 3]) depth[i] = 2;
-  };
-  for (let i = 0; i < n; i++) if (depth[i] === 1) around(i, second);
-  return depth;
-}
 
 function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
   const { width: w, height: h, data } = source;

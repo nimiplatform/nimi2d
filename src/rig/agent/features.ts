@@ -1,6 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import type { Box, Layer, Point } from '../rig';
 import { jawColumn, jawDepth, mouthSupport } from '../jaw';
+import { exterior } from './exterior';
 
 type Piece = Omit<Layer, 'id'>;
 const missingEye = '无法分清睫缘、虹膜和眼白，请框住一只完整的睁眼，避开眉毛。';
@@ -780,13 +781,6 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   // Keep the original upper outline as well as the moving edge. The two
   // may be separated by just one or two pixels of visible enamel.
   const starts = bounds.map(({ top }) => c.y + top);
-  // A global baseline demands skin below the chin on a turned face.
-  // Each strip needs its own lower lip, travel and non-folding taper.
-  const ends = bounds.map(({ bottom }, i) => {
-    const { reach, taper } = jawColumn(i, w, gap);
-    return c.y + Math.max(path[i] + offset + gap, bottom + 1 + reach + taper);
-  });
-  const end = Math.max(...ends);
   let face = jaw.face;
   if (
     !jaw.point &&
@@ -797,6 +791,28 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   )
     return;
   let support = mouthSupport(face);
+  // On a turned face the usual strip can extend past the chin. Stop at
+  // the outside contour only after the lip, cavity and full travel with
+  // its non-folding taper fit. Interior gaps still need verified ink.
+  let depth: Uint8Array | undefined;
+  const ends = bounds.map(({ bottom }, i) => {
+    const { reach, taper } = jawColumn(i, w, gap);
+    const top = c.y + path[i] + offset;
+    const lip = c.y + bottom + 1;
+    const ideal = Math.max(top + gap, lip + reach + taper);
+    if (!jaw.point) return ideal;
+    const minimum = Math.max(lip, top + gap, top + reach + taper);
+    const u = x + i - face.x;
+    const { data, width, height } = support.base;
+    for (let row = minimum; row < ideal; row++) {
+      const v = row - face.y;
+      if (u < 0 || u >= width || v < 0 || v >= height) return row;
+      const p = v * width + u;
+      if (!data[4 * p + 3] && (depth ??= exterior(data, width))[p] === 0) return row;
+    }
+    return ideal;
+  });
+  const end = Math.max(...ends);
   const skin = jaw.point ? undefined : source.getContext('2d')!.getImageData(x, c.y, w, end - c.y);
   if (skin && !closedLip(c, bounds, ends, skin)) return;
   if (jaw.point && jaw.recover) {

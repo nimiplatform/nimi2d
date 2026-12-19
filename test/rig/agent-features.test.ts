@@ -437,6 +437,40 @@ test('a lifted corner needs less coverage than the chin, while the entire moving
   assert.throws(() => mouthLayers(face.texture, smile, { point: [40, 23], face: missing }), /分区/);
 });
 
+test('a turned chin can end the jaw taper at the outside contour while keeping its full stroke', () => {
+  const face = smilingFace();
+  const source = face.texture.getContext('2d')!;
+  const select = (layer: Layer) => mouthLayers(face.texture, smile, { point: [40, 23], face: layer });
+  const cut = (outside: (x: number, y: number) => boolean) => ({
+    ...face,
+    texture: raster(face.w, face.h, (x, y) =>
+      outside(x, y) ? [0, 0, 0, 0] : [...source.getImageData(x, y, 1, 1).data],
+    ),
+  });
+  const [whole] = select(face);
+  let last = 0;
+  scan(whole, (x, y) => {
+    if (x === 40) last = Math.max(last, y);
+  });
+  // Even the last optional row must not hide a hole inside the face.
+  assert.throws(() => select(cut((x, y) => x === 40 && y === last)), /分区/);
+  // The lower teeth start at row 25 and need eight rows of travel and
+  // sixteen of compression. Another strip of ink lies across the gap.
+  const chin = (start: number) => cut((x, y) => x >= 40 && y >= start && y < 52);
+  assert.throws(() => select(chin(48)), /分区/);
+  const clipped = chin(49);
+  const parts = select(clipped);
+  scan(parts[0], (x, y, rgba) => {
+    assert.ok(x < 40 || y < 49);
+    assert.deepEqual(rgba, [...source.getImageData(x, y, 1, 1).data]);
+  });
+  const { at } = movingJaw(clipped, parts);
+  const open = at(1);
+  assert.equal(open[4 * (33 * face.w + 40)], 185);
+  assert.equal(open[4 * (49 * face.w + 40) + 3], 0);
+  assert.equal(open[4 * (52 * face.w + 40)], 205);
+});
+
 test('a marked jaw restores only enclosed translucent ink with a matching source and no author colour change', () => {
   const original = smilingFace();
   const rgba = (x: number, y: number) => [
