@@ -91,32 +91,36 @@ export function deliveredBlinkHold(
 ): number | null {
   const { motion } = figure.structure;
   if (motion.blink !== 1) return null;
-  const start = blinkHoldStart(motion), end = start + motion.blinkMs;
-  const open = motion.closedAtRest ? 2 : 0, closed = motion.closedAtRest ? 3 : 2;
+  const start = blinkHoldStart(motion),
+    end = start + motion.blinkMs;
+  const open = motion.closedAtRest ? 2 : 0,
+    closed = motion.closedAtRest ? 3 : 2;
   const eyes = figure.parts.filter(({ joint }) => joint.role === 'white' || joint.role === 'eye');
   if (!eyes.length) return null;
   const point = new THREE.Vector3();
   for (const { layer, joint } of eyes) {
-    const eye = layers.find(p => p.id === layer.id);
-    const lid = layers.find(p => p.id === joint.closed?.id);
+    const eye = layers.find((p) => p.id === layer.id);
+    const lid = layers.find((p) => p.id === joint.closed?.id);
     if (!eye || !lid || !eye.pixels[open] || eye.pixels[closed] !== 0 || !lid.pixels[closed]) return null;
     const { mesh } = eye;
-    const times = clip.tracks.find(t => t.name === mesh.name + '.morphTargetInfluences')?.times;
+    const times = clip.tracks.find((t) => t.name === mesh.name + '.morphTargetInfluences')?.times;
     if (!times || !mesh.geometry.index) return null;
     const first = times.indexOf(Math.fround(start / 1000));
     const last = times.indexOf(Math.fround(end / 1000));
     if (first < 1 || last <= first || last + 1 >= times.length) return null;
     const vertices = [...new Set(mesh.geometry.index.array)];
-    let closedHeight = 0, adjacentHeight = Infinity;
+    let closedHeight = 0,
+      adjacentHeight = Infinity;
     for (let k = first - 1; k <= last + 1; k++) {
       seek(times[k]);
-      let top = Infinity, bottom = -Infinity;
+      let top = Infinity,
+        bottom = -Infinity;
       for (const v of vertices) {
         mesh.getVertexPosition(v, point).applyMatrix4(mesh.matrixWorld);
         top = Math.min(top, point.y);
         bottom = Math.max(bottom, point.y);
       }
-      const height = (bottom - top) * figure.page.h / 2;
+      const height = ((bottom - top) * figure.page.h) / 2;
       if (!Number.isFinite(height)) return null;
       if (k >= first && k <= last) closedHeight = Math.max(closedHeight, height);
       else adjacentHeight = Math.min(adjacentHeight, height);

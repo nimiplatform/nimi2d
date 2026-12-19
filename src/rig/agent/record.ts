@@ -279,9 +279,12 @@ export class Production {
     );
     // Only the supplied revision can establish an existing curve. Reopening
     // a review must not silently promote an unchecked draft to the baseline.
-    const seedMotion = seed && 'take' in seed
-      ? seed.review ? seed.review.current.lockBaseline : seed.take.figure.structure.motion
-      : undefined;
+    const seedMotion =
+      seed && 'take' in seed
+        ? seed.review
+          ? seed.review.current.lockBaseline
+          : seed.take.figure.structure.motion
+        : undefined;
     const baseline = lockBaseline(intent, seedMotion);
     const job = new Production(
       scope,
@@ -362,7 +365,10 @@ export class Production {
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');
     return new Blob([entry.bytes], { type: 'image/png' });
   }
-  async checkDelivery(candidate: NonNullable<Receipt['candidate']>, measured?: { blinkHoldMs: number | null }) {
+  async checkDelivery(
+    candidate: NonNullable<Receipt['candidate']>,
+    measured?: { blinkHoldMs: number | null },
+  ) {
     const current = this.current.candidate;
     if (current?.number !== candidate.number || current.digest !== candidate.digest)
       throw new Error('候选已改变，请重新检查当前动画。');
@@ -384,7 +390,8 @@ export class Production {
     if (waiting || painting) throw new Error('仍有未确认的制作请求。');
     if (!candidate || checked !== candidate.number) blockers.push('本版还没有完成独立动画和眼口复核。');
     const pending = this.readyIssues();
-    const status = verdict === 'ready' && !blockers.length && !pending.length && report.trim() ? 'ready' : 'review';
+    const status =
+      verdict === 'ready' && !blockers.length && !pending.length && report.trim() ? 'ready' : 'review';
     const findings = [...blockers, ...pending, ...checks.observations];
     await this.update({
       status,
@@ -458,7 +465,9 @@ export class Production {
       const conflict = changedLock(this.current.intent, lockBaseline, motion);
       if (conflict) throw new LockedCurve(conflict);
     }
-    const paintedEyes = work.figure.parts.some(p => p.joint.role === 'white' && paintedEye(work, p.layer.id));
+    const paintedEyes = work.figure.parts.some(
+      (p) => p.joint.role === 'white' && paintedEye(work, p.layer.id),
+    );
     let crop = (review ?? this).reviewedCrop(work);
     if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
     if (acceptCrop) {
@@ -495,7 +504,10 @@ export class Production {
       opening: undefined,
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
       candidate: {
-        number, digest, fitted, ...(crop ? { crop } : {}),
+        number,
+        digest,
+        fitted,
+        ...(crop ? { crop } : {}),
         ...(lockBaseline && { motion }),
         ...(paintedEyes && { paintedEyes: true }),
       },

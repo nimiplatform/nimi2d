@@ -16,24 +16,41 @@ test('normal directions and visual opinions do not invent machine constraints', 
 });
 
 test('only a complete and measured absolute hold can fulfil the specified duration', () => {
-  for (const brief of ['眨眼闭合 120 ms', '闭眼停顿 １２０ 毫秒', '请眨一次眼，完全闭合后保持 0.12 秒。', 'Hold eyes closed for 120 ms']) {
+  for (const brief of [
+    '眨眼闭合 120 ms',
+    '闭眼停顿 １２０ 毫秒',
+    '请眨一次眼，完全闭合后保持 0.12 秒。',
+    'Hold eyes closed for 120 ms',
+  ]) {
     assert.match(requirementSummary(brief).join(), /120/);
-    assert.deepEqual(readyIssues(brief, undefined, {blinkHoldMs:120}), []);
-    assert.match(readyIssues(brief, undefined, {blinkHoldMs:260}).join(), /120.*260/);
+    assert.deepEqual(readyIssues(brief, undefined, { blinkHoldMs: 120 }), []);
+    assert.match(readyIssues(brief, undefined, { blinkHoldMs: 260 }).join(), /120.*260/);
     assert.match(readyIssues(brief, undefined, {}).join(), /未核实/);
   }
-  for (const brief of ['闭眼停顿增加 120 ms', '转头用时 120 毫秒', '闭眼 40 ms，闭眼 120 ms', '闭眼 120.5 ms', '眨眼 120ms', '眼睛再抬高 3 px']) {
-    assert.ok(readyIssues(brief, undefined, {blinkHoldMs:120}).length, brief);
+  for (const brief of [
+    '闭眼停顿增加 120 ms',
+    '转头用时 120 毫秒',
+    '闭眼 40 ms，闭眼 120 ms',
+    '闭眼 120.5 ms',
+    '眨眼 120ms',
+    '眼睛再抬高 3 px',
+  ]) {
+    assert.ok(readyIssues(brief, undefined, { blinkHoldMs: 120 }).length, brief);
   }
 });
 
 test('unresolved locks require the artist while a captured local curve permits independent edits', () => {
-  const brief='锁定摆臂曲线，调整转头和注视。';
-  assert.match(readyIssues(brief,undefined,{motion:defaultMotion}).join(), /缺少/);
-  assert.ok(readyIssues('锁定画面左侧衣袖',defaultMotion,{motion:defaultMotion}).length);
-  assert.equal(changedLock(brief,defaultMotion,{...defaultMotion,turn:1,gaze:-1}),undefined);
-  assert.ok(changedLock(brief,defaultMotion,{...defaultMotion,arm:0.9}));
-  assert.ok(changedLock('锁定眨眼曲线',defaultMotion,{...defaultMotion,blinkMs:240}));
-  assert.ok(changedLock('锁定张口轨道',defaultMotion,{...defaultMotion,singleOpening:!defaultMotion.singleOpening}));
-  assert.match(readyIssues('', undefined, {paintedEyes:true}).join(), /眼形和瞳色/);
+  const brief = '锁定摆臂曲线，调整转头和注视。';
+  assert.match(readyIssues(brief, undefined, { motion: defaultMotion }).join(), /缺少/);
+  assert.ok(readyIssues('锁定画面左侧衣袖', defaultMotion, { motion: defaultMotion }).length);
+  assert.equal(changedLock(brief, defaultMotion, { ...defaultMotion, turn: 1, gaze: -1 }), undefined);
+  assert.ok(changedLock(brief, defaultMotion, { ...defaultMotion, arm: 0.9 }));
+  assert.ok(changedLock('锁定眨眼曲线', defaultMotion, { ...defaultMotion, blinkMs: 240 }));
+  assert.ok(
+    changedLock('锁定张口轨道', defaultMotion, {
+      ...defaultMotion,
+      singleOpening: !defaultMotion.singleOpening,
+    }),
+  );
+  assert.match(readyIssues('', undefined, { paintedEyes: true }).join(), /眼形和瞳色/);
 });

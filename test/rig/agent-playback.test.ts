@@ -65,9 +65,11 @@ test('a visible blink requires the actual open-eye mesh to stay closed for the f
     { id: 'p1', pixels: [12, 3, 0], mesh: part },
     { id: 'p2', pixels: [0, 2, 6], mesh: new THREE.Mesh() },
   ];
-  function hold(mid = 1, end = 0.98) {
+  function hold(mid = 1, end = 0.98, after = 0) {
     const track = new THREE.NumberKeyframeTrack(
-      'p1.morphTargetInfluences', [0, 0.86, 0.907, end, 3.2], [0, 1, mid, 1, 0],
+      'p1.morphTargetInfluences',
+      [0, 0.86, 0.907, end, end + 0.001, 3.2],
+      [0, 1, mid, 1, after, 0],
     );
     const clip = new THREE.AnimationClip('Listening', -1, [track]);
     const { seek } = measureMotion(group, clip, [part], 1000);
@@ -79,8 +81,11 @@ test('a visible blink requires the actual open-eye mesh to stay closed for the f
   layers[1].pixels[2] = 0;
   assert.equal(hold(), null, 'a hidden lid cannot establish a visible expression');
   layers[1].pixels[2] = 6;
+  figure.structure.motion.blinkMs = 49;
+  assert.equal(hold(1, 0.909, 0.99999988), 49, 'the first opening can be far smaller than one pixel');
+  assert.equal(hold(1, 0.909, 1), null, 'a closed extra key extends the hold');
   figure.structure.motion.blink = 0;
-  assert.equal(hold(), null);
+  assert.equal(hold(1, 0.909), null);
 });
 
 test('requires the listening clip, full duration and one correctly bound track per layer', () => {

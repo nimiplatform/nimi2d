@@ -384,7 +384,15 @@ test('curve locks survive review and never use the first generated take as an au
   const limits = { maxCalls: 6, maxDrawings: 0 };
   const intent = '锁定摆臂曲线，调整注视。';
   const start = (take?: Active) =>
-    Production.start(job.scope, new File(['source'], '角色.png'), intent, models, limits, noop, take && { take });
+    Production.start(
+      job.scope,
+      new File(['source'], '角色.png'),
+      intent,
+      models,
+      limits,
+      noop,
+      take && { take },
+    );
   const changed = await revise(seed, [{ kind: 'motion', motion: { ...defaultMotion, arm: 0.12 } }]);
   const independent = await revise(seed, [{ kind: 'motion', motion: { ...defaultMotion, gaze: 0.12 } }]);
   const locked = await start(seed);
@@ -413,13 +421,24 @@ test('opening a painted eye requires the author even after the request marker is
   const { job, reopen } = await session();
   const work = await candidate();
   work.figure.parts[0].joint.role = 'white';
-  work.doc = edit(work.doc, { kind: 'group', changes: [
-    {
-      kind: 'redraw', layer: 'p0', sourceName: 'eye_R_sclera', generated: true, fromSelection: true,
-      digest: 'a'.repeat(64), png: 'AQID', settings: { role: 'white' }, bounds: [12, 8, 8, 8], keepShade: true,
-    },
-    { kind: 'motion', motion: { ...defaultMotion, closedAtRest: true } },
-  ] });
+  work.doc = edit(work.doc, {
+    kind: 'group',
+    changes: [
+      {
+        kind: 'redraw',
+        layer: 'p0',
+        sourceName: 'eye_R_sclera',
+        generated: true,
+        fromSelection: true,
+        digest: 'a'.repeat(64),
+        png: 'AQID',
+        settings: { role: 'white' },
+        bounds: [12, 8, 8, 8],
+        keepShade: true,
+      },
+      { kind: 'motion', motion: { ...defaultMotion, closedAtRest: true } },
+    ],
+  });
   await job.checkpoint(work, true);
   const restored = await reopen();
   assert.equal(restored.current.opening, undefined);
