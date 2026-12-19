@@ -368,12 +368,28 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     load(async (ticket) => {
       const saved = await readMotionForOpen(archive, file, session);
       if (ticket !== opening) return;
-      if (!saved) {
-        enter();
-        if (session?.form.archiveCheck === 'failed') await checkPending();
-        return;
+      const project = saved?.project ?? session!.project;
+      const form = forms.get(project.id);
+      let latest = await form?.view.reopen(project);
+      if (ticket !== opening) return;
+      if (latest && form?.view.unsaved) {
+        const replace = await confirm(
+          '读取「' + projectTitle(project.name) + '」保存的草稿和选择？',
+          '确认会丢弃这个窗口未保存的草稿、勾选和编辑位置。点「返回」可查看未保存的内容。',
+        );
+        if (ticket !== opening) return;
+        if (!replace) latest = undefined;
       }
-      await mount(saved.project, saved.data, ticket, saved.digest);
+      if (saved) return mount(saved.project, saved.data, ticket, saved.digest, latest);
+      if (!session) return;
+      if (latest) {
+        Object.assign(session.form, latest);
+        restorePosition(session);
+      } else {
+        enter();
+        showViewWarning(session.form);
+      }
+      if (session.form.archiveCheck === 'failed') await checkPending();
     });
   }
   function pick(transfer?: Project) {
@@ -468,7 +484,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('bodyTrack').setAttribute('aria-pressed', String(which === 'body'));
     button('posture').setAttribute('aria-pressed', String(which === 'body'));
   }
-  async function mount(project: Project, data: Uint8Array<ArrayBuffer>, ticket: number, digest?: string) {
+  async function mount(
+    project: Project,
+    data: Uint8Array<ArrayBuffer>,
+    ticket: number,
+    digest?: string,
+    latest?: Pick<LocalForm, 'view' | 'draft'>,
+  ) {
     const body = inspectBody(data);
     if (body.limitations.length) throw new Error(body.limitations.join(' '));
     if ((await sha256(data)) !== project.bodySha256)
@@ -501,21 +523,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     stopSharing();
     pause();
     flushView();
-    position++;
-    opened++;
-    const cursor = form.view.cursor;
-    time = Math.min(cursor?.time ?? 0, project.current.motion.duration);
-    timelineChoice = cursor ? 1 : 0;
-    editPosition = undefined;
-    draft = undefined;
-    selected = cursor?.selected ?? project.current.motion.blinks.at(-1)!.id;
+    if (latest) Object.assign(form, latest);
+    if (form.draft?.workId && hasSuggestion(project, form.draft.workId)) form.draft = undefined;
     const support = expressionSupport(model);
     forms.set(project.id, form);
-    promptField.value = form.draft?.text ?? '';
     session = { project, digest, body, model, support, form };
-    showViewWarning(form);
-    restorePartner();
-    selectedExpression = cursor?.selectedExpression ?? '';
     for (const preset of ['happy', 'aa'] as const) {
       input(preset).disabled = !support[preset];
       input(preset).value = '0';
@@ -524,11 +536,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('protect').disabled = !support.happy;
     button('addHappy').disabled = !support.happy;
     button('addAa').disabled = !support.aa;
-    input('auto').checked = false;
-    viewed = undefined;
-    enter();
-    inspect(cursor?.track ?? 'body', false);
-    panel(cursor?.panel ?? 'inspect');
     button('motionName').textContent = projectTitle(project.name);
 
     get('identity').textContent = body.meta.name + ' · ' + body.meta.authors.join(', ');
@@ -541,9 +548,29 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     get('warnings').textContent = missing.length
       ? '此身体缺少有效的' + missing.join('、') + '形变。'
       : body.warnings.join(' ');
-    refresh();
-    if (!get('motion').hidden) notice('已保存到本机');
+    restorePosition(session);
+    if (!get('motion').hidden) notice('动作已保存到本机');
     await checkPending();
+  }
+  function restorePosition({ form, project }: Session) {
+    position++;
+    opened++;
+    const cursor = form.view.cursor;
+    time = Math.min(cursor?.time ?? 0, project.current.motion.duration);
+    timelineChoice = cursor ? 1 : 0;
+    editPosition = undefined;
+    draft = undefined;
+    selected = cursor?.selected ?? project.current.motion.blinks.at(-1)!.id;
+    selectedExpression = cursor?.selectedExpression ?? '';
+    promptField.value = form.draft?.text ?? '';
+    showViewWarning(form);
+    restorePartner();
+    input('auto').checked = false;
+    viewed = undefined;
+    enter();
+    inspect(cursor?.track ?? 'body', false);
+    panel(cursor?.panel ?? 'inspect');
+    refresh();
   }
   async function checkPending() {
     if (!session) return;
@@ -585,7 +612,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       input('auto').parentElement!.hidden = true;
       input('auto').checked = false;
     }
-    if (!get('motion').hidden) notice('已保存到本机');
+    if (!get('motion').hidden) notice('动作已保存到本机');
   }
   function editError(error: unknown, reason: string) {
     return error instanceof ZodError && error.issues[0].code === 'custom'

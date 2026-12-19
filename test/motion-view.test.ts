@@ -8,7 +8,7 @@ import { Archive, encode } from '../src/storage';
 function storage() {
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const digest = async (b: Uint8Array<ArrayBuffer>) => 'sha256:' + (await sha256(b));
-  const events = { written: 0, loseReceipt: false, delay: undefined as Promise<void> | undefined };
+  const events = { written: 0, loseReceipt: false, failRead: false, delay: undefined as Promise<void> | undefined };
   const archive = new Archive({
     async list({ prefix }: { prefix: string }) {
       return {
@@ -18,6 +18,7 @@ function storage() {
       };
     },
     async read({ relativePath }: { relativePath: string }) {
+      if (events.failRead) throw Error('storage unavailable');
       const bytes = files.get(relativePath)!;
       return { asset: { relativePath, sizeBytes: bytes.length, sha256: await digest(bytes) }, body: [bytes] };
     },
@@ -127,6 +128,76 @@ test('competing editors cannot replace newer local work, including on first writ
   assert.match(c.warning, /未保存/);
   assert.deepEqual(await new MotionView(archive, p).restore(p), { text: 'Second' });
   assert.equal(events.written, 2);
+});
+
+test('reopening an unchanged motion reloads the other editor’s position, draft and review choices together', async () => {
+  const { archive } = storage();
+  const { p, cursor, suggestion } = project();
+  const first = new MotionView(archive, p);
+  first.cursor = cursor;
+  await first.save({ text: 'Earlier draft' });
+  assert.equal(await first.reopen(p), undefined);
+
+  const other = new MotionView(archive, p);
+  await other.restore(p);
+  other.cursor = { ...cursor, time: 1820, selected: p.current.motion.blinks[1].id };
+  other.excluded.set(suggestion.id, new Set([1]));
+  await other.save({ text: 'Edited elsewhere' });
+  const fresh = await first.reopen(p);
+  assert.ok(fresh);
+  assert.deepEqual(fresh.draft, { text: 'Edited elsewhere' });
+  assert.deepEqual(fresh.view.cursor, other.cursor);
+  assert.deepEqual(fresh.view.excluded, other.excluded);
+  await fresh.view.save({ text: 'Continuing' });
+  assert.equal(fresh.view.warning, '');
+  assert.deepEqual(await new MotionView(archive, p).restore(p), { text: 'Continuing' });
+  await assert.rejects(first.reopen({ ...p, bodySha256: 'b'.repeat(64) }), /身体/);
+});
+
+test('a shelf read waits for pending writes and keeps both versions available when a draft conflicts', async () => {
+  const { archive, events } = storage();
+  const { p, cursor } = project();
+  const other = new MotionView(archive, p);
+  other.cursor = cursor;
+  await other.save({ text: 'On disk' });
+  const local = new MotionView(archive, p);
+  local.cursor = { ...cursor, time: 540 };
+  const wait = Promise.withResolvers<void>();
+  events.delay = wait.promise;
+  const write = local.save({ text: 'Stale' });
+  const update = local.reopen(p);
+  wait.resolve();
+  await write;
+  const latest = await update;
+  assert.ok(latest);
+  assert.equal(local.unsaved, true);
+  assert.equal(local.cursor.time, 540);
+  assert.match(local.warning, /未保存/);
+  assert.deepEqual(latest.draft, { text: 'On disk' });
+  assert.equal(latest.view.unsaved, false);
+  assert.deepEqual(latest.view.cursor, cursor);
+  assert.equal(events.written, 1);
+  void latest.view.save({ text: 'Continuing' });
+  assert.equal(await latest.view.reopen(p), undefined);
+  assert.equal(latest.view.unsaved, false);
+});
+
+test('a failed shelf read also protects a previously writable draft until the author can recover it', async () => {
+  const { archive, events } = storage();
+  const { p, cursor } = project();
+  const local = new MotionView(archive, p);
+  local.cursor = cursor;
+  await local.save({ text: 'Earlier' });
+  events.failRead = true;
+  assert.equal(await local.reopen(p), undefined);
+  assert.match(local.warning, /无法读取/);
+  events.failRead = false;
+  await local.save({ text: 'Unconfirmed' });
+  assert.equal(events.written, 1);
+  assert.equal(local.unsaved, true);
+  const latest = await local.reopen(p);
+  assert.deepEqual(latest?.draft, { text: 'Earlier' });
+  assert.equal(latest?.view.warning, '');
 });
 
 test('a delayed write keeps the newest draft and an invalid or foreign local file is left intact', async () => {

@@ -43,6 +43,29 @@ export class MotionView {
     this.path = 'motion/view/' + project.id + '.json';
   }
 
+  // The view is a separate conditional write. A shelf reopen can see a
+  // new note or selection without any change to the motion revision.
+  async reopen(project: Project) {
+    if (project.id !== this.projectId || project.bodySha256 !== this.bodySha256)
+      throw new Error('动作工程或身体已改变，请核对原件。');
+    const pending = this.writes;
+    await pending;
+    const view = new MotionView(this.archive, project);
+    const draft = await view.restore(project);
+    if (pending !== this.writes) throw new Error('编辑位置已改变，请重新打开。');
+    if (!view.readable) {
+      this.readable = false;
+      this.warning = view.warning;
+      return;
+    }
+    if (view.digest === this.digest && !this.warning) return;
+    return { view, draft };
+  }
+
+  get unsaved() {
+    return this.latest !== undefined && this.latest !== this.saved;
+  }
+
   async restore(project: Project): Promise<MotionDraft> {
     try {
       if (!(await this.archive.list(this.path)).some((a) => a.relativePath === this.path)) return;
@@ -74,7 +97,7 @@ export class MotionView {
   }
 
   save(draft: MotionDraft) {
-    if (!this.readable || !this.cursor) return this.writes;
+    if (!this.cursor) return this.writes;
     const text = JSON.stringify({
       projectId: this.projectId,
       bodySha256: this.bodySha256,
@@ -85,6 +108,7 @@ export class MotionView {
       ),
     });
     this.latest = text;
+    if (!this.readable) return this.writes;
     this.writes = this.writes.then(async () => {
       if (text !== this.latest || text === this.saved) return;
       try {
@@ -92,7 +116,7 @@ export class MotionView {
         this.saved = text;
         this.warning = '';
       } catch {
-        this.warning = '编辑位置和草稿未保存。请检查本机存储或其他窗口中的修改。';
+        this.warning = '编辑位置和草稿未保存。请检查本机存储，或从工程列表重新打开。';
       }
     });
     return this.writes;
