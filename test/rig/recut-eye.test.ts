@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import { test } from 'node:test';
 import { recutEye } from '../../src/rig/agent/recut-eye';
-import { featureEdits } from '../../src/rig/agent/portrait';
+import { featureEdits, smileSelection } from '../../src/rig/agent/portrait';
 import { edit, start } from '../../src/rig/document';
 import { type Active, revise } from '../../src/rig/project';
 import { makeRedraw } from '../../src/rig/redraw';
@@ -87,7 +87,7 @@ test.after(() => {
 const left = [100, 50, 300, 400],
   right = [100, 600, 300, 950],
   tighter = [100, 50, 278, 400];
-async function drawing(lit = false) {
+async function drawing(lit = false, mouth = [556, 325, 755, 675]) {
   const w = 120,
     h = 90,
     source = canvas(w, h),
@@ -123,11 +123,39 @@ async function drawing(lit = false) {
   const ops = await featureEdits(base, source, {
     viewerLeft: left,
     viewerRight: right,
-    mouth: [556, 325, 755, 675],
+    mouth,
   });
   const work = await revise(base, ops);
   return { work, source, base, ops };
 }
+
+test('a cropped lip can recover both corners without cutting the eyes or replacing the gesture', async () => {
+  const { work, source } = await drawing(true, [556, 421, 755, 606]);
+  const full = [556, 325, 755, 675];
+  const { marks, lips, mouth } = smileSelection(work, 'lipLine', undefined, full);
+  const patches = await featureEdits(work, source, marks);
+  assert.deepEqual(new Set(patches.map((p) => p.layer)), new Set(['p0', lips, mouth]));
+  const next = await revise(work, patches);
+  const width = (w: Active) => w.page.layers.find((l) => l.id === lips)!.w;
+  assert.ok(width(next) > width(work));
+  assert.deepEqual(next.figure.structure.motion, work.figure.structure.motion);
+  assert.deepEqual(next.figure.structure.order, work.figure.structure.order);
+  assert.deepEqual(edit(next.doc, 'undo').past, work.doc.past);
+  for (const layer of work.page.layers.filter((l) => l.name.startsWith('eye_')))
+    assert.deepEqual(pixels(next.page.layers.find((l) => l.id === layer.id)!.texture), pixels(layer.texture));
+  await assert.rejects(featureEdits(next, source, marks), /相同/);
+  assert.throws(() => smileSelection(work, 'lipLine', [500, 400], full), /嘴角/);
+  assert.throws(() => smileSelection(work, 'lipLine', undefined, left), /原先/);
+  await assert.rejects(featureEdits(work, source, { mouth: [50, 210, 780, 720] }), /眼部/);
+  const adjusted = await revise(work, [{ kind: 'shade', stain: {
+    layers: [mouth], rect: [0, 0, 1, 1], shade: 0.8,
+  } }]);
+  assert.throws(() => smileSelection(adjusted, 'lipLine', undefined, full), /局部调色/);
+  const ink = work.page.layers.find(l => l.id === lips)!;
+  const brush = await makeRedraw(ink, ink, { role: 'lips' }, false, true);
+  const changed = await revise(work, [brush]);
+  assert.throws(() => smileSelection(changed, 'lipLine', undefined, full), /独立手稿/);
+});
 
 test('recutting an archived eye uses its recorded backing instead of guessing it from a new fill', async () => {
   const { work, source, base, ops } = await drawing();

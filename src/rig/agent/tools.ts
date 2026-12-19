@@ -1362,24 +1362,25 @@ export function productionTools(
   const recutMouth = defineTool({
     name: 'recut_mouth',
     description:
-      'Preview a new opening for an existing toothy smile. Separate the lower lip from the original teeth without painting over either. Use darkGap for a visible dark seam under the upper teeth. Use continuousTeeth only for a single visible band of teeth with no seam below. Never use a lip reflection. Review in motion before keep_patch.',
+      'Preview a new opening from the original without changing the eyes. If a corner is missing, inspect_portrait then box the entire mouth in bounds. Use lipLine with bounds and no point for closed lips. For visible teeth use darkGap on a dark seam under the upper teeth or continuousTeeth on a connected tooth band without a seam below it. Never mark a lip reflection. Review in motion before keep_patch.',
     parameters: obj({
       take: int({ minimum: 1 }),
-      mode: oneOf(['darkGap', 'continuousTeeth']),
+      mode: oneOf(['lipLine', 'darkGap', 'continuousTeeth']),
+      bounds: opt(mark),
       point: opt(arr(int({ minimum: 0, maximum: 1000 }), {
         minItems: 2, maxItems: 2,
         description: 'Default: middle of the original lip selection. After inspect_portrait, specify a point [y,x] in that 0–1000 face crop on the dark seam or inside the continuous band.',
       })),
       reason,
     }),
-    execute: ({ take: version, mode, point, reason }, api) =>
+    execute: ({ take: version, mode, point, bounds, reason }, api) =>
       act(api.taskId, reason, async () => {
         job.paintReview = undefined;
         if (version !== job.current.candidate?.number || !job.canReworkSmile)
           throw new ToolProblem('请先确认当前版本和原画。');
-        if (point && !job.faceInView) throw new ToolProblem('先用 inspect_portrait 查看面部特写，再标记位置。');
+        if ((bounds || point) && !job.faceInView) throw new ToolProblem('先用 inspect_portrait 查看面部特写，再标记位置。');
         const base = await current();
-        const { marks, lips, mouth } = smileSelection(base, mode, point);
+        const { marks, lips, mouth } = smileSelection(base, mode, point, bounds);
         let next: Active;
         try {
           next = await revise(base, await featureEdits(base, source, marks));
@@ -1388,11 +1389,11 @@ export function productionTools(
           const view = await portrait(marks);
           return {
             ...view, error: true, text: { ...view.text, message: error.message },
-            preview: 'No ink changed. Inspect the marked face and the original smile. Choose another point only if the source supports it.',
+            preview: 'No ink changed. Check both corners against the actual stroke, excluding the nose and chin. Change the box or tooth marker only when supported by the source.',
           };
         }
         job.faceInView = false;
-        return comparePatch(api.taskId, lips, base, next, true, '对照露齿笑容', mouth);
+        return comparePatch(api.taskId, lips, base, next, true, '对照嘴型', mouth);
       }),
   });
   const extract = defineTool({

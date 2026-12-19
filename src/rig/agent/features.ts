@@ -111,7 +111,7 @@ function trace(w: number, h: number, penalty: (x: number, y: number) => number, 
   return path;
 }
 
-function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
+function read(source: HTMLCanvasElement, box: Box, eye: boolean, corners = false) {
   const c = pigment(source, box, eye ? 'eye' : 'mouth');
   const { w, h, data, at, low, range } = c;
   const message = eye ? missingEye : missingMouth;
@@ -127,6 +127,7 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
   let start = 0,
     end = -1,
     first = 0,
+    marks = 0,
     upper = 0,
     lower = 0,
     supported = 0;
@@ -137,10 +138,16 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
       first = u + 1;
       continue;
     }
-    if (u - first > end - start) {
+    if (corners) {
+      // A deliberate corner-to-corner selection can span an uninked
+      // highlight. Keep the outer strokes, not just the longest one.
+      if (!marks) start = u;
+      end = u;
+    } else if (u - first > end - start) {
       start = first;
       end = u;
     }
+    marks++;
     // The seam can run through the middle of a thick lash. Treat it as
     // touching the top only when the entire strip there is visible ink.
     // A gap, transparent samples or a bare crease cannot supply an iris.
@@ -157,7 +164,7 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
     if (below) lower++;
     if (above && below) supported++;
   }
-  if (end - start + 1 < w * 0.5 || supported < 0.25 * w) {
+  if ((corners ? marks : end - start + 1) < w * 0.5 || supported < 0.25 * w) {
     if (!eye) throw new Error(message);
     const span = end - start + 1;
     const detail =
@@ -167,6 +174,11 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
     throw new EyeSelectionIssue(
       `眼框为 ${w} × ${h} 像素。${detail}请核对眼角、上睫缘和眼白的范围。单改虹膜框无效。`,
     );
+  }
+  if (corners) {
+    for (let u = start; u <= end; u++) if (data[4 * (path[u] * w + u) + 3] < 128)
+      throw new Error(missingMouth);
+    return { ...c, path, start, end };
   }
   // A short catchlight can break the line at a corner. Pick up adjacent
   // ink without following a detached hair or wrinkle into the crop.
@@ -1113,8 +1125,8 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   return [lower.finish(), inside.finish()];
 }
 
-export function mouthLayers(source: HTMLCanvasElement, box: Box, jaw?: Jaw): Piece[] {
-  const c = read(source, box, false);
+export function mouthLayers(source: HTMLCanvasElement, box: Box, jaw?: Jaw, corners = false): Piece[] {
+  const c = read(source, box, false, corners);
   const { w, path, start, end, at, range, low, data } = c;
   const gap = jawDepth(end - start + 1);
   if (jaw) {

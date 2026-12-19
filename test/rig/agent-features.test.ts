@@ -1003,6 +1003,21 @@ test('preserve the upper smile band, lip colour and a shaded cavity without whit
   }
 });
 
+test('an explicit lip selection spans broken ink but cannot cross a transparent gap or invent a mouth', () => {
+  const drawing = (gap: number, clear = false) => raster(80, 48, (x, y) => {
+    if (Math.abs(x - 40) < gap) return [178, 102, 88, clear ? 0 : 255];
+    return y === 22 ? [20, 17, 13, 255] : [175, 105, 82, 255];
+  });
+  assert.throws(() => mouthLayers(drawing(5), smile), /完整唇线/);
+  const [lips, opened] = mouthLayers(drawing(5), smile, undefined, true);
+  assert.equal(lips.x, smile.x);
+  assert.equal(lips.w, smile.w);
+  assert.equal(opened.w, lips.w);
+  assert.ok(opened.h > lips.h);
+  assert.throws(() => mouthLayers(drawing(5, true), smile, undefined, true), /完整唇线/);
+  assert.throws(() => mouthLayers(drawing(25), smile, undefined, true), /完整唇线/);
+});
+
 test('a one-pixel curved pen stroke in a tall crop keeps its original corners and opens without new white ink', () => {
   const input = raster(80, 48, (x, y) =>
     y === 22 - Math.round(((x - 40) / 14) ** 2) ? [20, 17, 13, 255] : [169, 99, 70, 255],
