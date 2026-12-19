@@ -53,7 +53,7 @@ If the first partition is rejected for exceeding the input limit, the assistant 
 
 From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Reviewing a saved take runs locally.
 
-If a pose depends on a piece of furniture or a prop, check the cut on its own. The assistant can bring back a missing support. You can also choose **圈选静物** under **动作** to trace just the part you want behind the character. Check the overlaps and openings before keeping the new layer.
+If a pose depends on a piece of furniture or a prop, check the cut on its own. The assistant can bring back a missing support. You can also choose **圈选静物** under **动作** to trace just the part you want behind the character. Check the overlaps and openings before keeping the new layer. To remove stray background paint later, select the added layer and choose **修整静物**. Check the marks in red before erasing them.
 
 For a source with an opaque background, preview **原画背景** under **动作**. Studio fills hidden areas locally from nearby paint. Large movements may reveal blurred edges. Toggle it off to return to the transparent preview. Choose **打开带背景的工程** to keep the scene as a separate, stationary layer you can edit or undo.
 

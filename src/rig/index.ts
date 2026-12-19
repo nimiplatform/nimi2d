@@ -57,7 +57,7 @@ import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
 import { chooseIris, extractedEye } from './iris-editor';
 import { chooseTrail } from './seam-editor';
-import { chooseScenePiece, type ScenePiece } from './scene-editor';
+import { canTrimPiece, chooseScenePiece, type ScenePiece } from './scene-editor';
 import { canHold } from './grip-options';
 import './style.css';
 
@@ -202,6 +202,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const backdrop = button('backdrop');
   const scenePiece = button('scenePiece');
   const pieceDialog = el<HTMLDialogElement>('pieceDialog');
+  const trimPiece = button('trimPiece');
   let withScene: Active | undefined;
   let piece: ScenePiece | undefined;
   const selectedTake = () => {
@@ -760,13 +761,32 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       selecting ||
       !current.figure.parts.some((p) => selected.has(p.layer.id) && hasSurface(p.joint.role));
     const layer = currentLayer();
+    trimPiece.hidden = !current || !layer || selecting || !canTrimPiece(current.figure.structure, layer.id);
     repair.hidden = !current || !layer || selecting || !canRepairTrail(current, layer.id);
     findPaint.hidden =
+      !trimPiece.hidden ||
       checkFringe.hidden ||
       current?.doc.kind !== 'psd' ||
       !layer ||
       current.figure.structure.bindings.get(layer.id)?.role !== 'stationary';
   }
+  trimPiece.onclick = () =>
+    void run(async () => {
+      const work = current,
+        layer = currentLayer();
+      if (!work || !layer || trimPiece.hidden) return;
+      const part = work.figure.parts.find((p) => p.layer === layer);
+      if (!part) return;
+      if (playing) seek(timeline.valueAsNumber);
+      const selected = await chooseScenePiece(pieceDialog, work, { erase: part }, timeline.valueAsNumber);
+      if (!selected || lifetime.signal.aborted || root.hidden || current !== work || currentLayer() !== layer)
+        return;
+      pack(selected.work);
+      current = selected.work;
+      renderLayers(current);
+      refresh();
+      status('已修整「' + layerName(layer.name) + '」。可撤销。');
+    });
   repair.onclick = () =>
     void run(async () => {
       const work = current,
@@ -2773,7 +2793,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           showScene(next);
         } else {
           if (epoch !== place || (viewport.hidden && mode !== 'edit')) return;
-          const selected = await chooseScenePiece(pieceDialog, base, image, timeline.valueAsNumber, piece);
+          const selected = await chooseScenePiece(
+            pieceDialog,
+            base,
+            { source: image, prior: piece },
+            timeline.valueAsNumber,
+          );
           if (!selected || !here()) return;
           piece = selected;
           showScene(piece.work);

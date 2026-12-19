@@ -476,7 +476,9 @@
   padding: clamp(12px, 2.4vw, 24px);
 }
 #rig-pieceDialog form { display: grid; gap: min(1.8vh, 14px); }
-#rig-pieceDialog h2 { font-size: 18px; }
+#rig-pieceDialog h2 { font-size: 18px; overflow-wrap: anywhere; }
+#rig-pieceDialog[data-erase] #rig-pieceApply { background: #ffac98; color: #331812; }
+#rig-pieceDialog[data-erase] #rig-pieceEffect { color: #ffb6a8; }
 .piece-panes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

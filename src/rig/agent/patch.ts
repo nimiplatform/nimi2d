@@ -43,9 +43,9 @@ export function brushSource(target: Layer, originals: Layer[], { mode, color, sa
 // the original drawing is visible, including translucent pen strokes.
 // New paint outside the source layer remains editable.
 export function protectInk(work: Active, layer: Layer, before: ImageData, after: ImageData) {
-  if (work.doc.kind !== 'psd' || !work.doc.generated) return;
+  if (work.doc.kind !== 'psd' || !work.doc.generated) return false;
   const raw = work.original.page.layers.find((l) => l.id === layer.id);
-  if (!raw) return;
+  if (!raw) return false;
   const {
     parts,
     structure: { motion },
@@ -121,10 +121,13 @@ export function protectInk(work: Active, layer: Layer, before: ImageData, after:
     return true;
   }
 
+  let protectedInk = false;
   for (let k = 0; k < owners.length; k++) {
     if (before.data[4 * k + 3] === after.data[4 * k + 3] || added(k) || covered(k)) continue;
     after.data.set(before.data.subarray(4 * k, 4 * k + 4), 4 * k);
+    protectedInk = true;
   }
+  return protectedInk;
 }
 
 export async function patch(work: Active, target: Layer, path: string, brush: Brush) {
@@ -163,8 +166,8 @@ export async function patch(work: Active, target: Layer, path: string, brush: Br
     brush.mode === 'erase' ? 'destination-out' : brush.mode === 'over' ? 'source-over' : 'destination-over';
   paint(context);
   let after = pixels(texture);
-  if (brush.mode === 'erase') {
-    protectInk(work, target, before, after);
+  const protectedInk = brush.mode === 'erase' && protectInk(work, target, before, after);
+  if (protectedInk) {
     context.putImageData(after, 0, 0);
   } else if (brush.covers) {
     after = hiddenSample(work, target.id, brush.covers, after);
@@ -174,7 +177,7 @@ export async function patch(work: Active, target: Layer, path: string, brush: Br
   if (!svgLayerBounds(after, 1)) throw new PatchIssue('这次修补会清空该图层。');
   if (before.data.every((v, i) => v === after.data[i]))
     throw new PatchIssue(
-      brush.mode === 'erase' && work.doc.generated && work.doc.kind === 'psd'
+      protectedInk
         ? '没有可以擦除的补笔或遮挡底色。原画中可见的笔触受保护。'
         : '这笔没有改变所选图层。请核对图层和笔触位置。',
     );

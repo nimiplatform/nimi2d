@@ -92,6 +92,7 @@ export const layout = `
       </div>
       <button id="split" hidden>把框选部分拆成新图层</button>
       <button id="findPaint" hidden>从原画找回细节</button>
+      <button id="trimPiece" aria-haspopup="dialog" hidden>修整静物</button>
       <nav class="segments" id="editTools">
         <button data-tool="bind">绑定</button>
         <button data-tool="shadeTool">调色</button>
@@ -261,7 +262,7 @@ export const layout = `
         <input type="range" id="pieceTime" step="1" min="0" aria-label="试放动作">
       </div>
     </div>
-    <small id="pieceKeys">拖动圈选，或沿边点选后闭合。在圈内再圈一块可镂空。方向键定位，空格落点，回车闭合。</small>
+    <small id="pieceKeys">拖动圈选，或沿边点选后闭合。<span id="pieceEffect"></span>方向键定位，空格落点，回车闭合。</small>
     <div class="row">
       <p role="status" id="pieceMessage"></p>
       <button value="cancel" autofocus>取消</button>

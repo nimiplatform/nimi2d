@@ -1,17 +1,39 @@
 import { addScenePiece } from './backdrop';
+import { patch } from './agent/patch';
 import type { Active } from './project';
-import { duration, sample, type Point } from './rig';
+import { duration, sample, type Layer, type Point, type Structure } from './rig';
 import { Stage, type Figure } from './stage';
 
 export type ScenePiece = { work: Active; contours: Point[][] };
 const line = (points: Point[]) => 'M' + points.map(([x, y]) => x + ' ' + y).join('L');
 
+export function canTrimPiece({ additions, bindings }: Structure, id: string) {
+  return !!additions.get(id)?.scenePiece && bindings.get(id)?.role === 'stationary';
+}
+
+// The eraser fills nonzero paths in document coordinates. Keep overlapping
+// outlines additive even if the artist traced them in opposite directions.
+export function eraseOutline(layer: Layer, contours: Point[][]) {
+  return contours
+    .map((points) => {
+      const area = points.reduce((a, [x, y], i) => {
+        const [u, v] = points[(i + 1) % points.length];
+        return a + x * v - y * u;
+      }, 0);
+      const placed = points.map(([x, y]): Point => [
+        layer.x + (x * layer.w) / layer.texture.width,
+        layer.y + (y * layer.h) / layer.texture.height,
+      ]);
+      return line(area < 0 ? placed.reverse() : placed) + 'Z';
+    })
+    .join(' ');
+}
+
 export async function chooseScenePiece(
   dialog: HTMLDialogElement,
   base: Active,
-  source: HTMLCanvasElement,
+  target: { source: HTMLCanvasElement; prior?: ScenePiece } | { erase: Figure['parts'][number] },
   ms: number,
-  prior?: ScenePiece,
 ): Promise<ScenePiece | undefined> {
   const at = <T extends HTMLElement = HTMLElement>(id: string) => dialog.querySelector<T>('#rig-piece' + id)!;
   const paper = at<HTMLCanvasElement>('Source'),
@@ -22,6 +44,14 @@ export async function chooseScenePiece(
     close = at<HTMLButtonElement>('Close'),
     solo = at<HTMLButtonElement>('Solo'),
     apply = at<HTMLButtonElement>('Apply');
+  const erase = 'erase' in target ? target.erase.layer : undefined;
+  const source = 'erase' in target ? target.erase.map : target.source;
+  const prior = 'erase' in target ? undefined : target.prior;
+  dialog.toggleAttribute('data-erase', !!erase);
+  at('Title').textContent = erase ? '修整静物 · ' + erase.name : '圈选静物';
+  at('Effect').textContent = erase ? '只擦除这一层中标红的笔触。' : '在圈内再圈一块可镂空。';
+  paper.setAttribute('aria-label', erase ? '圈出要从这一层擦掉的部分' : '在原画上圈选静物');
+  apply.textContent = erase ? '确认擦除' : '保留静物';
   const { width, height } = source;
   paper.width = width;
   paper.height = height;
@@ -37,7 +67,8 @@ export async function chooseScenePiece(
   let preview = prior?.work;
   let loaded: Figure | undefined;
   let request = 0;
-  const path = () => contours.map((points) => line(points) + 'Z').join(' ');
+  const path = () =>
+    erase ? eraseOutline(erase, contours) : contours.map((points) => line(points) + 'Z').join(' ');
   const scale = () => width / paper.getBoundingClientRect().width;
   const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]) / scale();
   function draw() {
@@ -52,7 +83,7 @@ export async function chooseScenePiece(
     stage.draw(
       sample(figure.structure.motion, time.valueAsNumber),
       undefined,
-      isolated ? figure.structure.order[0] : undefined,
+      isolated ? (erase?.id ?? figure.structure.order[0]) : undefined,
     );
     time.ariaValueText = time.value + ' 毫秒';
   }
@@ -60,8 +91,21 @@ export async function chooseScenePiece(
     const unit = scale();
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(source, 0, 0);
-    const bounds = new Path2D(path());
-    if (contours.length) {
+    const bounds = new Path2D();
+    if (erase) {
+      const sx = width / erase.w,
+        sy = height / erase.h;
+      bounds.addPath(new Path2D(path()), new DOMMatrix([sx, 0, 0, sy, -erase.x * sx, -erase.y * sy]));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-erase.x * sx, -erase.y * sy, base.page.w * sx, base.page.h * sy);
+      ctx.clip();
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = '#ff423fbd';
+      ctx.fill(bounds);
+      ctx.restore();
+    } else if (contours.length) {
+      bounds.addPath(new Path2D(path()));
       const outside = new Path2D(bounds);
       outside.rect(0, 0, width, height);
       ctx.fillStyle = '#080b11ac';
@@ -82,7 +126,7 @@ export async function chooseScenePiece(
     ctx.lineJoin = 'round';
     for (const [color, size] of [
       ['#101820', 3],
-      ['#9fffe6', 1.5],
+      [erase ? '#ff9d8c' : '#9fffe6', 1.5],
     ] as const) {
       ctx.strokeStyle = color;
       ctx.lineWidth = size * unit;
@@ -101,8 +145,14 @@ export async function chooseScenePiece(
     mark();
     try {
       if (contours.length) {
-        const proposed = await addScenePiece(base, source, name, path());
+        const proposed = erase
+          ? await patch(base, erase, path(), { mode: 'erase' })
+          : await addScenePiece(base, source, name, path());
         if (request !== token || !dialog.open) return;
+        if (erase) {
+          const issue = proposed.figure.issues.find((m) => !base.figure.issues.includes(m));
+          if (issue) throw new Error(issue);
+        }
         preview = proposed;
       }
       if (!preview) solo.setAttribute('aria-pressed', 'false');
@@ -113,7 +163,7 @@ export async function chooseScenePiece(
       preview = undefined;
       solo.setAttribute('aria-pressed', 'false');
       message.classList.add('warn');
-      message.textContent = error instanceof Error ? error.message : '这处暂时无法保留。请退回重新圈选。';
+      message.textContent = error instanceof Error ? error.message : '这处暂时无法修改。请退回重新圈选。';
       draw();
     }
     mark();
