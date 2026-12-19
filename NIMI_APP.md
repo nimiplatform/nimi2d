@@ -49,9 +49,11 @@ If hair or a prop completely covers one eye, the assistant can animate only the 
 
 In **分区和原画对照**, compare the original, the cut, and the restored strokes. The assistant can borrow texture from the same layer, recover erased strokes, or repair just the paint revealed by movement. If the cut lost a stroke between two layers, the assistant can trace it from the original and extend the paint under the foreground. During playback, check gaps between fingers, hair and cuffs and look for stray lines in copied textures. If a stationary prop has lost a detail, select it and choose **图层 → 从原画找回细节**. Pick only missing artwork and leave real openings clear. This requires the original image in its production record. It is unavailable when opening an NRIG file alone. The assistant can undo its latest local edit. Submitted drawings still count against the drawing limit.
 
-If the drawing service reports an input limit, check the remaining budget before continuing. A new partition can use a smaller reference. Fine details may be harder to separate. Studio still takes the paint from the original at full resolution. A new drawing can incur another charge.
+If the first partition is rejected for exceeding the input limit, the assistant may use a smaller reference for another drawing within the approved budget. Fine details may be harder to separate. Studio still takes the paint from the original at full resolution. A new drawing can incur another charge.
 
 From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Reviewing a saved take runs locally.
+
+If a pose depends on a piece of furniture or a prop, check the cut on its own. The assistant can bring back a missing support. You can also choose **圈选静物** under **动作** to trace just the part you want behind the character. Check the overlaps and openings before keeping the new layer.
 
 For a source with an opaque background, preview **原画背景** under **动作**. Studio fills hidden areas locally from nearby paint. Large movements may reveal blurred edges. Toggle it off to return to the transparent preview. Choose **打开带背景的工程** to keep the scene as a separate, stationary layer you can edit or undo.
 

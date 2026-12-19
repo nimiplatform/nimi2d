@@ -790,6 +790,79 @@ test('a confirmed partition input limit can only change a future reference, neve
   assert.ok(!writes.includes('submit') && !writes.includes('upload'));
 });
 
+test('the active director can decide on a smaller partition, with no duplicate request or extra budget', async () => {
+  for (const [maxDrawings, calls, paused, more] of [
+    [2, 1, false, true],
+    [2, 1, true, false],
+    [1, 1, false, false],
+    [2, 6, false, false],
+  ] as const) {
+    const { scope, writes, image } = scenario();
+    image.supportedOutputFormats = ['png'];
+    const choice = await describe(scope);
+    const job = await Production.start(
+      scope,
+      new File(['scene'], 'scene.png'),
+      '慢眨',
+      { director: { provider: 'test', revision: '1' }, illustrator: choice },
+      { maxCalls: 10, maxDrawings },
+      () => {},
+    );
+    await job.update({ calls });
+    Object.assign(scope.client.ai.scenarioJobs, {
+      async submit() {
+        writes.push('submit');
+        return {
+          job: {
+            ...failed,
+            reasonCode: 'ai-input-invalid',
+            diagnostic: {
+              layer: 'upstream_or_engine',
+              upstreamStatus: 400,
+              upstreamMessage:
+                'The input token count exceeds the maximum number of tokens allowed (8192); input token count: 8600.',
+            },
+          },
+        };
+      },
+    });
+    const plate = { width: 672, height: 896 } as HTMLCanvasElement;
+    const cut = productionTools(
+      job,
+      plate,
+      choice,
+      scope.signal,
+      () => {},
+      () => paused,
+    )
+      .snapshot()
+      .tools()
+      .find((t) => t.tool.name === 'separate_ink')!.tool;
+    const args = {
+      parts: [
+        { label: '衣', role: 'body', overlap: 10 },
+        { label: '脸', role: 'face', overlap: 3 },
+        { label: '发', role: 'hair', overlap: 4 },
+      ],
+      reason: '按图分层',
+    };
+    const output = await cut.execute(args, { taskId: 19 } as ToolExecutionApi, BACKGROUND_CONTEXT);
+    assert.ok(output.isError);
+    assert.equal(output.control?.terminate, !more);
+    if (more) assert.match(JSON.stringify(output.output), /half-size/);
+    const recovered = await Production.read(scope, job.current.id, () => {});
+    assert.equal(recovered.current.smallMap, true);
+    assert.equal(recovered.current.drawings, 1);
+    assert.equal(recovered.current.painting, undefined);
+    assert.equal(recovered.current.maxDrawings, maxDrawings);
+    assert.deepEqual(
+      writes.filter((x) => x === 'submit'),
+      ['submit'],
+    );
+    assert.ok(!JSON.stringify(output).includes('8600'));
+  }
+});
+
 test('a confirmed service failure ends the active tool and preserves its budget and prior take', async () => {
   const { scope, job, choice, page, writes, reopen, candidate } = await production();
   Object.assign(scope.client.ai.scenarioJobs, {

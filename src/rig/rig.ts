@@ -109,6 +109,7 @@ const redraw = z.strictObject({
   // An assistant proposal can move original ink between two sheets. Track
   // which one it came from until the author reviews or undoes that edit.
   outlineFrom: identifier.optional(),
+  scenePiece: z.literal(true).optional(),
   // The lower lip and the cavity of an already open smile share one jaw.
   jaw: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
@@ -394,6 +395,8 @@ export function structure(
           if (edit.jaw) jaw.add(edit.layer);
           else jaw.delete(edit.layer);
         }
+        if (edit.scenePiece && (edit.settings.role !== 'stationary' || edit.insert?.position !== 'back'))
+          throw new Error('取回的静物需要先作为独立图层放在角色身后。');
         if (edit.insert) {
           const anchor = order.indexOf(edit.insert.anchor);
           if (anchor < 0 || bindings.has(edit.layer)) throw new Error('补层的画序参照缺失或图层编号重复');

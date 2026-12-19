@@ -539,6 +539,33 @@ test('a proposed repair cannot pass off its own claims as confirmed progress', a
   assert.equal(available(job, 'patch_layer'), false);
 });
 
+test('a new scene piece needs the observed cut, clearance to edit it and a chance to review it', async () => {
+  const { job, choice, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  job.unbound = [];
+  const current = job.current.candidate!;
+  const trace = { name: '石阶', path: 'M1 2 H30 V45 Z', reason: '核对原图和人物的接触处' };
+  job.revealed = { digest: current.digest, masks: new Map(), areas: [] };
+  assert.equal(available(job, 'extract_prop'), false);
+  job.canExtractProp = true;
+  job.revealed.digest = 'different';
+  assert.equal(available(job, 'extract_prop'), false);
+  job.revealed.digest = current.digest;
+  await job.update({ calls: job.current.maxCalls - 4 });
+  assert.ok(available(job, 'extract_prop'));
+  const stale = await invoke(job, choice, 1, 'extract_prop', { ...trace, take: current.number + 1 });
+  assert.ok(stale.isError);
+  await job.update({ restoreOnly: true });
+  assert.equal(available(job, 'extract_prop'), false);
+  const restricted = await invoke(job, choice, 2, 'extract_prop', { ...trace, take: current.number });
+  assert.ok(restricted.isError);
+  await job.update({ restoreOnly: undefined, calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'extract_prop'), false);
+  assert.deepEqual(job.current.candidate, current);
+  assert.equal(job.paintReview, undefined);
+  assert.deepEqual(submits, []);
+});
+
 test('the assistant can preview only an observed repair edge on its current candidate', async () => {
   const { job, choice } = await session();
   await job.checkpoint(await candidate(), true);

@@ -116,8 +116,14 @@ export async function previewPaint(
   function texture(figure: Figure) {
     // Iris and highlight layers can share a rendered eye surface.
     const target = figure.page.layers.find((p) => p.id === layer);
-    if (!target) throw new Error('无法找到修补图层。');
     ctx.clearRect(0, 0, w, h);
+    if (!target) {
+      // The scene piece is a new layer. Its baseline is transparency,
+      // while the composite comparison must use the actual prior take.
+      if (figure === current && candidate.structure.additions.get(layer)?.scenePiece)
+        return ctx.getImageData(0, 0, w, h);
+      throw new Error('无法找到修补图层。');
+    }
     ctx.drawImage(target.texture, target.x, target.y, target.w, target.h);
     return ctx.getImageData(0, 0, w, h);
   }

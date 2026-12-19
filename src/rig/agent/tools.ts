@@ -13,6 +13,7 @@ import { irisComparison, reviewIrises } from '../iris-review';
 import { edit, pack, unpack } from '../document';
 import { type Active, revise, prepare, sourceReview } from '../project';
 import { makeRedraw } from '../redraw';
+import { addScenePiece } from '../backdrop';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { completeUnderlap, inspectUnderlap } from './underlap';
@@ -174,6 +175,9 @@ export function available(job: Production, name: string, choice?: Choice) {
       !!job.revealed?.masks.size
     );
   if (name === 'patch_layer') return remaining >= 4;
+  if (name === 'extract_prop')
+    return remaining >= 4 && r.candidate.fitted && job.canExtractProp &&
+      job.revealed?.digest === r.candidate.digest;
   if (name === 'repair_trail')
     return (
       remaining >= 4 &&
@@ -380,6 +384,28 @@ export function productionTools(
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ArtworkIssue && error.terminal && !error.invalidOutput) {
+        if (
+          error.inputLimit &&
+          job.current.status === 'working' &&
+          job.current.smallMap &&
+          !job.current.painting
+        ) {
+          progress('分区输入超限，正在评估缩小的参考图。');
+          return {
+            isError: true,
+            output: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  ...stepsRemaining(job),
+                  message:
+                    'The service rejected the partition because the input exceeded its limit. The attempt is counted. A fresh separate_ink plan can use a half-size reference within budget. Preserve composition and the original source coordinates. No new drawing has been made.',
+                }),
+              },
+            ],
+            control: { terminate: pause() },
+          };
+        }
         return {
           isError: true,
           output: [{ type: 'text', text: error.message }],
@@ -478,7 +504,7 @@ export function productionTools(
     name: 'separate_ink',
     replay: 'safe',
     description:
-      'Cut the actual source painting into editable body parts. A drawing call generates a false-colour region map. The visible ink always comes from the original. Best for highly textured characters. Supply 3..16 parts in back-to-front order. One face including eyes, lips, nose and brows, one main torso, hair and actual visible parts only. Separate sleeves from exposed hands and unique accessories or props. No background. The actual colour map and region keys will be returned for your review.',
+      'Cut the actual source painting into editable body parts. A drawing call generates a false-colour region map. The visible ink always comes from the original. Best for highly textured characters. Supply 3..16 parts in back-to-front order. One face including eyes, lips, nose and brows, one main torso, hair and actual visible parts only. Separate sleeves from hands. Include objects needed to support the pose. Keep unrelated scenery out. The actual colour map and region keys will be returned for your review.',
     parameters: obj({
       parts: arr(
         obj({
@@ -1154,7 +1180,7 @@ export function productionTools(
     );
     signal.throwIfAborted();
     if (!change && requireVisible) throw new ToolProblem('试放中未看到这笔修改，未保存。请检查图层和遮挡。');
-    const layer = part(base, id).name.slice(0, 64);
+    const layer = part(proposed, id).name.slice(0, 64);
     if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
     const { sample, ms, rest, motion } = change;
     const previewId = offerPatch(task, id, base, proposed, alsoChange);
@@ -1188,6 +1214,50 @@ export function productionTools(
           : 'Insufficient steps to apply and recheck. The original is intact. Report any unresolved defect.',
     };
   }
+  const prop = defineTool({
+    name: 'extract_prop',
+    description:
+      'Preview a missing stationary support as a new layer BEHIND the figure. Trace its actual silhouette in original unposed canvas pixels. Use closed SVG subpaths and even-odd holes. Include the part extending under the subject. Exclude the floor and unrelated scenery. Use keep_patch with the returned new layer and previewId only after checking both poses. The artist reviews the result.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      name: str({
+        minLength: 1,
+        maxLength: 60,
+        description: 'Short name of the object in the language of the artist.',
+      }),
+      path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+[Zz]$', maxLength: 3000 }),
+      reason,
+    }),
+    execute: ({ take: version, name, path }, api) =>
+      act(api.taskId, '对照原画里的静物', async () => {
+        const { candidate, maxCalls, calls, restoreOnly, eyesOnly, painting, partition, needsFace } =
+          job.current;
+        if (
+          !candidate?.fitted ||
+          candidate.number !== version ||
+          job.revealed?.digest !== candidate.digest ||
+          !job.canExtractProp ||
+          restoreOnly ||
+          eyesOnly ||
+          painting ||
+          partition ||
+          needsFace ||
+          job.unbound.length ||
+          maxCalls - calls < 3
+        )
+          throw new ToolProblem('先核对这一版的动作和原画，再选择要保留的静物。');
+        const base = await current();
+        job.paintReview = undefined;
+        let proposed;
+        try {
+          proposed = await addScenePiece(base, source, name, path);
+        } catch (error) {
+          throw new ToolProblem(error instanceof Error ? error.message : '请沿原画上的静物重新圈选。');
+        }
+        const layer = proposed.figure.structure.order[0];
+        return comparePatch(api.taskId, layer, base, proposed, true, '从原画取回静物');
+      }),
+  });
   const recover = defineTool({
     name: 'recover_original',
     description:
@@ -1601,6 +1671,7 @@ export function productionTools(
         split,
         paint,
         trail,
+        prop,
         recover,
         keep,
         hold,

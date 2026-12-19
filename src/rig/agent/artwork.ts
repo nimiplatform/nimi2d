@@ -49,7 +49,12 @@ export function pngPreview(source: HTMLCanvasElement) {
 
 // Direct submission, a recovered job and an explicit stop must all close
 // only their own request. Keep the last draft and the charged attempt count.
-export async function settleDrawingFailure(job: Production, requestId: string, error: unknown) {
+export async function settleDrawingFailure(
+  job: Production,
+  requestId: string,
+  error: unknown,
+  canReplan = false,
+) {
   const pending = job.current.painting;
   if (
     !pending ||
@@ -67,6 +72,9 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
         : '绘图服务未返回有效分层稿'
     : error.message;
   const tooLarge = pending.map && error.inputLimit;
+  const nextPlan = tooLarge && canReplan && !job.current.smallMap;
+  // Return the confirmed rejection to the assistant as an observation.
+  // Only a fresh decision may spend another drawing, never a lookup.
   await job.update({
     painting: undefined,
     ...(tooLarge
@@ -74,7 +82,11 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
         ? { failedDrawing: 'png' as const }
         : { smallMap: true as const }
       : {}),
-    ...(error.invalidOutput ? { failedDrawing: format } : { status: 'paused', result: label }),
+    ...(error.invalidOutput
+      ? { failedDrawing: format }
+      : nextPlan
+        ? {}
+        : { status: 'paused', result: label }),
     steps: [...job.current.steps, { task: pending.task, label, time: Date.now() }],
   });
   job.halted = '';
@@ -202,7 +214,19 @@ export async function draw(
       bytes = await drawing.result(scope, result.job, signal, progress, format);
     }
   } catch (err) {
-    if (id) await settleDrawingFailure(job, id, err);
+    if (id) {
+      const canReplan =
+        !pending &&
+        !signal.aborted &&
+        !current.candidate &&
+        !current.partition &&
+        !current.waiting &&
+        current.status === 'working' &&
+        choice.role === 'reference' &&
+        job.current.drawings < current.maxDrawings &&
+        current.maxCalls - current.calls > afterDrawing.png;
+      await settleDrawingFailure(job, id, err, canReplan);
+    }
     throw err;
   }
   signal.throwIfAborted();

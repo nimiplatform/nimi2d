@@ -28,6 +28,7 @@ export const layout = `
 <section class="stage-area">
   <div class="row view-tools">
     <button id="backdrop" aria-pressed="false" hidden>原画背景</button>
+    <button id="scenePiece" aria-pressed="false" hidden>圈选静物</button>
     <select id="focus" aria-label="查看部位"><option value="all">全身</option><option value="page">原画幅</option><option value="face">面部</option><option value="chest">肩袖</option></select>
     <label><input id="original" type="checkbox"/>原稿</label>
     <label><input id="wire" type="checkbox"/>网格</label>
@@ -201,7 +202,10 @@ export const layout = `
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>
     <button id="adopt" class="primary" hidden>打开候选工程</button>
-    <small id="sceneNote" hidden>背景会单独成层。被挡住的部分在本机补齐，请检查动作边缘。打开工程后可撤销。</small>
+    <small id="sceneNote" hidden>
+      <span id="backdropNote">背景会单独成层。被挡住的部分在本机补齐，请检查动作边缘。打开工程后可撤销。</span>
+      <span id="pieceNote" hidden>静物单独成层。被挡住的部分在本机补齐，打开工程后可撤销。 <button id="pieceEdit" aria-haspopup="dialog">重选静物</button></span>
+    </small>
     <button id="resume" hidden>继续制作</button>
     <button id="underpaint" hidden>检查并补画遮挡处</button>
     <details id="jobDetails" hidden><summary>查看诊断</summary>
@@ -238,6 +242,33 @@ export const layout = `
     </details>
   </div>
 </aside>
+<dialog id="pieceDialog" aria-labelledby="rig-pieceTitle">
+  <form method="dialog">
+    <h2 id="pieceTitle">圈选静物</h2>
+    <div class="piece-panes">
+      <div class="piece-view">
+        <canvas id="pieceSource" tabindex="0" aria-label="在原画上圈选静物" aria-describedby="rig-pieceKeys"></canvas>
+      </div>
+      <div class="piece-view">
+        <canvas id="pieceView" aria-label="静物和角色预览"></canvas>
+      </div>
+      <div class="row">
+        <button type="button" id="pieceBack" disabled>退一步</button>
+        <button type="button" id="pieceClose" disabled>闭合轮廓</button>
+      </div>
+      <div class="row">
+        <button type="button" id="pieceSolo" aria-pressed="false" disabled>只看静物</button>
+        <input type="range" id="pieceTime" step="1" min="0" aria-label="试放动作">
+      </div>
+    </div>
+    <small id="pieceKeys">拖动圈选，或沿边点选后闭合。在圈内再圈一块可镂空。方向键定位，空格落点，回车闭合。</small>
+    <div class="row">
+      <p role="status" id="pieceMessage"></p>
+      <button value="cancel" autofocus>取消</button>
+      <button value="apply" class="primary" id="pieceApply" disabled>保留静物</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="irisDialog" aria-labelledby="rig-irisTitle">
   <form method="dialog">
     <div class="iris-pick">

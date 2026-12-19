@@ -57,6 +57,7 @@ import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
 import { chooseIris, extractedEye } from './iris-editor';
 import { chooseTrail } from './seam-editor';
+import { chooseScenePiece, type ScenePiece } from './scene-editor';
 import { canHold } from './grip-options';
 import './style.css';
 
@@ -199,14 +200,25 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   // editor. Previewing a production never makes it the editable document.
   let reviewing: Figure | undefined;
   const backdrop = button('backdrop');
+  const scenePiece = button('scenePiece');
+  const pieceDialog = el<HTMLDialogElement>('pieceDialog');
   let withScene: Active | undefined;
-  const selectedTake = () => (withScene && reviewing === withScene.figure ? withScene : candidate);
+  let piece: ScenePiece | undefined;
+  const selectedTake = () => {
+    if (withScene && reviewing === withScene.figure) return withScene;
+    if (piece && reviewing === piece.work.figure) return piece.work;
+    return candidate;
+  };
   function endMotionReview() {
     if (!reviewing) return;
     if (playing) seek(timeline.valueAsNumber);
     reviewing = undefined;
     withScene = undefined;
-    backdrop.hidden = true;
+    pieceDialog.close('cancel');
+    piece = undefined;
+    backdrop.hidden = scenePiece.hidden = true;
+    scenePiece.textContent = '圈选静物';
+    scenePiece.setAttribute('aria-pressed', 'false');
     backdrop.setAttribute('aria-pressed', 'false');
     button('adopt').textContent = '打开候选工程';
     el('sceneNote').hidden = true;
@@ -1676,6 +1688,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       cancelSample();
       fringe.close('keep');
       restoreInk.close('cancel');
+      pieceDialog.close('cancel');
       trailDialog.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');
@@ -2240,7 +2253,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!current && work && reference && r?.candidate?.fitted && !r.needsFace && !r.partition) {
       stage ??= new Stage(viewport);
       reviewing = work.figure;
-      backdrop.hidden = hasBackdrop(work);
+      backdrop.hidden = scenePiece.hidden = hasBackdrop(work);
       select('focus').value = 'all';
       timeline.valueAsNumber = 0;
       button('play').disabled = false;
@@ -2479,6 +2492,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           : ''),
     );
     if (
+      !seed &&
+      !prior?.smallMap &&
+      !prior?.candidate &&
+      !prior?.partition &&
+      !prior?.painting &&
+      remaining > 1 &&
+      decisions > afterDrawing.png + 1 &&
+      verified.illustrator.role === 'reference' &&
+      verified.illustrator.formats.includes('png')
+    )
+      note('分区输入超限时，助手可在上述额度内用较小副本再画一次。');
+    if (
       prior &&
       !seed &&
       !prior.waiting &&
@@ -2708,33 +2733,59 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         rawFormat === 'png' ? 'parts.png' : rawFormat === 'patch' ? 'underpaint.png' : 'artwork.svg.txt',
       );
   };
-  backdrop.onclick = () =>
+  function showScene(target: Active) {
+    reviewing = target.figure;
+    const whole = target === withScene,
+      cut = target === piece?.work;
+    backdrop.setAttribute('aria-pressed', String(whole));
+    scenePiece.setAttribute('aria-pressed', String(cut));
+    scenePiece.textContent = piece ? '所选静物' : '圈选静物';
+    button('adopt').textContent = whole ? '打开带背景的工程' : cut ? '打开带静物的工程' : '打开候选工程';
+    el('sceneNote').hidden = !whole && !cut;
+    el('backdropNote').hidden = !whole;
+    el('pieceNote').hidden = !cut;
+    if (!viewport.hidden) draw();
+  }
+  function toggleScene(mode: 'backdrop' | 'piece' | 'edit') {
     void run(async () => {
       const base = candidate;
       const source = base && artwork.get(base.original);
       if (!base || !source || !reviewing || current || jobAbort) return;
-      const enable = reviewing === base.figure;
-      if (enable && !withScene) {
-        backdrop.disabled = true;
-        backdrop.textContent = '补全背景中…';
-        button('adopt').disabled = true;
-        try {
-          const image = await decodeCanvas(await source());
-          if (candidate !== base || !reviewing || lifetime.signal.aborted) return;
+      const cached = mode === 'backdrop' ? withScene : piece?.work;
+      if (cached && mode !== 'edit') return showScene(reviewing === cached.figure ? base : cached);
+      const here = () =>
+        candidate === base && reviewing && !current && !jobAbort && !root.hidden && !lifetime.signal.aborted;
+      backdrop.disabled = scenePiece.disabled = button('adopt').disabled = true;
+      if (mode === 'backdrop') backdrop.textContent = '补全背景中…';
+      else if (playing) seek(timeline.valueAsNumber);
+      try {
+        const place = epoch;
+        const image = await decodeCanvas(await source());
+        if (!here()) return;
+        if (mode === 'backdrop') {
           const next = await addBackdrop(base, image);
-          if (candidate !== base || !reviewing || lifetime.signal.aborted) return;
+          if (!here()) return;
           withScene = next;
-        } finally {
-          backdrop.disabled = button('adopt').disabled = false;
-          backdrop.textContent = '原画背景';
+          showScene(next);
+        } else {
+          if (epoch !== place || (viewport.hidden && mode !== 'edit')) return;
+          const selected = await chooseScenePiece(pieceDialog, base, image, timeline.valueAsNumber, piece);
+          if (!selected || !here()) return;
+          piece = selected;
+          showScene(piece.work);
+          if (viewport.hidden) showFrames('motionView');
         }
+      } finally {
+        backdrop.disabled = scenePiece.disabled = button('adopt').disabled = false;
+        backdrop.textContent = '原画背景';
+        if (here() && document.activeElement === document.body)
+          (mode === 'backdrop' ? backdrop : scenePiece).focus({ preventScroll: true });
       }
-      reviewing = enable ? withScene!.figure : base.figure;
-      backdrop.setAttribute('aria-pressed', String(enable));
-      button('adopt').textContent = enable ? '打开带背景的工程' : '打开候选工程';
-      el('sceneNote').hidden = !enable;
-      if (!viewport.hidden) draw();
     });
+  }
+  backdrop.onclick = () => toggleScene('backdrop');
+  scenePiece.onclick = () => toggleScene('piece');
+  button('pieceEdit').onclick = () => toggleScene('edit');
   button('adopt').onclick = () =>
     void run(async () => {
       const target = selectedTake();
@@ -2770,6 +2821,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       window.clearInterval(timer);
       fringe.close('keep');
       restoreInk.close('cancel');
+      pieceDialog.close('cancel');
       trailDialog.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');

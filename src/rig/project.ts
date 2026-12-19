@@ -33,7 +33,10 @@ export function sourceReview(work: Active) {
   if (work.figure.parts.some(({ joint, layer }) => joint.role === 'white' && paintedEye(work, layer.id)))
     notes.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
   for (const edit of operations(work.doc.past)) {
-    if (edit.kind !== 'redraw' || !edit.outlineFrom) continue;
+    if (edit.kind !== 'redraw') continue;
+    if (edit.scenePiece)
+      notes.push('已从原画圈出「' + edit.sourceName + '」。请检查接触位置、空隙和被遮住的边缘。');
+    if (!edit.outlineFrom) continue;
     const base = work.page.layers.find((p) => p.id === edit.outlineFrom);
     if (base)
       notes.push(

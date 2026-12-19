@@ -188,7 +188,12 @@ export class Production {
     return !!covered && this.canStudyCover && this.eyeCovers.some((l) => l.id === covered.layer);
   }
   canGrip = false;
+  canExtractProp = false;
   inspect(work: Active) {
+    this.canExtractProp =
+      work.doc.kind === 'psd' &&
+      work.doc.generated === true &&
+      (!!this.reviewedCrop(work) || work.figure.parts.some((p) => p.joint.role === 'stationary'));
     this.closedAtRest = !!work.figure.structure.motion.closedAtRest;
     // These are choices for inspection only. A bounding box cannot prove
     // that the eye stays under opaque paint in the exported motion.

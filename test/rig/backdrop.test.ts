@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addBackdrop, hasBackdrop } from '../../src/rig/backdrop';
+import { addBackdrop, addScenePiece, hasBackdrop } from '../../src/rig/backdrop';
 import { edit, start } from '../../src/rig/document';
 import { buildRevision } from '../../src/rig/project';
 import { type Layer, type Redraw, structure } from '../../src/rig/rig';
@@ -144,4 +144,88 @@ test('extend real background colour over the original cut without repainting vis
   } finally {
     Reflect.deleteProperty(globalThis, 'document');
   }
+});
+
+// Supply the rasterized selection at the Node canvas boundary. Capture the
+// crop before encoding. The native SVG parser and PNG round trip run in Chromium.
+test('a clipped support borrows paint only from its own visible islands and keeps holes clear', async (t) => {
+  const work = await sample();
+  const seat = [170, 67, 42, 255],
+    slat = [11, 144, 23, 255];
+  const belongs = (x: number, y: number) =>
+    (y >= 3 && y < 15 && x >= 12 && x < 20) || (y >= 14 && x >= 8 && x < 24);
+  const area = (x: number, y: number) =>
+    x >= 2 && x < 29 && ((y >= 6 && y < 9) || (y >= 16 && y < 21)) && !(x === 4 && y === 18);
+  const source = tile(32, 24, (x, y) => (belongs(x, y) ? ink : area(x, y) ? (y < 10 ? slat : seat) : paper));
+  const before = source.data.slice();
+  const hand = 'M2 6h27v3H2Z M2 16h27v5H2Z M4 18h1v1H4Z';
+  let selected = area;
+  const stop = new Error('end at PNG capture');
+  let capture: ImageData | undefined,
+    bounds: number[] = [];
+  const fake = (key: string, value: unknown) => {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, key, prior);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  };
+  fake('CSS', { supports: () => true });
+  fake('Path2D', class {});
+  fake('document', {
+    createElement() {
+      const frame = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fill: (_path: unknown, rule: string) => assert.equal(rule, 'evenodd'),
+          getImageData: () =>
+            tile(32, 24, (x, y) => [0, 0, 0, selected(x, y) ? 255 : 0])
+              .texture.getContext('2d')!
+              .getImageData(0, 0, 32, 24),
+          putImageData: (image: ImageData, x: number, y: number) => {
+            capture = image;
+            bounds = [-x, -y, frame.width, frame.height];
+          },
+        }),
+        toDataURL() {
+          throw stop;
+        },
+      };
+      return frame;
+    },
+  });
+  const run = () => addScenePiece(work, source.texture, '座椅', hand);
+  await assert.rejects(run, stop);
+  assert.ok(capture);
+  assert.deepEqual(bounds, [2, 6, 27, 15]);
+  for (let i = 0; i < 32 * 24; i++) {
+    const x = i % 32,
+      y = Math.floor(i / 32);
+    const expected = area(x, y) ? (y < 10 ? slat : seat) : [0, 0, 0, 0];
+    assert.deepEqual(Array.from(capture.data.subarray(4 * i, 4 * i + 4)), expected);
+  }
+  selected = () => true;
+  await assert.rejects(run, /整幅原画/);
+  selected = (x, y) => x >= 13 && x <= 16 && y >= 4 && y <= 8;
+  await assert.rejects(run, /挡住/);
+  selected = (x, y) => area(x, y) || (x < 3 && y < 2);
+  await assert.rejects(run, /未接触/);
+  selected = (x, y) => x >= 8 && x < 12 && y >= 6 && y < 9;
+  await assert.rejects(run, stop);
+  selected = () => false;
+  await assert.rejects(run, /可见/);
+  assert.deepEqual(source.data, before);
+  assert.equal(work.doc.past.length, 0);
+});
+
+test('each scene contour must close and belong to this artwork', async () => {
+  const work = await sample(),
+    source = tile(32, 24, () => paper).texture;
+  for (const path of ['', 'M0 0 L2 1', 'M0 0H9M2 2V4Z', 'M0 0H9Z X8Z', 'M0 0Z M4 4H5']) {
+    await assert.rejects(addScenePiece(work, source, '椅面', path), /闭合/);
+  }
+  await assert.rejects(addScenePiece(work, source, ' ', 'M0 0H8V3Z'), /名称/);
+  await assert.rejects(addScenePiece(work, tile(33, 24, () => paper).texture, '椅面', 'M0 0H8V3Z'), /画幅/);
 });
