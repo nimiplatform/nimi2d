@@ -1,0 +1,208 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
+import { initializeCanvas } from 'ag-psd';
+import { sha256 } from '../../src/glb';
+import { pixels } from '../../src/rig/artwork';
+import { pack, unpack } from '../../src/rig/document';
+import { prepare, revise } from '../../src/rig/project';
+import { partition, readMap } from '../../src/rig/agent/partition';
+import { cutRecipe, previewCut } from '../../src/rig/agent/repair-cut';
+
+// Node has no canvas. Keep the actual pixel buffers, PSD codec and project
+// archive, and supply the decoded colour map at the Image boundary.
+const w = 220,
+  h = 195;
+const bitmap = (width: number, height: number) =>
+  ({ width, height, data: new Uint8ClampedArray(width * height * 4) }) as ImageData;
+class Sheet {
+  width = 0;
+  height = 0;
+  image?: ImageData;
+  tiles: ImageData[] = [];
+  getContext() {
+    const put = (value: ImageData) => {
+      this.image = value;
+    };
+    return {
+      createImageData: bitmap,
+      getImageData: () => this.image!,
+      putImageData: put,
+      drawImage: (src: Sheet) => {
+        if (src.image) {
+          this.tiles.push(src.image);
+          put(src.image);
+        }
+      },
+      fillRect() {},
+      fillText() {},
+    };
+  }
+}
+function canvas(width = 0, height = 0) {
+  return Object.assign(new Sheet(), { width, height }) as unknown as HTMLCanvasElement;
+}
+test.before(() => {
+  initializeCanvas(canvas, bitmap);
+  Object.assign(globalThis, {
+    document: { createElement: () => canvas() },
+    ImageData: class {
+      constructor(
+        public data: Uint8ClampedArray,
+        public width: number,
+        public height: number,
+      ) {}
+    },
+    Image: class extends Sheet {
+      naturalWidth = w;
+      naturalHeight = h;
+      src = '';
+      async decode() {
+        this.image = new ImageData(
+          new Uint8ClampedArray(await resolveObjectURL(this.src)!.arrayBuffer()),
+          w,
+          h,
+        );
+      }
+    },
+  });
+});
+test.after(() => {
+  for (const key of ['Image', 'ImageData', 'document']) Reflect.deleteProperty(globalThis, key);
+});
+
+async function picture(extra = false) {
+  const source = canvas(w, h),
+    raw = bitmap(w, h),
+    map = bitmap(w, h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const p = 4 * (y * w + x);
+      const face = x >= 50 && x < 170 && y >= 40 && y < 130;
+      const body = x >= 35 && x < 180 && y >= 130 && y < 183;
+      const hair = x >= 48 && x < 173 && y >= 20 && y < 40;
+      const eye = (x - 76) ** 2 + (y - 57) ** 2 <= 36;
+      const gap = (x >= 74 && x < 79 && y >= 55 && y < 60) || (x >= 130 && x < 135 && y >= 80 && y < 85);
+      const paper = y < 49 ? [64, 96, 76] : x < 110 ? [69, 177, 147] : [233, 216, 188];
+      const colour = face
+        ? eye
+          ? [25, 46, 66]
+          : [166, 132, 184]
+        : hair
+          ? [101, 61, 17]
+          : body
+            ? [79, 37, 159]
+            : paper;
+      raw.data.set([...colour, 255], p);
+      map.data.set([face && !gap ? 255 : 0, hair ? 255 : 0, body ? 255 : 0, 255], p);
+    }
+  source.getContext('2d')!.putImageData(raw, 0, 0);
+  if (extra) {
+    // One unassigned fleck inside the first selection and a previously
+    // approved restoration on a separate layer.
+    map.data[4 * (75 + 56 * w)] = 255;
+    for (let y = 28; y < 34; y++) for (let x = 67; x < 73; x++) map.data[4 * (y * w + x) + 1] = 0;
+  }
+  const bytes = new Uint8Array(map.data);
+  const plate = await readMap(source, bytes);
+  const id = (x: number, y: number) => plate.labels[y * w + x];
+  const parts = [
+    { label: 'coat', role: 'body', region: id(100, 150), overlap: 0 },
+    { label: 'portrait', role: 'face', region: id(104, 94), overlap: 0 },
+    { label: 'hair', role: 'hair', region: id(110, 32), overlap: 0 },
+  ] as const;
+  const recipe = cutRecipe.parse({
+    request: crypto.randomUUID(),
+    digest: await sha256(bytes),
+    parts,
+    acceptCrop: plate.crop,
+    ...(extra && { sceneIds: [1], restore: [parts[2].region] }),
+  });
+  const { acceptCrop, sceneIds, restore } = recipe;
+  const work = await partition(source, bytes, recipe.parts, 'Portrait', { acceptCrop, sceneIds, restore });
+  const iris = { region: parts[1].region, polygon: [73, 54, 80, 54, 80, 61, 73, 61] };
+  const cheek = { region: parts[1].region, polygon: [129, 79, 136, 79, 136, 86, 129, 86] };
+  return { source, bytes, recipe, work, iris, cheek, raw };
+}
+
+test('replay keeps a numbered background exclusion and another layer’s approved repair', async () => {
+  const { source, bytes, recipe, work, iris, cheek } = await picture(true);
+  const first = await previewCut(work, source, bytes, recipe, iris);
+  const second = await previewCut(first.work, source, bytes, first.recipe, cheek);
+  const [, face, hair] = second.work.page.layers;
+  const alpha = (l: typeof face, x: number, y: number) =>
+    pixels(l.texture).data[4 * ((y - l.y) * l.w + x - l.x) + 3];
+  assert.ok(first.pixels > 0 && second.pixels > 0);
+  assert.equal(alpha(face, 75, 56), 0);
+  assert.equal(alpha(hair, 69, 31), 255);
+  assert.deepEqual(second.recipe.sceneIds, [1]);
+  await assert.rejects(previewCut(work, source, bytes, { ...recipe, restore: [] }, iris));
+});
+
+test('a detached stroke assigned to the face stays visible in both previews', async () => {
+  const { source, bytes, recipe, iris } = await picture(true);
+  recipe.sceneIds = undefined;
+  recipe.parts[1].detachedIds = [1];
+  const work = await partition(source, bytes, recipe.parts, 'Portrait', { restore: recipe.restore });
+  const next = await previewCut(work, source, bytes, recipe, iris);
+  const tiles = (next.board as unknown as Sheet).tiles;
+  const face = work.page.layers[1];
+  const alpha = pixels(face.texture).data[4 * ((56 - face.y) * face.w + 75 - face.x) + 3];
+  assert.ok(alpha > 0);
+  assert.equal(tiles.length, 4);
+  for (const tile of tiles.slice(1)) assert.equal(tile.data[4 * (75 + 56 * w) + 3], alpha);
+});
+
+test('a face patch creates a separate PSD and keeps the earlier choice when replayed after reopening', async () => {
+  const { source, bytes, recipe, work, iris, cheek, raw } = await picture();
+  const snapshot = pack(work);
+  const candidate = await previewCut(work, source, bytes, recipe, iris);
+  assert.ok(candidate.pixels > 0);
+  assert.notEqual(candidate.work.doc.id, work.doc.id);
+  assert.notEqual(candidate.work.doc.original, work.doc.original);
+  assert.deepEqual(pack(work), snapshot);
+  assert.equal(recipe.patches, undefined);
+  const actual = await prepare(await unpack(pack(candidate.work)));
+  const saved = cutRecipe.parse(JSON.parse(JSON.stringify(candidate.recipe)));
+  const second = await previewCut(actual, source, bytes, saved, cheek);
+  assert.deepEqual(second.recipe.patches, [iris, cheek]);
+  for (const [index, part] of work.page.layers.entries()) {
+    const a = pixels(part.texture).data,
+      b = pixels(actual.page.layers[index].texture).data;
+    const c = pixels(second.work.page.layers[index].texture).data;
+    let first = 0,
+      next = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      const x = part.x + ((i / 4) % part.w),
+        y = part.y + Math.floor(i / 4 / part.w);
+      const changed = (u: Uint8ClampedArray, v: Uint8ClampedArray) =>
+        u[i] !== v[i] || u[i + 1] !== v[i + 1] || u[i + 2] !== v[i + 2] || u[i + 3] !== v[i + 3];
+      if (changed(a, b)) {
+        first++;
+        assert.ok(index === 1 && x >= 73 && x < 80 && y >= 54 && y < 61);
+      }
+      if (changed(b, c)) {
+        next++;
+        assert.ok(index === 1 && x >= 129 && x < 136 && y >= 79 && y < 86);
+      }
+      if (changed(a, c))
+        assert.deepEqual(c.slice(i, i + 4), raw.data.slice(4 * (x + w * y), 4 * (x + w * y) + 4));
+    }
+    assert.equal(first, index === 1 ? candidate.pixels : 0);
+    assert.equal(next, index === 1 ? second.pixels : 0);
+  }
+});
+
+test('a different map, another part, a stale choice or an edited candidate cannot replace the base', async () => {
+  const { source, bytes, recipe, work, iris, cheek } = await picture();
+  const copy = bytes.slice();
+  copy[0] ^= 1;
+  await assert.rejects(previewCut(work, source, copy, recipe, iris));
+  await assert.rejects(previewCut(work, source, bytes, recipe, { ...iris, region: recipe.parts[0].region! }));
+  await assert.rejects(previewCut(work, source, bytes, { ...recipe, acceptCrop: !recipe.acceptCrop }, iris));
+  await assert.rejects(previewCut(work, source, bytes, { ...recipe, patches: [cheek] }, iris));
+  const edited = await revise(work, [
+    { kind: 'motion', motion: { ...work.figure.structure.motion, turn: 0 } },
+  ]);
+  await assert.rejects(previewCut(edited, source, bytes, recipe, iris));
+});

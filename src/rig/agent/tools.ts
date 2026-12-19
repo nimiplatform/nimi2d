@@ -14,7 +14,16 @@ import { edit } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
 import { addScenePiece } from '../backdrop';
-import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes, maxFlexPins, unbound as needsBinding } from '../rig';
+import {
+  type Operation,
+  type Point,
+  roles,
+  type Role,
+  supportsSide,
+  eyeTimes,
+  maxFlexPins,
+  unbound as needsBinding,
+} from '../rig';
 import { takeChecks, tryDelivery } from './assessment';
 import { compareDelivery } from './take-comparison';
 import { breezeSites, canBreeze } from '../breeze';
@@ -49,6 +58,8 @@ import { previewPaint } from './paint-preview';
 import { gazeStudy } from './gaze-study';
 import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
+import { eyeEvidence } from './eye-evidence';
+import { previewCut, type CutRecipe } from './repair-cut';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
 import { dimensions, recommendPlacement } from './registration';
@@ -76,8 +87,10 @@ function matchesIllustrator(job: Production, choice: Choice) {
 
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
-  if (r.editBase && ['draw_layers','separate_ink','fit_source','assign_regions'].includes(name)) return false;
-  if (drawingTools.has(name) && (!r.illustrator || (choice && !matchesIllustrator(job, choice)))) return false;
+  if (r.editBase && ['draw_layers', 'separate_ink', 'fit_source', 'assign_regions'].includes(name))
+    return false;
+  if (drawingTools.has(name) && (!r.illustrator || (choice && !matchesIllustrator(job, choice))))
+    return false;
   const remaining = r.maxCalls - r.calls;
   if (r.partition) {
     if (name === 'assign_regions') return true;
@@ -95,7 +108,15 @@ export function available(job: Production, name: string, choice?: Choice) {
       !!choice?.formats.includes('png')
     );
   }
-  if (name === 'assign_regions' || name === 'inspect_ink') return false;
+  if (name === 'assign_regions') return false;
+  if (name === 'inspect_ink') return !!facePlate(job) && remaining >= 5;
+  if (r.needsFace && name === 'keep_patch')
+    return (
+      !!job.paintReview?.cut &&
+      !!facePlate(job) &&
+      job.paintReview.task === r.steps.at(-1)?.task &&
+      remaining >= 4
+    );
   if (r.candidate && remaining === 1) return name === 'finish_take';
   if (remaining === 2 && r.candidate?.fitted && !r.needsFace && !job.unbound.length) {
     const inspect = r.checked === r.candidate.number ? 'view_motion' : 'check_face';
@@ -114,7 +135,8 @@ export function available(job: Production, name: string, choice?: Choice) {
       remaining > afterDrawing.eyes &&
       r.drawings < r.maxDrawings
     );
-  if (name === 'undo_edit') return !!r.candidate && !!r.undoable && !r.painting && !r.opening && remaining >= 3;
+  if (name === 'undo_edit')
+    return !!r.candidate && !!r.undoable && !r.painting && !r.opening && remaining >= 3;
   if (r.eyesOnly) {
     if (r.needsFace) return name === 'finish_take' || (name === 'mark_features' && !!r.opening);
     return (
@@ -208,8 +230,12 @@ export function available(job: Production, name: string, choice?: Choice) {
     return remaining >= 4 && !r.guide && r.candidate.fitted && job.revealed?.digest === r.candidate.digest;
   if (name === 'patch_layer') return remaining >= 4;
   if (name === 'extract_prop')
-    return remaining >= 4 && r.candidate.fitted && job.canExtractProp &&
-      job.revealed?.digest === r.candidate.digest;
+    return (
+      remaining >= 4 &&
+      r.candidate.fitted &&
+      job.canExtractProp &&
+      job.revealed?.digest === r.candidate.digest
+    );
   if (name === 'repair_trail')
     return (
       remaining >= 4 &&
@@ -226,6 +252,25 @@ export function available(job: Production, name: string, choice?: Choice) {
   return true;
 }
 
+// Only an unfinished initial separation can change the backing PSD.
+// An edit request, paid opening or local change keeps its exact original.
+function facePlate(job: Production) {
+  const r = job.current;
+  if (
+    !r.needsFace ||
+    !r.cut ||
+    r.partition ||
+    r.opening ||
+    r.painting ||
+    r.editBase ||
+    r.eyesOnly ||
+    r.restoreOnly ||
+    r.undoable ||
+    !r.candidate?.fitted
+  )
+    return;
+  return r.cut.parts.find((p) => p.role === 'face')?.region ? r.cut : undefined;
+}
 class ToolProblem extends Error {}
 
 export function edgeOptions(job: Production, work: Active, source: HTMLCanvasElement) {
@@ -324,8 +369,7 @@ export function productionTools(
     return !!illustrator && job.current.maxDrawings > 0 && matchesIllustrator(job, illustrator);
   }
   function drawingChoice(name: string) {
-    if (!illustrator || !authorized(name))
-      throw new ToolProblem('本次没有授权用这个模型绘图。');
+    if (!illustrator || !authorized(name)) throw new ToolProblem('本次没有授权用这个模型绘图。');
     return illustrator;
   }
   let take: Active | undefined;
@@ -479,7 +523,10 @@ export function productionTools(
       const message =
         error instanceof ArtworkIssue && error.invalidOutput
           ? 'The drawing service returned a confirmed invalid output. Do not retry the same drawing. A different tool is possible within your remaining budget.'
-          : error instanceof ToolProblem || error instanceof CutIssue || error instanceof PatchIssue || error instanceof LockedCurve
+          : error instanceof ToolProblem ||
+              error instanceof CutIssue ||
+              error instanceof PatchIssue ||
+              error instanceof LockedCurve
             ? error.message
             : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
       if (!job.current.steps.some((s) => s.task === task))
@@ -585,15 +632,23 @@ export function productionTools(
       act(api.taskId, reason, async () => {
         if (job.current.steps.some((s) => s.task === api.taskId))
           return job.current.partition ? palette() : summary('all');
-        if(job.current.partition && job.mapReview?.onlyDetached)
-          throw new ToolProblem('Use the existing map. Choose an owner or scenery for each D group before ordering another drawing.');
+        if (job.current.partition && job.mapReview?.onlyDetached)
+          throw new ToolProblem(
+            'Use the existing map. Choose an owner or scenery for each D group before ordering another drawing.',
+          );
         const plan = planSchema.safeParse(parts);
         if (!plan.success)
           throw new ToolProblem(
             'Specify a single visible face and a torso role body. Use a unique label for each moving piece.',
           );
-        const drawing = await draw(job, api.taskId, source, drawingChoice('separate_ink'), plan.data, signal, (text) =>
-          progress(text + ' ' + reason),
+        const drawing = await draw(
+          job,
+          api.taskId,
+          source,
+          drawingChoice('separate_ink'),
+          plan.data,
+          signal,
+          (text) => progress(text + ' ' + reason),
         );
         await completeDrawing(job, source, drawing, reason);
         if (job.current.partition !== drawing.id)
@@ -618,6 +673,7 @@ export function productionTools(
         task: number;
         plate: NonNullable<Production['mapReview']>;
         patch: ReturnType<typeof inspectInk>['patch'];
+        selection: { region: number; polygon: number[] };
         restore?: number[];
       }
     | undefined;
@@ -625,7 +681,7 @@ export function productionTools(
     name: 'inspect_ink',
     replay: 'safe',
     description:
-      'Magnify a local loss BEFORE assigning the map. Select a single material within one region, e.g. missing eyebrow and eye. Include all restore rows you intend to keep. Compare the additional original strokes with the actual cut. No drawing or edit.',
+      'Preview lost original ink on the map or, when prompted by missing eye paint, on the unfinished face. On the map include the intended restore rows. On the face omit restore and keep the existing cut. No drawing charge.',
     parameters: obj({
       region: int({ minimum: 1, maximum: 16 }),
       polygon: arr(int({ minimum: 0 }), {
@@ -640,6 +696,26 @@ export function productionTools(
     execute: ({ region, polygon, restore, reason }, api) =>
       act(api.taskId, reason, async () => {
         inkPreview = undefined;
+        const cut = facePlate(job);
+        if (!job.current.partition) {
+          if (!cut || restore || job.current.maxCalls - job.current.calls < 4)
+            throw new ToolProblem('This candidate cannot change the original face cut.');
+          const base = await current();
+          job.paintReview = undefined;
+          const bytes = await mapBytes(job, cut.request);
+          const proposed = await previewCut(base, source, bytes, cut, { region, polygon });
+          const layer = base.figure.parts.find((p) => p.joint.role === 'face')!.layer.id;
+          const sample = new Uint8Array(await (await encodePNG(proposed.board)).arrayBuffer());
+          signal.throwIfAborted();
+          job.paintReview = { layer, task: api.taskId, base, proposed: proposed.work, cut: proposed.recipe };
+          show?.(sample, '脸部笔触对照');
+          return {
+            sample,
+            text: { layer, previewId: api.taskId, changedPixels: proposed.pixels, applied: false },
+            preview:
+              'Compare original and cut above, restored face and footprint below. Only if faithful use keep_patch next, then mark the visible eyes and lips again.',
+          };
+        }
         const review = job.mapReview;
         const bytes = await mapBytes(job);
         if (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
@@ -656,7 +732,7 @@ export function productionTools(
         const { board, patch } = result;
         const sample = new Uint8Array(await (await encodePNG(board)).arrayBuffer());
         show?.(sample, '原笔触对照');
-        inkPreview = { task: api.taskId, plate: review, patch, restore };
+        inkPreview = { task: api.taskId, plate: review, patch, restore, selection: { region, polygon } };
         return {
           sample,
           text: { region, restore, previewId: api.taskId, xywh: patch.bounds, pixels: patch.pixels },
@@ -736,6 +812,7 @@ export function productionTools(
         );
         if (!plan.success) throw new ToolProblem('Assign one face and a torso first.');
         const bytes = await mapBytes(job);
+        let cut: CutRecipe;
         try {
           const review = job.mapReview;
           if (
@@ -765,6 +842,16 @@ export function productionTools(
             throw new ToolProblem(
               'The local preview must be on this plate, from the previous step, with no separate restore rows. Inspect again or assign without the preview.',
             );
+          cut = {
+            request: job.current.partition!,
+            digest: await sha256(bytes),
+            parts,
+            sceneIds,
+            acceptCrop: !!(review?.crop && acceptCrop),
+            ...(selected
+              ? { restore: selected.restore, patches: [selected.selection] }
+              : { restore, restoreDetails }),
+          };
           take = await partition(source, bytes, parts, job.current.name, {
             acceptCrop,
             sceneIds,
@@ -787,6 +874,7 @@ export function productionTools(
           };
         }
         await job.checkpoint(take, true, {
+          cut,
           partition: undefined,
           needsFace: true,
           originalEyes,
@@ -974,9 +1062,7 @@ export function productionTools(
         try {
           const study = job.current.opening;
           if (job.current.needsFace && !job.matchesEyeCover(boxes.covered))
-            throw new SelectionProblem(
-              '请区分侧脸和前景遮挡。不能用单眼取代原本可见的双眼。',
-            );
+            throw new SelectionProblem('请区分侧脸和前景遮挡。不能用单眼取代原本可见的双眼。');
           if (
             !study &&
             job.current.needsFace &&
@@ -989,6 +1075,10 @@ export function productionTools(
           next = await revise(w, changes);
         } catch (error) {
           const view = await portrait(boxes);
+          const evidence =
+            error instanceof SelectionProblem && error.rejected
+              ? eyeEvidence(w, source, error.rejected)
+              : undefined;
           const options =
             error instanceof SelectionProblem &&
             error.irisLimit &&
@@ -996,7 +1086,12 @@ export function productionTools(
             job.current.needsFace
               ? await irisChoices(w, source, boxes, error.irisLimit)
               : undefined;
-          if (options?.board) {
+          if (evidence) {
+            show?.(view.sample, '眼口选区', evidence.sheet, '眼部笔触对照');
+            view.sample = new Uint8Array(await (await encodePNG(evidence.sheet)).arrayBuffer());
+            view.text.focus =
+              'The comparison shows the actual ownership failure on one eye. Keep coordinates relative to the last original face crop. If paint is absent, shrinking the pupil to fit incomplete ink will not restore it.';
+          } else if (options?.board) {
             show?.(view.sample, '眼口选区', options.board, '虹膜与眼神对照');
             view.sample = new Uint8Array(await (await encodePNG(options.board)).arrayBuffer());
             view.text.focus =
@@ -1013,11 +1108,24 @@ export function productionTools(
             text: {
               ...view.text,
               message: context,
+              eyeEvidence: evidence?.details,
+              faceRecovery:
+                available(job, 'inspect_ink') && job.current.cut
+                  ? {
+                      region: job.current.cut.parts.find((p) => p.role === 'face')!.region,
+                      instructions:
+                        'When the original face cut is missing visible source ink, inspect_ink on that face region in document pixels before shrinking the eye. A front occluder or an invalid aperture needs a different correction. Never fill through glasses or a true opening.',
+                    }
+                  : undefined,
               irisChoices: options?.advice,
               correction:
                 'No parts changed. Correct only the reported regions. The 0–1000 axes have different scales. Use faceSizePx [width,height] and the actual pigment. Do not trim a pupil, discard a reflection or repeat an ineffective cut to satisfy dimensions.',
             },
             error: true,
+            step:
+              error instanceof SelectionProblem && error.rejected
+                ? ('眼部选区未采用 · ' + error.rejected.message).slice(0, 180)
+                : undefined,
           };
         }
         if (calibrating) {
@@ -1093,8 +1201,14 @@ export function productionTools(
           return job.current.candidate?.fitted && job.current.failedDrawing === 'svg'
             ? retained()
             : summary('all');
-        const drawing = await draw(job, api.taskId, source, drawingChoice('draw_layers'), plan, signal, (text) =>
-          progress(text + ' ' + reason),
+        const drawing = await draw(
+          job,
+          api.taskId,
+          source,
+          drawingChoice('draw_layers'),
+          plan,
+          signal,
+          (text) => progress(text + ' ' + reason),
         );
         take = await completeDrawing(job, source, drawing, reason);
         if (!take && job.current.candidate?.fitted) return retained();
@@ -1649,6 +1763,18 @@ export function productionTools(
           throw new ToolProblem(
             'This preview no longer matches the current layer or take. No paint changed.',
           );
+        if (review.cut) {
+          if (!facePlate(job) || job.current.maxCalls - job.current.calls < 3)
+            throw new ToolProblem('The original cut can no longer be revised.');
+          await job.checkpoint(review.proposed, true, {
+            needsFace: true,
+            originalEyes: job.current.originalEyes,
+            cut: review.cut,
+            acceptCrop: review.cut.acceptCrop,
+          });
+          take = review.proposed;
+          return portrait();
+        }
         const saved = await save(review.proposed);
         return {
           ...saved,

@@ -2,7 +2,7 @@ import { canvas } from '../artwork';
 import { CutIssue } from '../cut';
 import type { Detached } from './detached';
 import { inkOptions, restoreInk } from './ink-gaps';
-import { type readMap, restoreRegions } from './partition';
+import { assignInk, type PartChoice, type readMap, restoreRegions } from './partition';
 import { applyReferencePaint, referencePaint, type ReferenceSelection } from './reference-paint';
 
 // The matte also holds strokes awaiting a decision. Only labelled pixels
@@ -93,7 +93,7 @@ export function mapReview(plate: Plate) {
       const extra = referencePaint(original, assigned, restored, {
         region: item.region,
         polygon: [l, t, r, t, r, b, l, b],
-      });
+      },detached?.mask);
       details.set(item.region, extra);
     } catch (error) {
       if (!(error instanceof CutIssue)) throw error;
@@ -187,12 +187,20 @@ export function inspectInk(
   plate: Awaited<ReturnType<typeof readMap>>,
   selection: ReferenceSelection,
   restore?: number[],
+  approved?: { parts: PartChoice[]; sceneIds?: number[] },
 ) {
   const { original } = plate;
   const labels = plate.labels.slice(),
     ink = plate.ink.slice();
   restoreRegions({ ...plate, labels, ink }, restore);
-  const patch = referencePaint(original, labels, ink, selection);
+  const patch = referencePaint(original, labels, ink, selection, plate.detached?.mask);
+  // Measure on the same unassigned map as partition(). For an assembled
+  // face, show the author's decisions about detached strokes in every tile.
+  if (approved && plate.detached.pixels) {
+    const prior = assignInk(original.width, { ...plate, labels, ink }, approved.parts, approved.sceneIds);
+    labels.set(prior.labels);
+    ink.set(prior.ink);
+  }
   const [x, y, w, h] = patch.bounds;
   const margin = Math.max(8, Math.ceil(Math.max(w, h) / 3));
   const left = Math.max(0, x - margin),

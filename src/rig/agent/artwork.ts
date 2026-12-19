@@ -335,8 +335,7 @@ export async function completeDrawing(
   return take.result;
 }
 
-export async function mapBytes(job: Production) {
-  const id = job.current.partition;
+export async function mapBytes(job: Production, id = job.current.partition) {
   if (!id) throw new Error('还没有可用的分区图。');
   const saved = await drawing.recover(job.scope, drawing.requestPath(id, 'png'), 'png');
   if (!saved.bytes) throw new Error('分区图未保存在本机。');

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readPsd } from 'ag-psd';
 import { planSchema } from './partition';
+import { cutRecipe, type CutRecipe } from './repair-cut';
 import type { referencePaint } from './reference-paint';
 import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
@@ -89,6 +90,7 @@ const receipt = z
     smallMap: z.literal(true).optional(),
     opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
     partition: z.uuid().optional(),
+    cut: cutRecipe.optional(),
     needsFace: z.boolean().optional(),
     // A successfully imported SVG remains available for local alignment or
     // a new fit, without asking the drawing model to paint it again.
@@ -135,7 +137,9 @@ export const productionBudgets = [
 export type Change = (r: Receipt) => void;
 export type ReviewSource = 'candidate' | 'occlusion' | 'eyes' | { partition: string };
 export const reviewLimit = (source: ReviewSource) => ({
-  maxCalls: 6,
+  // A saved colour map still needs assignment, eye extraction and a
+  // first playback. Leave room for a local repair without another drawing.
+  maxCalls: typeof source === 'object' ? 10 : 6,
   maxDrawings: source === 'occlusion' || source === 'eyes' ? 1 : 0,
 });
 
@@ -193,7 +197,14 @@ export class Production {
   edgeReview?: 'available' | 'previewed';
   // A comparison can be accepted only in the turn immediately after viewing it.
   // Resuming a job reopens the saved candidate, never an unapproved texture.
-  paintReview?: { task: number; layer: string; alsoChange?: string; base: Active; proposed: Active };
+  paintReview?: {
+    task: number;
+    layer: string;
+    alsoChange?: string;
+    base: Active;
+    proposed: Active;
+    cut?: CutRecipe;
+  };
   revealed?: { digest: string; areas: Exposure[]; masks: Map<number, Cutout> };
   mapReview?: {
     id: string;
@@ -538,7 +549,15 @@ export class Production {
     let crop = (review ?? this).reviewedCrop(work);
     if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
     if (acceptCrop) {
-      if (!fitted || work.doc.kind !== 'psd' || !this.mapReview?.crop || this.mapReview.id !== partition)
+      const originalDecision = this.mapReview?.crop && this.mapReview.id === partition;
+      const retained =
+        patch.cut?.acceptCrop &&
+        this.current.cut?.acceptCrop &&
+        this.current.cut.request === patch.cut.request &&
+        this.current.cut.digest === patch.cut.digest &&
+        this.current.candidate?.crop?.source === source &&
+        !partition;
+      if (!fitted || work.doc.kind !== 'psd' || !(originalDecision || retained))
         throw new Error('请先查看并确认本次分区的裁切。');
       crop = { source, original: work.doc.original };
     }
@@ -549,6 +568,10 @@ export class Production {
       undoable: undefined,
       ...patch,
       dismissed: undefined,
+      cut:
+        patch.needsFace && !editing && !patch.editBase && !this.current.editBase && !patch.undoable
+          ? (patch.cut ?? review?.current.cut)
+          : undefined,
       ...(editing && { editBase: { ...editing, original: work.doc.original, number, digest } }),
       opening: undefined,
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,

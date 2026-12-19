@@ -81,6 +81,21 @@ test('only the chosen material enters the mask and preview and application use i
   assert.throws(() => applyReferencePaint(source, assigned, paint, review));
 });
 
+test('local paint cannot consume an isolated stroke waiting for a separate decision', () => {
+  const { source, ink, labels, hole } = material();
+  const reserved = new Uint8Array(labels.length);
+  const separate = hole(21, 20),
+    local = hole(32, 20);
+  ink.set([32, 43, 28, 93], 4 * separate);
+  reserved[separate] = 1;
+  const preview = referencePaint(source, labels, ink, selection, reserved);
+  assert.equal(preview.pixels, 1);
+  applyReferencePaint(source, labels, ink, preview);
+  assert.equal(labels[local], selection.region);
+  assert.equal(labels[separate], 0);
+  assert.deepEqual([...ink.slice(4 * separate, 4 * separate + 4)], [32, 43, 28, 93]);
+});
+
 test('two matching banks do not own the visible paper or a mixed-layer opening', () => {
   const { source, ink, labels, hole } = material();
   for (let y = 15; y < 26; y++) for (let x = 20; x < 25; x++) hole(x, y, paper);

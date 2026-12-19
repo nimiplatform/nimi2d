@@ -1,7 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import { checkCoverAtRest, profileMark } from '../eye-cover';
 import { encode } from './frames';
-import { assertEyeOwnership, protectFaceFill } from './eye-ownership';
+import { assertEyeOwnership, EyeOwnershipIssue, protectFaceFill } from './eye-ownership';
 import {
   center,
   classify,
@@ -34,6 +34,7 @@ export class SelectionProblem extends Error {
   constructor(
     message: string,
     readonly irisLimit?: IrisLimit,
+    readonly rejected?: EyeOwnershipIssue,
   ) {
     super(message);
   }
@@ -456,6 +457,8 @@ export async function openEyeEdits(
       if (cover) requireCover(work, cover, layers[0]);
       parts.push(...assertEyeOwnership(work, layers));
     } catch (error) {
+      if (error instanceof EyeOwnershipIssue)
+        throw new SelectionProblem(eye + ' ' + error.message, undefined, error);
       if (!(
         error instanceof EyeSelectionIssue ||
         (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
@@ -824,6 +827,7 @@ export async function featureEdits(
   const parts: Piece[] = [];
   const missing: string[] = [];
   let irisLimit: IrisLimit | undefined;
+  let rejected: EyeOwnershipIssue | undefined;
   const gap = 'mouth' in hints && hints.mouthGap ? gapPoint(crop, hints.mouthGap) : undefined;
   const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris || gap);
   const full = !correcting && 'viewerLeft' in hints ? hints : undefined;
@@ -887,6 +891,12 @@ export async function featureEdits(
       if (cover) requireCover(work, cover, cut[0]);
       parts.push(...assertEyeOwnership(work, cut));
     } catch (error) {
+      if (error instanceof EyeOwnershipIssue) {
+        if (recut) throw new SelectionProblem(error.message, undefined, error);
+        rejected ??= error;
+        missing.push(name + ' ' + error.message);
+        continue;
+      }
       if (!(
         error instanceof EyeSelectionIssue ||
         (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
@@ -920,6 +930,7 @@ export async function featureEdits(
     throw new SelectionProblem(
       missing.join(' ') + ' Keep all other boxes unchanged.',
       missing.length === 1 ? irisLimit : undefined,
+      rejected,
     );
   for (const prev of previous) {
     if (binding.get(prev.id)?.role !== 'light') continue;

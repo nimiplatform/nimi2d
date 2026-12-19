@@ -1,10 +1,38 @@
 import { canvas, pixels } from '../artwork';
 import type { Active } from '../project';
-import { classify, type Layer } from '../rig';
+import { classify, type Box, type Layer, type Point } from '../rig';
 
 type Piece = Omit<Layer, 'id'>;
 const outside = '无法分清眼睛与遮挡物或背景。请把眼孔与虹膜框收回到可见的脸部。';
-const line = '无法分清瞳孔与眼睑。请框住完整睁眼；原画闭眼时请单独补绘睁眼。';
+
+const messages = {
+  foreground: '前景遮挡了眼部笔触，请核对分层和画序。',
+  original: '分层原脸在这里缺少底色，请对照原画区分脸部与背景。',
+  current: '当前脸层在这里缺少底色，请检查背景和改过的轮廓。',
+  aperture: '选中的瞳色或高光超出了眼孔，请核对眼睑与背景。',
+  visibility: '可见脸部不足以支撑眼部笔触，请核对遮挡和背景。',
+  donor: '裁去遮挡和背景后，眼孔内缺少可用的眼白底色。',
+  depth: '无法分清瞳孔与眼睑。睫缘下方缺少相邻两列暗色笔触，请核对眼孔或闭眼姿态。',
+};
+
+export class EyeOwnershipIssue extends Error {
+  constructor(
+    readonly side: 'viewerLeft' | 'viewerRight',
+    readonly reason: keyof typeof messages,
+    readonly part: Piece,
+    readonly box: Box,
+    readonly masks: {
+      prior: ImageData;
+      current: ImageData;
+      front: ImageData;
+      white: Piece;
+      above: Active['figure']['parts'];
+    },
+    readonly point?: Point,
+  ) {
+    super(messages[reason]);
+  }
+}
 
 // Test the ink itself, not its bounding box. A sloping eyelid can trace a
 // wide band through neighbouring skin, yet only its leading edge is dark.
@@ -71,19 +99,28 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
     ctx.drawImage(map, part.x - x, part.y - y, part.w, part.h);
   };
   draw(original, original.texture);
-  const prior = pixels(crop).data;
+  const prior = pixels(crop);
   ctx.clearRect(0, 0, w, h);
   draw(face.layer, face.map);
-  const current = pixels(crop).data;
+  const current = pixels(crop);
   ctx.clearRect(0, 0, w, h);
   const dir = iris.name.startsWith('eye_L_') ? 1 : -1;
-  for (const { layer, map, joint } of parts.slice(index + 1)) {
+  const above = parts.slice(index + 1).filter(({ joint }) => {
     // A correction sees its own previously selected eye above the face.
-    if (joint.dir === dir && ['white', 'eye', 'iris', 'light', 'lash', 'blink'].includes(joint.role))
-      continue;
-    draw(layer, map);
-  }
-  const front = pixels(crop).data;
+    return joint.dir !== dir || !['white', 'eye', 'iris', 'light', 'lash', 'blink'].includes(joint.role);
+  });
+  for (const { layer, map } of above) draw(layer, map);
+  const front = pixels(crop);
+  const reject = (part: Piece, reason: keyof typeof messages, point?: Point): never => {
+    throw new EyeOwnershipIssue(
+      dir < 0 ? 'viewerLeft' : 'viewerRight',
+      reason,
+      part,
+      { x, y, w, h },
+      { prior, current, front, white, above },
+      point,
+    );
+  };
   const aperture = pixels(white.texture),
     pupil = pixels(iris.texture);
   function sample(part: Piece, u: number, v: number) {
@@ -107,12 +144,14 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
         const a = part.x + u,
           b = part.y + v;
         const j = 4 * ((b - y) * w + a - x) + 3;
-        const support = front[j] ? 0 : Math.min(prior[j], current[j]);
+        const support = front.data[j] ? 0 : Math.min(prior.data[j], current.data[j]);
         visible += alpha * support;
         total += alpha;
         if (pigment) {
           const at = sample(white, a, b);
-          if (at < 0 || !aperture.data[at + 3] || !support) throw new Error(outside);
+          if (!support)
+            reject(part, front.data[j] ? 'foreground' : !prior.data[j] ? 'original' : 'current', [a, b]);
+          if (at < 0 || !aperture.data[at + 3]) reject(part, 'aperture', [a, b]);
           continue;
         }
         if (alpha > support) {
@@ -123,12 +162,12 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
         const k = sample(iris, a, b);
         if ((k < 0 || !pupil.data[k + 3]) && (donor < 0 || lightness(i) > lightness(donor))) donor = i;
       }
-    if (visible * 2 <= total * 255) throw new Error(outside);
+    if (visible * 2 <= total * 255) reject(part, 'visibility');
     if (!clipped) return part;
     if (part === white) {
       // A formerly brightest sample can be outside the clipped opening.
       // Rebuild only the covered backing from this eye's remaining white.
-      if (donor < 0) throw new Error(outside);
+      if (donor < 0) reject(part, 'donor');
       for (let i = 0; i < pupil.width * pupil.height; i++) {
         if (pupil.data[4 * i + 3] !== 255) continue;
         const k = sample(white, iris.x + (i % iris.w), iris.y + Math.floor(i / iris.w));
@@ -140,6 +179,6 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
     return { ...part, texture };
   };
   const result = layers.map(check);
-  if (!hasPupil(pupil)) throw new Error(line);
+  if (!hasPupil(pupil)) reject(iris, 'depth');
   return result;
 }

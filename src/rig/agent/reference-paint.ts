@@ -100,10 +100,18 @@ export function referencePaint(
   labels: Uint8Array,
   ink: Uint8ClampedArray,
   selection: ReferenceSelection,
+  reserved?: Uint8Array,
 ) {
   const { width: w, height: h, data } = source;
   const { region, polygon } = selection;
-  if (w < 3 || h < 3 || labels.length !== w * h || data.length !== 4 * w * h || ink.length !== data.length)
+  if (
+    w < 3 ||
+    h < 3 ||
+    labels.length !== w * h ||
+    data.length !== 4 * w * h ||
+    ink.length !== data.length ||
+    (reserved && reserved.length !== labels.length)
+  )
     throw new Error('原画和分区的尺寸不一致。');
   if (!Number.isInteger(region) || region < 1 || region > 16 || !labels.includes(region))
     throw new Error('请选择当前分区中的一个部件。');
@@ -122,7 +130,9 @@ export function referencePaint(
     const i = 4 * p,
       alpha = ink[i + 3],
       target = labels[p] === region;
-    const chosen = selected[p] === 2;
+    // A detached stroke has its own explicit ownership decision. A patch
+    // cannot claim it or use it to bridge unrelated pieces.
+    const chosen = selected[p] === 2 && !reserved?.[p];
     selected[p] = 0;
     if (data[i + 3] !== 255) {
       transparent ||= data[i + 3] === 0;
