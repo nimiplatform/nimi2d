@@ -2124,6 +2124,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('choosePNG').textContent = '选择 PNG 参考图';
       for (const id of ['preview', 'comparison']) el(id).removeAttribute('src');
     }
+    // Switching inspector panes can draw immediately and cache this
+    // figure. Install its camera before the first render of a reopened take.
+    const view = !withReference ? work.doc.view : undefined;
+    select('focus').value = view?.focus ?? 'all';
+    input('compare').checked = input('original').checked = false;
     current = work;
     directions.reopen(work);
     button('sourceFile').disabled = false;
@@ -2136,14 +2141,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('preview').hidden = !reference;
     input('findLayer').value = '';
     input('wire').checked = input('solo').checked = false;
-    const view = !withReference ? work.doc.view : undefined;
     if(view) for (const id of view.selection)
       if(work.page.layers.some(l=>l.id===id))selected.add(id);
     inspect(view?.pane ?? (work.firstResponse ? 'feedback' : 'animate'));
     editTool('bind');
-    input('compare').checked = input('original').checked = false;
     describeShadeRange();
-    select('focus').value = view?.focus ?? 'all';
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
     for (const id of buttons) button(id).disabled = false;
