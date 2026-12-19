@@ -93,19 +93,23 @@ function proposalError(problem: string) {
   return '制作指令' + problem + '，没有执行这一步。';
 }
 
+function toolProblem(error: unknown) {
+  if (!['ai-tool-call-invalid', 'ai-output-invalid'].includes(reasonCode(error))) return;
+  const diagnostic = (error as { diagnostic?: { layer?: string; field?: string } }).diagnostic;
+  if (diagnostic?.layer === 'wire_decode' && parameterIssues.has(diagnostic.field ?? ''))
+    return diagnostic.field;
+}
+
 function failureMessage(error: unknown) {
   if (error instanceof DirectorIssue) return error.message;
-  if (reasonCode(error) === 'ai-tool-call-invalid' || reasonCode(error) === 'ai-output-invalid') {
-    const diagnostic = (error as { diagnostic?: { layer?: string; field?: string } }).diagnostic;
-    const issue = diagnostic?.layer === 'wire_decode' && parameterIssues.get(diagnostic.field ?? '');
-    if (issue)
-      return (
-        proposalError(issue) +
-        (disposition(error) === 'unknown'
-          ? '云端是否完成仍未确认，可能已计费。另开制作前请在 Nimi 核对用量。'
-          : '')
-      );
-  }
+  const issue = parameterIssues.get(toolProblem(error) ?? '');
+  if (issue)
+    return (
+      proposalError(issue) +
+      (disposition(error) === 'unknown'
+        ? '云端是否完成仍未确认，可能已计费。另开制作前请在 Nimi 核对用量。'
+        : '')
+    );
   if (disposition(error) === 'exhausted')
     return '模型用完了这一步的输出额度，没能给出完整指令。工程未改动，这一步仍可能计费。';
   if (disposition(error) === 'unknown') {
@@ -449,7 +453,11 @@ export function createDirector(
   scope: NimiAppScope,
   choice: DirectorChoice,
   beforeCall: (signal: AbortSignal) => Promise<void>,
-  afterCall: (usage: { input: number; output: number } | undefined, signal: AbortSignal) => Promise<void>,
+  afterCall: (
+    usage: { input: number; output: number } | undefined,
+    signal: AbortSignal,
+    unavailableAction: boolean,
+  ) => Promise<void>,
   available?: (name: string) => boolean,
   observe?: (event: DirectorObservation) => void,
 ) {
@@ -543,6 +551,7 @@ export function createDirector(
       });
       signal.throwIfAborted();
       let settled = false;
+      let unavailableAction = false;
       let usage: { input: number; output: number } | undefined;
       const output = await requestTurn(
         scope,
@@ -568,13 +577,16 @@ export function createDirector(
       )
         .catch((error) => {
           if (settled) throw new DirectorIssue('已收到模型回执，但回复流未正常结束。本步未修改工程。');
-          if (!signal.aborted && disposition(error) !== 'unknown') settled = true;
+          if (!signal.aborted && disposition(error) !== 'unknown') {
+            settled = true;
+            unavailableAction = toolProblem(error) === 'tool_calls.undeclared';
+          }
           throw error;
         })
         .finally(async () => {
           // Keep a real terminal receipt even if cleanup or later proposal checks fail.
           if (!settled) return;
-          await afterCall(usage, signal).catch((e) => {
+          await afterCall(usage, signal, unavailableAction).catch((e) => {
             throw new DirectorIssue(e.message);
           });
         });

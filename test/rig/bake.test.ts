@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
 import { bakePart, bakeSurface, finishTextures } from '../../src/rig/stage';
-import { firstSwingAtKeys } from '../../src/rig/agent/take-comparison';
+import { firstSwingAtKeys } from '../../src/rig/agent/playback';
 import { parseGLB } from '../../src/glb';
 import { rasterize } from '../../src/rig/seam';
 import {
@@ -54,13 +54,14 @@ test('a local delay shifts the exported free swing without increasing its amplit
   for (const role of ['hair', 'sleeve'] as const) {
     const original = parts.find((p) => p.joint.role === role)!;
     const id = original.layer.id;
-    const report = (delay?: number) => {
+    const report = (delay?: number, still = false) => {
       const part = {
         ...original,
         map: original.layer.texture,
         joint: { ...original.joint, swayDelayMs: delay },
       };
-      const figure = { parts: [part], page, structure: { ...settings, motion: clip } };
+      const motion = still ? { ...clip, hairFlow: 0, clothFlow: 0 } : clip;
+      const figure = { parts: [part], page, structure: { ...settings, motion } };
       const { mesh, track } = bakeSurface(part, figure, 0);
       const group = new Group();
       group.add(mesh);
@@ -69,6 +70,15 @@ test('a local delay shifts the exported free swing without increasing its amplit
       mixer.clipAction(animation).play();
       const take = { meshes: [mesh], clip: animation, seek: (s: number) => mixer.setTime(s) };
       const peak = firstSwingAtKeys(figure, take, id)!;
+      if (still) {
+        // The gesture carries the material across the screen even when
+        // the artist has switched off independent swing.
+        take.seek(0);
+        const from = mesh.getVertexPosition(mesh.geometry.index!.getX(0), new Vector3());
+        take.seek(1.46);
+        const to = mesh.getVertexPosition(mesh.geometry.index!.getX(0), new Vector3());
+        assert.ok(from.distanceTo(to) * page.h / 2 > 1);
+      }
       mixer.stopAllAction();
       return peak;
     };
@@ -77,6 +87,8 @@ test('a local delay shifts the exported free swing without increasing its amplit
     assert.ok(base.peakPx > 1);
     assert.ok(Math.abs(after.peakMs - base.peakMs - 160) < 40, JSON.stringify({ role, base, after }));
     assert.ok(Math.abs(after.peakPx - base.peakPx) < 0.2);
+    const carried = report(160, true);
+    assert.ok(carried.peakPx < 0.001, JSON.stringify({ role, carried }));
   }
 });
 

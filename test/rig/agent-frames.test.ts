@@ -101,6 +101,12 @@ test('invalid frame requests and missing layers fail before an offscreen stage i
   const times = [0, 890, duration];
   await assert.rejects(filmstrip(figure, 'face', times, ['p2', 'p999']), /已有的图层/);
   await assert.rejects(filmstrip(figure, 'face', times, []), /已有的图层/);
+  const reference = { width: 100, height: 140 } as HTMLCanvasElement;
+  for (const ids of [['p1', 'p1'], ['p0', 'p1', 'p2', 'p3', 'p4']])
+    await assert.rejects(
+      filmstrip(figure, 'all', times, ids, [0, 0, 50, 40], undefined, reference),
+      /一到四个不同的图层/,
+    );
   await assert.rejects(filmstrip({ ...figure, parts: [] }, 'face', times), /脸部/);
 });
 

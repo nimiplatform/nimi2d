@@ -360,6 +360,46 @@ test('a moving object can use a verified paired source without a background perm
   assert.deepEqual(submits, []);
 });
 
+test('a first commission can keep the original scene before handing a cutout to the artist', async () => {
+  const { job, choice, submits, reopen } = await session();
+  const request = '保留整幅原画的构图和背景';
+  await job.update({ intent: request });
+  const work = await candidate();
+  work.doc.kind = 'psd';
+  await job.checkpoint(work, true);
+  const name = 'restore_backdrop';
+  const take = job.current.candidate!;
+  const inspect = (owner: Production) => {
+    owner.unbound = [];
+    owner.revealed = { digest: take.digest, masks: new Map(), areas: [] };
+    return available(owner, name);
+  };
+  assert.equal(available(job, name), false, 'the current pose has not been inspected');
+  assert.equal(inspect(job), true);
+  const stored = await unpack(await job.takeBytes());
+  const resumed = await reopen();
+  resumed.inspect({ ...work, ...stored });
+  assert.equal(inspect(resumed), true);
+  const wrong = await invoke(resumed, choice, 40, name, { take: take.number, request: '模型建议保留场景' });
+  assert.ok(wrong.isError);
+  assert.match(JSON.stringify(wrong.output), /作者/);
+  assert.equal(resumed.paintReview, undefined);
+  for (const sourceLink of [
+    undefined,
+    { ...stored.sourceLink!, production: crypto.randomUUID() },
+    { ...stored.sourceLink!, original: 'd'.repeat(64) },
+    { ...stored.sourceLink!, digest: 'sha256:' + 'b'.repeat(64) },
+  ]) {
+    resumed.inspect({ ...work, sourceLink });
+    assert.equal(inspect(resumed), false);
+  }
+  resumed.inspect({ ...work, ...stored });
+  await resumed.update({ needsFace: true });
+  assert.equal(inspect(resumed), false);
+  assert.equal(resumed.current.candidate?.digest, take.digest);
+  assert.deepEqual(submits, []);
+});
+
 test('restore the whole scene only from a verified original, with time to preview and inspect the result', async () => {
   const { job, choice, submits } = await session();
   const work = await candidate();
@@ -370,9 +410,10 @@ test('restore the whole scene only from a verified original, with time to previe
     job.unbound = [];
     job.revealed = { digest: job.current.candidate!.digest, masks: new Map(), areas: [] };
   };
-  await job.checkpoint(work, true);
+  await job.checkpoint(work, false);
   reveal();
   assert.equal(available(job, name), false);
+  await job.checkpoint(work, true);
   const local = { ...work, ...(await unpack(await job.takeBytes())) };
   await job.update({ intent: request });
   const editing = {
@@ -1458,6 +1499,32 @@ test('an ambiguous source cannot authorize painting both eyes or a guessed foreg
   assert.deepEqual(submits, []);
   assert.equal(job.current.drawings, 0);
   assert.equal(job.current.opening, undefined);
+});
+
+test('the original close-up can correct an early eye reading without replacing an existing study', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true, { needsFace: true, originalEyes: 'open' });
+  const first = job.current.candidate!;
+  assert.equal(available(job, 'inspect_portrait'), false);
+  job.faceInView = true;
+  assert.equal(available(job, 'inspect_portrait'), true);
+  const change = (id: number, take: number) => invoke(job, choice, id, 'inspect_portrait', {
+    reason: '看清了眼睑', originalEyes: 'closed', take,
+  });
+  assert.ok((await change(41, first.number + 1)).isError);
+  assert.equal(job.current.originalEyes, 'open');
+  const eyes = { viewerLeft: [100, 80, 300, 360], viewerRight: [100, 615, 300, 900] };
+  const request = crypto.randomUUID();
+  const target = first.digest;
+  await job.update({ painting: { task: 3, request, opening: { eyes, target } } });
+  assert.equal(available(job, 'inspect_portrait'), false);
+  await job.update({ painting: undefined, opening: { request, eyes, target, digest: 'a'.repeat(64) } });
+  assert.equal(available(job, 'inspect_portrait'), false);
+  assert.ok((await change(42, first.number)).isError);
+  assert.equal(job.current.originalEyes, 'open');
+  assert.equal(job.current.candidate?.digest, first.digest);
+  assert.deepEqual(submits, []);
 });
 
 test('closed lids cannot stand in for a visible iris and an eye drawing cannot move across takes', async () => {

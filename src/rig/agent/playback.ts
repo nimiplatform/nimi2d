@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
-import { blinkTiming, duration, eyeTimes, mouthReviewTime, openingMs, sample, type Motion } from '../rig';
+import { blinkTiming, duration, eyeTimes, mouthReviewTime, openingMs, poseMesh, sample, supportsSway, type Motion } from '../rig';
 import type { Figure } from '../stage';
 import { compositionStrip } from './contacts';
 
@@ -285,6 +285,47 @@ export async function openDelivery(figure: Figure, bytes: Uint8Array<ArrayBuffer
   }
 }
 
+// Compare the free swing with the same gesture and still fabric at the
+// exported keys. A larger difference between two takes says nothing about
+// which tip moved later. Masked parts still need a visual check.
+export function firstSwingAtKeys(
+  figure: Pick<Figure, 'page' | 'parts' | 'structure'>,
+  take: Pick<Awaited<ReturnType<typeof openDelivery>>, 'meshes' | 'clip' | 'seek'>,
+  id: string,
+) {
+  const part = figure.parts.find((p) => p.layer.id === id);
+  if (!part || !supportsSway(part.joint)) return;
+  const { joint, mesh, layer } = part;
+  const m = take.meshes.find((item) => item.name === id)!;
+  const times = take.clip.tracks.find((t) => t.name === id + '.morphTargetInfluences')!.times;
+  const vertices = new Set(mesh.triangles);
+  const { w, h } = figure.page;
+  const motion = figure.structure.motion;
+  const point = new THREE.Vector3();
+  let peakPx = 0,
+    peakMs = 0;
+  for (const time of times) {
+    const ms = Math.round(time * 1000);
+    if (ms > duration / 2) break;
+    const pose = sample(motion, ms);
+    if (joint.role === 'hair') pose.hairFlow = 0;
+    else pose.clothFlow = 0;
+    const calm = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
+    take.seek(time);
+    for (const v of vertices) {
+      m.getVertexPosition(v, point).applyMatrix4(m.matrixWorld);
+      const x = (w + point.x * h) / 2,
+        y = ((1 - point.y) * h) / 2;
+      const gap = Math.hypot(x - calm[v * 2], y - calm[v * 2 + 1]);
+      if (gap > peakPx) {
+        peakPx = gap;
+        peakMs = ms;
+      }
+    }
+  }
+  return { delayMs: joint.swayDelayMs ?? 0, peakPx, peakMs };
+}
+
 function composition(
   { page }: Figure,
   reference: HTMLCanvasElement,
@@ -416,7 +457,13 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
     const overview = reference && composition(figure, reference, player, scene, seek, timesMs[motionFrame]);
     if (gl.isContextLost()) throw new Error('动画回放中断，请重新检查。');
     const measurements = {
-      ...(overview && { compositionMs: timesMs[motionFrame] }),
+      ...(overview && {
+        compositionMs: timesMs[motionFrame],
+        firstSwingAtKeys: figure.parts.flatMap(({ layer }) => {
+          const swing = firstSwingAtKeys(figure, { meshes, clip, seek }, layer.id);
+          return swing ? [{ id: layer.id, ...swing, peakPx: Number(swing.peakPx.toFixed(3)) }] : [];
+        }),
+      }),
       durationMs: Math.round(clip.duration * 1000),
       blinkHoldMs: deliveredBlinkHold(figure, clip, layers, seek),
       timesMs,

@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { canvas } from '../artwork';
 import type { Active } from '../project';
-import { duration, eyeTimes, poseMesh, sample, supportsSway } from '../rig';
-import { exportGLB, type Figure } from '../stage';
-import { openDelivery } from './playback';
+import { duration, eyeTimes } from '../rig';
+import { exportGLB } from '../stage';
+import { firstSwingAtKeys, openDelivery } from './playback';
 
 type Delivery = Awaited<ReturnType<typeof openDelivery>>;
 type Take = Pick<Delivery, 'meshes' | 'clip' | 'seek'>;
@@ -103,47 +103,6 @@ export function pixelDifferences(a: Uint8Array, b: Uint8Array, width: number, he
     x: center((top % cols) * tile, width),
     y: center(Math.floor(top / cols) * tile, height),
   };
-}
-
-// Compare the free swing with the same gesture and still fabric at the
-// exported keys. A larger difference between two takes says nothing about
-// which tip moved later. Masked parts still need a visual check.
-export function firstSwingAtKeys(
-  figure: Pick<Figure, 'page' | 'parts' | 'structure'>,
-  take: Take,
-  id: string,
-) {
-  const part = figure.parts.find((p) => p.layer.id === id);
-  if (!part || !supportsSway(part.joint)) return;
-  const { joint, mesh, layer } = part;
-  const m = take.meshes.find((item) => item.name === id)!;
-  const times = take.clip.tracks.find((t) => t.name === id + '.morphTargetInfluences')!.times;
-  const vertices = new Set(mesh.triangles);
-  const { w, h } = figure.page;
-  const motion = figure.structure.motion;
-  const point = new THREE.Vector3();
-  let peakPx = 0,
-    peakMs = 0;
-  for (const time of times) {
-    const ms = Math.round(time * 1000);
-    if (ms > duration / 2) break;
-    const pose = sample(motion, ms);
-    if (joint.role === 'hair') pose.hairFlow = 0;
-    else pose.clothFlow = 0;
-    const calm = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
-    take.seek(time);
-    for (const v of vertices) {
-      m.getVertexPosition(v, point).applyMatrix4(m.matrixWorld);
-      const x = (w + point.x * h) / 2,
-        y = ((1 - point.y) * h) / 2;
-      const gap = Math.hypot(x - calm[v * 2], y - calm[v * 2 + 1]);
-      if (gap > peakPx) {
-        peakPx = gap;
-        peakMs = ms;
-      }
-    }
-  }
-  return { delayMs: joint.swayDelayMs ?? 0, peakPx, peakMs };
 }
 
 export async function compareDelivery(

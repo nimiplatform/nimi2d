@@ -24,7 +24,7 @@ When you open an NRIG file, choose **一起改 → 添加 PNG 参考图** to use
 
 In **一起改**, a project linked to its original artwork on this device can show the first brief. The assistant uses it for context when editing and follows your latest choices. The first brief stays in the local production record and is omitted from NRIG exports.
 
-To bring back the full scene, ask the assistant while the original, fully opaque PNG is available at the same canvas size. The background becomes a separate layer. Studio fills covered areas locally. Check the moving edges before accepting the change.
+You can ask to keep the full composition in the first brief or ask to restore it later in **一起改**. Studio needs the original, fully opaque PNG at the same canvas size. The background becomes a separate layer. Studio fills covered areas locally. Check the moving edges before accepting the change.
 
 Motion edits and background restoration need only a vision model. Each request shows the media, recent changes and instructions it will send, and the maximum number of calls. Choose additional painting only when needed. Accepted changes and requests stay with the project through undo, redo and reopening. An exported NRIG includes accepted feedback. Use GLB for playback.
 
@@ -72,6 +72,8 @@ If hair or a prop completely covers one eye, the assistant can animate only the 
 Separate strokes that did not make it into a layer appear in the comparison. The assistant can keep them on a separate layer, attach them to the right part or identify them as scenery. If a first cut missed eye details, the assistant can compare a local repair with your source. The original stays intact.
 
 In **分区和原画对照**, compare the original, the cut, and the restored strokes. The assistant can borrow texture from the same layer, recover erased strokes, or repair just the paint revealed by movement. If the cut lost a stroke between two layers, the assistant can trace it from the original and extend the paint under the foreground. During playback, check gaps between fingers, hair and cuffs and look for stray lines in copied textures. If a stationary prop has lost a detail, select it and choose **图层 → 从原画找回细节**. Pick only missing artwork and leave real openings clear. This requires the original image in its production record. It is unavailable when opening an NRIG file alone. The assistant can undo its latest local edit. Submitted drawings still count against the drawing limit.
+
+After separating the layers, the assistant can use a close-up to check whether eyes are open, closed or hidden. If an action was unavailable and confirmed unexecuted, the assistant can choose again once within the approved limit. That decision counts toward your usage. An uncertain result pauses work.
 
 If the first partition is rejected for exceeding the input limit, the assistant may use a smaller reference for another drawing within the approved budget. Fine details may be harder to separate. Studio still takes the paint from the original at full resolution. A new drawing can incur another charge.
 

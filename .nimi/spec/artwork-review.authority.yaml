@@ -56,6 +56,16 @@ units:
     relations:
       - type: applies_to
         target: definition.studio.artwork-take
+  - id: rule.studio.artwork-unavailable-action
+    kind: rule
+    title: Keep a corrected decision within the approved allowance
+    modality: must
+    statement: Studio counts the refused proposal against the approved decision limit. For a saved take, it permits at most one new choice of an available action during the authorized run. It keeps the original refusal and any missing usage visible.
+    condition: When Runtime confirms that the requested tool was unavailable and the action did not run.
+    failure: An uncertain receipt, a second refusal, a pause or an exhausted allowance leaves the take intact and stops automatic continuation.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
   - id: rule.studio.artwork-first-save
     kind: rule
     title: Keep the author in control

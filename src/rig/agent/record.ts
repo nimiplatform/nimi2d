@@ -40,6 +40,7 @@ const timing = z.strictObject({
   step: z.int().positive(),
   mode: z.enum(['stream', 'execute']),
   phase: z.enum(['completed', 'failed', 'aborted']),
+  unavailableAction: z.literal(true).optional(),
   elapsedMs: count,
   firstMs: count.optional(),
   traceId: z.string().max(512).optional(),
@@ -285,12 +286,15 @@ export class Production {
   canExtractAccessory = false;
   canRestoreBackdrop = false;
   inspect(work: Active) {
-    this.canExtractAccessory = work.doc.kind === 'psd' && !this.current.editBase?.stageReference;
+    const { editBase, source, id } = this.current;
+    this.canExtractAccessory = work.doc.kind === 'psd' && !editBase?.stageReference;
     this.canRestoreBackdrop =
       this.canExtractAccessory &&
-      this.current.editBase?.original === work.doc.original &&
       work.sourceLink?.original === work.doc.original &&
-      work.sourceLink.digest === this.current.source &&
+      work.sourceLink.digest === source &&
+      (editBase
+        ? editBase.original === work.doc.original
+        : work.doc.generated && work.sourceLink.production === id) &&
       !hasBackdrop(work);
     this.canExtractProp =
       this.canExtractAccessory &&
@@ -596,7 +600,7 @@ export class Production {
   // Only the original composite carries the reviewed silhouette before
   // overlap padding, redraws and articulation. All colour comes from the PNG.
   reference(work: Active, source: HTMLCanvasElement) {
-    if (!this.reviewedCrop(work)) return source;
+    if (!this.reviewedCrop(work) || hasBackdrop(work)) return source;
     const { canvas } = readPsd(work.bytes, { skipLayerImageData: true, skipThumbnail: true });
     if (!canvas || canvas.width !== source.width || canvas.height !== source.height)
       throw new Error('已确认的裁切与原画尺寸不符，请重新检查分区。');
@@ -664,7 +668,8 @@ export class Production {
     const study = review?.current.opening;
     if (study && (review.current.source !== source || study.target !== review.current.candidate?.digest))
       throw new Error('睁眼补画与当前分层不符。');
-    const { number, digest } = await this.storeTake(pack({ ...work, doc: withoutReview(work.doc), sourceLink }));
+    const stored = { ...work, doc: withoutReview(work.doc), sourceLink };
+    const { number, digest } = await this.storeTake(pack(stored));
     // A seed, replacement map or imported draft can contain the author's
     // own history. Only an edit just made in this production is reversible.
     await this.update({
@@ -688,7 +693,9 @@ export class Production {
       },
       checked: undefined,
     });
-    this.inspect(work);
+    // A new cut has its verified illustration link only after the write.
+    // Offer the same tools here as after reopening that exact take.
+    this.inspect(stored);
   }
   private async storeTake(bytes: Uint8Array<ArrayBuffer>) {
     let number = (this.current.candidate?.number ?? 0) + 1;

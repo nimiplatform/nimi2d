@@ -250,6 +250,8 @@ export async function filmstrip(
   if (layers) {
     const known = new Set(inspectLayers(figure).map((layer) => layer.id));
     if (!layers.length || layers.some((id) => !known.has(id))) throw new Error('请选择工程中已有的图层');
+    if (reference && bounds && (layers.length > 4 || layers.length !== new Set(layers).size))
+      throw new Error('局部对照一次可选一到四个不同的图层。');
   }
 
   const poses = times.map((t) => sample(figure.structure.motion, t));
@@ -274,7 +276,7 @@ export async function filmstrip(
   const stage = new Stage(surface);
   let details: HTMLCanvasElement | undefined;
   try {
-    const selected = layers && new Set(layers);
+    const selected = layers && !(reference && bounds) ? new Set(layers) : undefined;
     stage.load(selected ? isolate(figure, selected) : figure);
     const face = focus === 'face' && !selected && !bounds;
     stage.focus(face ? 'face' : 'all');
@@ -322,6 +324,11 @@ export async function filmstrip(
       stage.focus('page');
       stage.draw(restPose(figure.structure.motion));
       details = referenceDetail(reference, surface, bounds);
+      if (layers) {
+        const ms = times[1];
+        const comparison = layerDetail(figure, stage, surface, bounds, layers, ms);
+        details = comparisons(details, comparison);
+      }
     } else if (review && 'trails' in review) {
       details = contactSheet(figure, stage, surface, review.original, review);
     } else if (review) {
@@ -345,6 +352,49 @@ export async function filmstrip(
     stage.dispose();
   }
   return present(sheet, details, review?.show, undefined, review ? '原画对照' : undefined);
+}
+
+// Compare overlapping paint with the camera and the full rig fixed.
+// An isolated stroke can be completely covered in the actual frame.
+function layerDetail(
+  figure: Figure,
+  stage: Stage,
+  surface: HTMLCanvasElement,
+  [x, y, w, h]: [number, number, number, number],
+  layers: string[],
+  ms: number,
+) {
+  const all = inspectLayers(figure).map((layer) => layer.id);
+  const pose = sample(figure.structure.motion, ms);
+  const scale = Math.min(376 / w, 216 / h);
+  const row = Math.ceil(h * scale) + 34;
+  const board = canvas(1152, row * layers.length);
+  const g = board.getContext('2d')!;
+  g.fillStyle = '#141a22';
+  g.fillRect(0, 0, board.width, board.height);
+  g.font = '16px system-ui';
+  g.textAlign = 'center';
+  const draw = (i: number, column: number, label: string) => {
+    const left = column * 384 + (384 - w * scale) / 2;
+    const top = i * row + 28;
+    const sx = surface.width / figure.page.w, sy = surface.height / figure.page.h;
+    g.fillStyle = '#eef1f6';
+    g.fillText(label, column * 384 + 192, top - 8);
+    g.fillStyle = '#485562';
+    g.fillRect(left, top, w * scale, h * scale);
+    g.drawImage(surface, x * sx, y * sy, w * sx, h * sy, left, top, w * scale, h * scale);
+  };
+  stage.draw(pose);
+  layers.forEach((_, i) => draw(i, 0, ms + ' ms'));
+  for (const [i, id] of layers.entries()) {
+    stage.load(isolate(figure, new Set([id])));
+    stage.draw(pose);
+    draw(i, 1, '仅 ' + id);
+    stage.load(isolate(figure, new Set(all.filter((other) => other !== id))));
+    stage.draw(pose);
+    draw(i, 2, '隐藏 ' + id);
+  }
+  return board;
 }
 
 async function present(

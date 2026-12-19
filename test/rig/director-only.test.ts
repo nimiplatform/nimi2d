@@ -231,6 +231,68 @@ async function take(): Promise<Active> {
   };
 }
 
+test('only a confirmed unavailable action allows a new decision on the saved take', async (t) => {
+  // The actual director, durable submissions and allowance use a local
+  // image decoder and a transport that refuses the proposed operation.
+  class Decoded {
+    naturalWidth = 80;
+    naturalHeight = 80;
+    async decode() {}
+  }
+  Object.defineProperty(globalThis, 'Image', { configurable: true, value: Decoded });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ getContext: () => ({ drawImage: noop }), toDataURL: () => 'data:image/png;base64,AQ==' }) },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'Image');
+    Reflect.deleteProperty(globalThis, 'document');
+  });
+  for (const kind of ['declined', 'uncertain', 'pause', 'budget', 'timeout', 'other']) {
+    const { scope, state } = local();
+    state.drawing = true;
+    const config = await choices(scope);
+    const job = await Production.start(scope, file, '保留原来的眼神', config, { maxCalls: 6, maxDrawings: 1 }, noop);
+    const work = await take();
+    await job.checkpoint(work, true, { needsFace: true, originalEyes: 'open' });
+    const before = job.current.candidate?.digest;
+    job.draft = async () => work;
+    if (kind === 'budget') await job.update({ calls: 5 });
+    const calls = job.current.calls;
+    const prompts: string[] = [];
+    Object.assign(scope.client.ai, {
+      artifacts: { uploadStream: async () => ({ artifactId: 'source' }) },
+      scenario: {
+        async execute(input: { messages: unknown[] }) {
+          prompts.push(JSON.stringify(input.messages));
+          throw Object.assign(Error('private_payload'), {
+            reasonCode: kind === 'timeout' ? 'AI_PROVIDER_TIMEOUT' : 'AI_TOOL_CALL_INVALID',
+            diagnostic: { layer: 'wire_decode', field: kind === 'other' ? 'tool_calls' : 'tool_calls.undeclared' },
+            ...(kind === 'uncertain' && { interruption: { resubmitDisposition: 'outcome-uncertain' } }),
+          });
+        },
+      },
+    });
+    await produce(job, config, { signal: scope.signal, progress: noop, pause: () => !!prompts.length && kind === 'pause' });
+    const r = (await Production.read(scope, job.current.id, noop)).current;
+    assert.equal(prompts.length, kind === 'declined' ? 2 : 1, kind);
+    assert.equal(r.submission, prompts.length);
+    assert.equal(r.timings?.length, prompts.length);
+    assert.equal(!!r.timings?.[0].unavailableAction, ['declined', 'pause', 'budget'].includes(kind));
+    assert.equal(r.calls - calls, prompts.length);
+    assert.equal(r.waiting, kind === 'uncertain' || kind === 'timeout');
+    assert.equal(r.status, 'paused');
+    assert.equal(r.candidate?.digest, before);
+    assert.equal(r.drawings, 0);
+    assert.equal(state.requests, 0);
+    if (prompts.length === 2) {
+      assert.notEqual(prompts[0], prompts[1]);
+      assert.doesNotMatch(prompts[1], /private_payload/);
+      assert.match(prompts[1], /last action was unavailable/);
+    }
+  }
+});
+
 test('the next answer carries the actual unanswered exchange but only the artist sets locks', async () => {
   const { scope, state } = local();
   const config = await choices(scope, false);

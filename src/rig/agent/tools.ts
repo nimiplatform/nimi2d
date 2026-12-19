@@ -110,6 +110,16 @@ function canRestoreScene(job: Production) {
   );
 }
 
+// Assignment sees the whole page. Let the artist reconsider that reading
+// after seeing the original face at full size, before any eye drawing.
+function canRecheckEyes(job: Production) {
+  const r = job.current;
+  return (
+    !!r.needsFace && !!r.originalEyes && !!r.candidate?.fitted && job.faceInView &&
+    !r.waiting && !r.painting && !r.opening && !r.eyesOnly && !r.restoreOnly && !r.editBase && !r.partition
+  );
+}
+
 export function available(job: Production, name: string, choice?: Choice) {
   const r = job.current;
   if (r.editBase && ['draw_layers', 'separate_ink', 'fit_source', 'assign_regions'].includes(name))
@@ -145,6 +155,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       remaining >= 4
     );
   if (r.candidate && remaining === 1) return name === 'finish_take';
+  if (r.needsFace && name === 'inspect_portrait') return remaining >= 3 && canRecheckEyes(job);
   if (remaining === 2 && r.candidate?.fitted && !r.needsFace && !job.unbound.length) {
     const inspect = r.checked === r.candidate.number ? 'view_motion' : 'check_face';
     return name === inspect || name === 'finish_take';
@@ -449,7 +460,6 @@ export function productionTools(
     if (area) {
       const [x, y, w, h] = area;
       if (
-        layers ||
         detail ||
         !candidate?.fitted ||
         job.current.editBase?.stageReference ||
@@ -460,7 +470,7 @@ export function productionTools(
         source.width !== work.page.w ||
         source.height !== work.page.h
       )
-        throw new ToolProblem('请选择已对齐原画上的一个完整区域，不要同时指定图层或其他细节。');
+        throw new ToolProblem('请选择已对齐原画上的一个完整区域，不要同时指定其他细节。');
       crop = [x, y, w, h];
     }
     // A different pose can move or remove a reveal. The previous take
@@ -513,7 +523,7 @@ export function productionTools(
         }),
         ...(delivery?.overview && {
           composition:
-            'Compare uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately.',
+            'Compare uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately. firstSwingAtKeys compares each layer with the same pose without free swing, in source pixels over the first half. Check the tips visually. Whole-body movement does not establish cloth or hair follow-through.',
         }),
         ...(delivery?.mouthStrip && {
           mouthReview: 'Mouth row below the face: rest, opening, peak, release. Check lips and any teeth at these times. Watch for a collapsed smile, doubled lines or a cut across the teeth. A highlight alone is not a tooth.',
@@ -536,6 +546,10 @@ export function productionTools(
         detail,
         ...(area && {
           area,
+          ...(layers && {
+            layerComparisonMs: times[1],
+            rows: 'Below the grid, each row shows the same crop and pose: composite, only this layer, then this layer hidden. Compare the first and last columns to see its actual contribution.',
+          }),
           coordinates:
             'Below the motion: source (left) and current rest (right), X along top, Y down left, in document pixels. Trace the source ink, ignoring the cyan grid.',
         }),
@@ -685,6 +699,11 @@ export function productionTools(
     const status = {
       ...stepsRemaining(job),
       faceReviewed,
+      ...(available(job, 'inspect_portrait') && r.needsFace && {
+        recheckEyes: 'If the close-up contradicts your earlier reading, correct originalEyes with inspect_portrait on this take before choosing another action. Do not request a drawing here.',
+        originalEyes: r.originalEyes,
+        take: r.candidate?.number,
+      }),
       savedLayers: saved,
       undoableTake: r.undoable ? r.candidate?.number : undefined,
       next:
@@ -946,16 +965,17 @@ export function productionTools(
       }),
   });
   const detachedIds = opt(arr(int({ minimum: 1, maximum: 16 }), { minItems: 1, maxItems: 16 }));
+  const originalEyes = oneOf(['open', 'closed', 'obscured'], {
+    description:
+      'Inspect the original face. Open requires two visible irises. Closed means two closed eyelids without visible irises. Choose obscured for a missing eye, heavy occlusion or uncertainty.',
+  });
   const assign = defineTool({
     name: 'assign_regions',
     description:
       'Use every printed colour number once across at least three parts in back-to-front order, including one face and a body. Keep independent props and foreground occluders separate. Use every D group once in detachedIds or exclude scenery with sceneIds. Returns the original face crop.',
     parameters: obj({
       sceneIds: detachedIds,
-      originalEyes: oneOf(['open', 'closed', 'obscured'], {
-        description:
-          'Inspect the original face. Open requires two visible irises. Closed means two closed eyelids without visible irises. Choose obscured for a missing eye, heavy occlusion or uncertainty.',
-      }),
+      originalEyes,
       acceptCrop: opt(
         bool({
           description:
@@ -1124,9 +1144,23 @@ export function productionTools(
     name: 'inspect_portrait',
     replay: 'safe',
     description:
-      'Get an enlarged crop of the original face before reconstructing facial parts. Use if the eye or mouth masks are wrong. Skip if you just saw the original face crop.',
-    parameters: obj({ reason }),
-    execute: ({ reason }, api) => act(api.taskId, reason, () => portrait()),
+      'Inspect the original face crop. Before any eye drawing, if this close-up contradicts your initial reading, give take and the corrected originalEyes together. Changes no paint and makes no drawing request.',
+    parameters: obj({ reason, take: opt(int({ minimum: 1 })), originalEyes: opt(originalEyes) }),
+    execute: ({ reason, take: version, originalEyes: eyes }, api) =>
+      act(api.taskId, reason, async () => {
+        const r = job.current;
+        if (version === undefined && eyes === undefined && !r.needsFace) return portrait();
+        if (!eyes || version !== r.candidate?.number || !canRecheckEyes(job) || r.maxCalls - r.calls < 2)
+          throw new ToolProblem('请先查看当前原画的面部特写，再核对这一版的眼睛。');
+        if (eyes === r.originalEyes) {
+          if (r.steps.some((s) => s.task === api.taskId)) return portrait();
+          throw new ToolProblem('眼睛状态没有变化，请沿用当前选区或说明还需要作者确认的地方。');
+        }
+        const work = await current();
+        await job.update({ originalEyes: eyes });
+        job.inspect(work);
+        return portrait();
+      }),
   });
   const mark = arr(int({ minimum: 0, maximum: 1000 }), {
     minItems: 4,
@@ -1523,7 +1557,7 @@ export function productionTools(
     name: 'view_motion',
     replay: 'safe',
     description:
-      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. Zoom a current detail (seams, matte, revealed, openings) with its detail number and include its ms, zero and return in times. For revealed use detail here, reveal in repair_trail. Use area to compare missing objects with source paint. Omit layers for the composite or isolate IDs.',
+      'Inspect motion at selected times. Use face for eyes and lips, chest for cuffs, all for body. Zoom a current detail (seams, matte, revealed, openings) with its number and include its ms, zero and return in times. For revealed use detail here, reveal in repair_trail. Use layers alone to isolate a group. Combine area with up to four layer IDs to identify which overlapping layer causes an edge.',
     parameters: obj({
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
@@ -1534,7 +1568,7 @@ export function productionTools(
           minItems: 4,
           maxItems: 4,
           description:
-            'For a precise cut on a registered illustration give [x,y,width,height] in unposed document pixels. Adds a magnified grid comparing the original strokes with the current rendering. Omit detail and layers.',
+            'On aligned artwork give [x,y,width,height] in document pixels for the source and rest grid. Omit detail. With layers, set the second time to the problem frame for a side-by-side comparison with each layer visible and hidden.',
         }),
       ),
       reason,
@@ -1872,12 +1906,12 @@ export function productionTools(
   const backdrop = defineTool({
     name: 'restore_backdrop',
     description:
-      'Only when the artist explicitly asks to bring back the full original setting. Preview the original PNG behind the character as a separate still layer. Hidden areas are estimated locally. Check the whole frame and moving edges before keep_patch. For just one prop use extract_prop. No drawing call.',
+      'When the artist asks to keep the original composition or setting, preview the scene behind the character as a separate still layer. Hidden paint is estimated locally. Compare edges in motion before keep_patch. For a transparent character keep only essential objects with extract_prop. No drawing call.',
     parameters: obj({
       take: int({ minimum: 1 }),
       request: str({
         minLength: 1,
-        description: 'Exact words asking for the full setting from the artist in this exchange.',
+        description: 'Quote the artist’s words asking to preserve the composition or setting in this exchange.',
       }),
     }),
     execute: ({ take: version, request }, api) =>
@@ -1887,7 +1921,7 @@ export function productionTools(
           throw new ToolProblem('请先核对当前画面及原画。需要留出采用、试放和检查的步骤。');
         const quote = request.trim();
         if (!quote || !authorIntent(intent, editBase?.dialogue).includes(quote))
-          throw new ToolProblem('只有作者明确要求恢复整幅原画背景时才可使用，请引用本轮作者原话。');
+          throw new ToolProblem('请引用作者本轮要求保留构图或背景的原话。');
         const base = await current();
         job.paintReview = undefined;
         let proposed;

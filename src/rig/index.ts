@@ -2093,7 +2093,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const view = !withReference ? work.doc.view : undefined;
     if(view) for (const id of view.selection)
       if(work.page.layers.some(l=>l.id===id))selected.add(id);
-    inspect(view?.pane ?? 'animate');
+    inspect(view?.pane ?? (work.firstResponse ? 'feedback' : 'animate'));
     editTool('bind');
     input('compare').checked = input('original').checked = false;
     describeShadeRange();
@@ -2462,7 +2462,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   studio.addEventListener(
     'click',
     (event) => {
-      if (event.target instanceof Element && event.target.closest('#rig-filmViews')) return;
+      // Watching a preview or reading the cost of a step doesn't move
+      // the author to another project or editing position.
+      if (event.target instanceof Element && event.target.closest('#rig-filmViews, #rig-steps')) return;
       epoch++;
     },
     true,
@@ -2619,6 +2621,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           '第 ' + t.step + ' 步',
           t.mode === 'stream' ? '流式' : '同步',
           t.firstMs === undefined ? '' : '首次返回 ' + seconds(t.firstMs),
+          t.unavailableAction ? '操作不可用，未执行' : '',
           (t.phase === 'completed' ? '完成 ' : t.phase === 'failed' ? '未完成 ' : '已停止 ') +
             seconds(t.elapsedMs),
         ]
@@ -3053,6 +3056,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     more.append(
       title,
       '每次看图最多等待 5 分钟，输出上限 ' + verified.director.maxOutput.toLocaleString() + ' 个 token。',
+      '若所选操作明确不可用，助手可用剩余次数改选一次。结果不明时暂停。',
     );
     summary.append(more);
     button('send').textContent =
@@ -3208,7 +3212,6 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         work.firstResponse = active.firstResponse;
         artwork.set(work.original, () => active.source());
         display(work, true);
-        inspect('feedback');
         if (!matchMedia('(prefers-reduced-motion: reduce)').matches && document.visibilityState === 'visible')
           togglePlay(true);
       } else offer(work, active);
