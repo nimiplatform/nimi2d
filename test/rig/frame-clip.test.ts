@@ -160,8 +160,44 @@ test('a crop keeps the same idle weights on every new vertex and leaves room for
     for (let v = 0; v < base.count; v++) {
       const x = base.getX(v) + idle[0].delta[3 * v] + (speech ? 0.2 : 0);
       assert.ok(x <= 2 + 1e-6);
+      if (!speech) {
+        // The left edge can move 0.7, the right only 0.4. Every point
+        // inserted by the listening cut must follow that same surface.
+        const u = mesh.geometry.attributes.uv.getX(v);
+        assert.ok(Math.abs(idle[0].delta[3 * v] - (0.7 - 0.3 * u)) < 1e-6);
+      }
     }
     assert.equal(idle[0].delta[0], Math.fround(0.7));
+  }
+});
+
+test('a thin cut may flatten on any frame edge without inverting the opposite corner', () => {
+  for (const axis of [0, 1]) for (const sign of [-1, 1]) {
+    const out = surface(0);
+    const geometry = out.mesh.geometry;
+    geometry.setIndex([0, 1, 2]);
+    // A triangle crosses the edge at rest. Its inside quadrilateral
+    // nearly flattens as the first two vertices reach the same edge.
+    const edge = (axis ? 1 : 2) * sign;
+    const start = [-0.6, -0.5, 0.5], end = [0.001, 0, -0.00008];
+    const base = geometry.attributes.position, move = geometry.morphAttributes.position![0];
+    for (let i = 0; i < 3; ++i) {
+      base.setComponent(i, axis, edge + sign * start[i] / 50);
+      base.setComponent(i, 1 - axis, [10, 11, 20][i] / 50);
+      move.setComponent(i, axis, edge + sign * end[i] / 50 - base.getComponent(i, axis));
+    }
+    cropBakedSurface(out.mesh, out.track, page, budget);
+    const at = playback(out);
+    for (const t of [0, 0.5, 0.999, 1, 1.001, 1.5]) {
+      const { xy, mesh: { triangles } } = at(t);
+      assert.equal(triangles.length, 9);
+      for (let i = 0; i < triangles.length; i += 3) {
+        const [a, b, c] = triangles.slice(i, i + 3).map((v) => v * 2);
+        const area = (xy[b] - xy[a]) * (xy[c + 1] - xy[a + 1]) -
+          (xy[b + 1] - xy[a + 1]) * (xy[c] - xy[a]);
+        assert.ok(area * sign * (axis ? -1 : 1) >= -1e-6);
+      }
+    }
   }
 });
 

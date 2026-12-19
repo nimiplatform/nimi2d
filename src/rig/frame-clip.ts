@@ -54,21 +54,21 @@ const tooLarge = '按原画幅裁切的网格超过 64 MiB，请缩小原画或�
 
 // A triangle outside the frame may collapse onto an edge. Its swept area
 // must never change sign, including between keys where area is quadratic.
-function checkWinding(triangles: number[], poses: Float32Array[], height: number) {
-  for (let j = 0; j < triangles.length; j += 3) {
-    const a = triangles[j] * 3,
-      b = triangles[j + 1] * 3,
-      c = triangles[j + 2] * 3;
+function stableFan(face: number[], poses: Float32Array[], height: number) {
+  let sign = 0;
+  const agrees = (area: number) => {
+    if ((Math.abs(area) * height * height) / 8 < 1e-6) return true;
+    sign ||= Math.sign(area);
+    return sign * area >= 0;
+  };
+  for (let j = 2; j < face.length; j++) {
+    const a = face[0] * 3,
+      b = face[j - 1] * 3,
+      c = face[j] * 3;
     const cross = (p: Values, q: Values) =>
       (p[b] - p[a]) * (q[c + 1] - q[a + 1]) - (p[b + 1] - p[a + 1]) * (q[c] - q[a]);
-    let sign = 0;
-    const check = (area: number) => {
-      if ((Math.abs(area) * height * height) / 8 < 1e-6) return;
-      sign ||= Math.sign(area);
-      if (sign * area < 0) throw new Error('画框边缘出现翻折，请调整动作或导出完整动作。');
-    };
     let start = cross(poses[0], poses[0]);
-    check(start);
+    if (!agrees(start)) return false;
     for (let i = 1; i < poses.length; i++) {
       const p = poses[i - 1],
         q = poses[i],
@@ -76,11 +76,12 @@ function checkWinding(triangles: number[], poses: Float32Array[], height: number
       const linear = cross(p, q) + cross(q, p) - 2 * start;
       const quadratic = end - start - linear;
       const t = -linear / (2 * quadratic);
-      if (t > 0 && t < 1) check(start + t * (linear + t * quadratic));
-      check(end);
+      if (t > 0 && t < 1 && !agrees(start + t * (linear + t * quadratic))) return false;
+      if (!agrees(end)) return false;
       start = end;
     }
   }
+  return true;
 }
 
 // Keep the resting loop in the same crop. Its breathing poses interpolate
@@ -186,12 +187,10 @@ export function cropBakedSurface(
       });
       if (side.some((v) => v > 0)) faces = split(faces, points, side, maxPoints);
     }
-  const triangles: number[] = [];
-  for (const face of faces)
-    for (let k = 2; k < face.length; k++) triangles.push(face[0], face[k - 1], face[k]);
+  const indexCount = faces.reduce((total, face) => total + (face.length - 2) * 3, 0);
   const bytes =
     4 * ((5 + 3 * n) * points.length + n * frames.length) +
-    triangles.length * (points.length >= 65536 ? 4 : 2);
+    indexCount * (points.length >= 65536 ? 4 : 2);
   if (bytes > budget) throw new Error(tooLarge);
   const poses = frames.map(({ delta }) =>
     Float32Array.from({ length: 3 * points.length }, (_, j) => {
@@ -201,9 +200,22 @@ export function cropBakedSurface(
       return axis === 2 ? x : Math.max(-bounds[axis], Math.min(bounds[axis], x));
     }),
   );
-  checkWinding(triangles, poses, h);
-  // Every gesture shares the new edge vertices. Transfer the idle
-  // displacements with the same barycentric coordinates as their UVs.
+  const triangles: number[] = [];
+  for (const face of faces) {
+    // A thin cut polygon can flatten against the frame on one diagonal
+    // and fold on another. Use one winding-safe fan for the entire take.
+    let first = 0;
+    while (!stableFan(face, poses, h)) {
+      if (face.length === 3 || ++first === face.length)
+        throw new Error('画框边缘出现翻折，请调整动作或导出完整动作。');
+      face.push(face.shift()!);
+    }
+    for (let k = 2; k < face.length; k++) triangles.push(face[0], face[k - 1], face[k]);
+  }
+  // Fit the original vertices before transferring their displacement.
+  // Clamping each cut vertex independently can fold a sliver of the
+  // sleeve during breathing, even when its listening track is sound.
+  fitIdle(idle, poses[0].subarray(0, base.length), bounds);
   for (const shape of idle)
     shape.delta = Float32Array.from({ length: 3 * points.length }, (_, j) =>
       interpolate(points[Math.floor(j / 3)], shape.delta, 3, j % 3),
