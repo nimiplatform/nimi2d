@@ -110,10 +110,14 @@ export function protectInk(work: Active, layer: Layer, before: ImageData, after:
 
   const w = before.width;
   function covered(k: number) {
-    const id = owners[k];
-    if (!id || id === exposed || !(k % w) || k % w === w - 1) return false;
+    const id = owners[k],
+      x = k % w;
+    if (!id || id === exposed) return false;
+    // A transparent neighbour contributes no ink. Protecting the empty
+    // side of a cut would strand a one-pixel ring of the old padding.
     for (const j of [k - w, k, k + w])
-      if (owners[j - 1] !== id || owners[j] !== id || owners[j + 1] !== id) return false;
+      for (let i = j - Number(x > 0); i <= j + Number(x + 1 < w); i++)
+        if (before.data[4 * i + 3] && owners[i] !== id) return false;
     return true;
   }
 

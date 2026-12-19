@@ -218,6 +218,18 @@ test('a wide erase over a moving seam can only cut covered padding, keeping tran
   assert.deepEqual(at(20, 59), [61, 40, 30, 255]);
 });
 
+test('a transparent neighbour does not leave a ring of padding around a moving silhouette', async () => {
+  const base = sheet('p0', 0, 0, 80, 80, (x) => (x >= 12 && x < 58 ? 255 : 0));
+  const cover = sheet('p1', 12, 0, 23, 80);
+  const work = await drawing([base, cover], 80, 80);
+  const at = trim(work, base);
+  // The outer edge is pure underlap. Only the far side borders the original arm.
+  assert.equal(at(12)[3], 0);
+  assert.equal(at(33)[3], 0);
+  assert.equal(at(34)[3], 255);
+  assert.equal(at(35)[3], 255);
+});
+
 test('an eraser can still remove added paint outside the original cut', async () => {
   const blank = sheet('p0', 8, 4, 40, 50, (x) => (x < 7 ? 0 : 255));
   const old = await drawing([blank]);
