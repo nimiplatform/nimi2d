@@ -297,7 +297,10 @@ export function blinkIssue(m: Motion, op: Patch, selected: Patch[]): string | nu
     )
       m = apply(m, change);
   }
-  return motion.safeParse(apply(m, op)).success ? null : '与现在的动作重叠或超出片段。';
+  const result = motion.safeParse(apply(m, op));
+  if (result.success) return null;
+  const issue = result.error.issues.find((issue) => issue.code === 'custom');
+  return issue?.message ?? '这次修改超出了当前片段的限制。';
 }
 
 export function conflict(m: Motion, c: Suggestion, op: Patch, selected: Patch[] = []): string | null {

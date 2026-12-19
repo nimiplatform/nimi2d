@@ -188,7 +188,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const promptField = get<HTMLTextAreaElement>('prompt');
   const forms = new Map<string, LocalForm>();
   let task: { form: RequestForm; controller?: AbortController } | undefined;
-  const candidateChecks: (() => void)[] = [];
+  const candidateChecks: { review: () => void; controls: () => void }[] = [];
   const viewWarning = document.createElement('p');
   viewWarning.setAttribute('role', 'alert');
   viewWarning.hidden = true;
@@ -588,7 +588,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('backup').disabled = !!draft;
     button('deliver').disabled =
       !!draft || !!viewed || !!unavailableExpression(session!.body, current(), session!.support);
-    for (const action of get('candidates').querySelectorAll('button')) action.disabled = !!draft;
+    for (const card of candidateChecks) card.controls();
   }
   function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture', added?: Clip) {
     if (!session || viewed) return;
@@ -1226,17 +1226,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
           });
           previous = warnings;
+          controls();
           if (compared === c && choices().length !== checked.length) {
             show();
             notice('勾选内容已变，请重新对照。');
           }
           return warnings;
         }
-        checkEffects();
-        candidateChecks.push(checkEffects);
         const row = document.createElement('div');
         row.className = 'row';
-        row.append(
+        const selectedActions = [
           action('对照', () => {
             try {
               if (!choices().length) throw new Error('请勾选需要对照的修改。');
@@ -1261,15 +1260,23 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               if (next.current === p.current && !get('motion').hidden) notice('已采用，动作与当前版本一致。');
             }),
           ),
-        );
-        if (!prior)
-          row.append(
-            action('暂不采用', () =>
+        ];
+        const dismiss = prior
+          ? undefined
+          : action('暂不采用', () =>
               run(async () => {
                 if (session?.project.current === p.current) await commit(decide(session.project, key, [], false));
               }),
-            ),
-          );
+            );
+        function controls() {
+          const disabled = !!draft || !choices().length;
+          for (const b of selectedActions) b.disabled = disabled;
+          if (dismiss) dismiss.disabled = !!draft;
+        }
+        checkEffects();
+        candidateChecks.push({ review: checkEffects, controls });
+        row.append(...selectedActions);
+        if (dismiss) row.append(dismiss);
         article.append(row);
         return article;
       });
@@ -1588,7 +1595,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       input('happy').value = input('aa').value = '0';
       input('protect').checked = false;
       draw();
-      candidateChecks.forEach((check) => check());
+        candidateChecks.forEach((card) => card.review());
     };
     button('motionName').onclick = () => {
       const dialog = get<HTMLDialogElement>('rename');
@@ -1670,7 +1677,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     for (const key of ['happy', 'aa', 'protect'])
       input(key).oninput = () => {
         draw();
-        candidateChecks.forEach((update) => update());
+        candidateChecks.forEach((card) => card.review());
       };
     input('lock').onchange = () =>
       update(eyeLockChange(displayed(), input('lock').checked), '切换眼球锁定');

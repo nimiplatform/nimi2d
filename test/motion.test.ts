@@ -173,6 +173,7 @@ test('revisit only the unused parts of a late suggestion using the original blin
   assert.equal(continued.current.motion.lean, 7);
   assert.deepEqual(continued.current.motion.blinks, [{ ...first, start: 600, hold: 140 }, last]);
   assert.deepEqual(continued.decisions.map(remaining), [[2]]);
+  assert.match(conflict(continued.current.motion, c, c.changes[2])!, /600 ms 与 930 ms.*955 ms/);
   assert.deepEqual(continued.decisions[0].accepted, c.changes.slice(0, 2));
   assert.deepEqual(continued.decisions[0].candidate, c);
   assert.deepEqual(continued.candidates, []);
