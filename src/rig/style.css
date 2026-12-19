@@ -770,6 +770,20 @@
   color: var(--accent);
   font-weight: 550;
 }
+.rig-workspace #rig-idleTime {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.rig-workspace #rig-idle, #rig-duetIdle {
+  white-space: nowrap;
+}
+.rig-workspace .playbar:has(#rig-idle[aria-pressed=true]) .legend {
+  display: none;
+}
 .rig-workspace .timecode {
   font-variant-numeric: tabular-nums;
   min-width: 70px;
@@ -1238,7 +1252,7 @@
   flex-wrap: nowrap;
 }
 @media (max-width: 1020px) {
-  .rig-workspace .playbar .row:has(#rig-locate:not([hidden])) .legend {
+  .rig-workspace .playbar .row:has(:is(#rig-locate,#rig-idle):not([hidden])) .legend {
     display: none;
   }
 }

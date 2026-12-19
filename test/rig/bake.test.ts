@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
-import { bakePart, bakeSurface, finishTextures } from '../../src/rig/stage';
+import { AnimationClip, AnimationMixer, Group, Mesh, Scene, Vector3 } from 'three';
+import { bakePart, bakeSurface, deliveryTracks, finishTextures, type Figure } from '../../src/rig/stage';
+import { idleDuration, idlePose } from '../../src/rig/idle';
+import { measureMotion } from '../../src/rig/agent/playback';
 import { firstSwingAtKeys } from '../../src/rig/agent/playback';
 import { parseGLB } from '../../src/glb';
 import { rasterize } from '../../src/rig/seam';
 import {
+  motion,
   mouthReviewTime,
   mouthWeight,
   neutral,
@@ -47,6 +50,66 @@ const parts = page.layers.slice(2).map((layer) => ({
   mesh: triangulate(layer, new Uint8ClampedArray(4 * layer.w * layer.h).fill(255), layer.w, layer.h),
 }));
 const clip = { turn: -1, gaze: -1, mouth: 1, blink: 1, blinkMs: 420, arm: 1, drag: 1, leftCorrection: -1 };
+
+test('a resting loop has its own eyelids and breath and never takes over Listening or the speech shapes', () => {
+  function read(patch = {}) {
+    const scene = new Scene();
+    const m = motion.parse({ ...clip, ...patch });
+    const figure: Figure = {
+      page, structure: { ...settings, motion: m }, parts: parts.map(p => ({ ...p, map: p.layer.texture })),
+      issues: [], changed: 0, basis: { motion: m, layers: [] }, missedMasks: new Map(),
+    };
+    const clips = deliveryTracks(figure, scene, false);
+    const root = new Group().add(...scene.children);
+    const meshes = root.children as Mesh[];
+    return { m, meshes, root, clips };
+  }
+  const quiet = read();
+  assert.deepEqual(quiet.clips.map(c => c.name), ['Listening']);
+  const { root, m, clips, meshes } = read({ breath: 0.85, idleBlink: true });
+  assert.deepEqual(clips.map(c => c.name), ['Listening', 'Idle']);
+  const original = measureMotion(quiet.root, quiet.clips[0], quiet.meshes, page.h);
+  const speaking = measureMotion(root, clips[0], meshes, page.h);
+  const p = new Vector3(), q = new Vector3();
+  for (const ms of [0, 430, 955, 1460, 2490, 3200]) {
+    original.seek(ms / 1000);
+    speaking.seek(ms / 1000);
+    meshes.forEach((mesh, i) => {
+      for (const v of new Set(mesh.geometry.index!.array)) {
+        mesh.getVertexPosition(v, p);
+        quiet.meshes[i].getVertexPosition(v, q);
+        assert.deepEqual(p, q);
+      }
+    });
+  }
+  speaking.stop();
+  const idle = measureMotion(root, clips[1], meshes, page.h, 'Idle');
+  assert.ok(idle.maxTravelPx > 1);
+  assert.equal(idle.returnErrorPx, 0);
+  for (const ms of [0, 450, 1750, 2342, 2382, 2440, 2516, 2540, 3800, 7460, 10830, idleDuration]) {
+    idle.seek(ms / 1000);
+    meshes.forEach((mesh, i) => {
+      const part = parts[i];
+      for (const [name, index] of Object.entries(mesh.morphTargetDictionary!)) {
+        if (name === 'jawOpen') assert.equal(mesh.morphTargetInfluences![index], 0);
+        if (name === 'mouthClose') assert.equal(mesh.morphTargetInfluences![index], 1);
+      }
+      const xy = poseMesh(part.mesh, part.layer, part.joint, idlePose(m, ms), m.leftCorrection);
+      for (const v of new Set(mesh.geometry.index!.array)) {
+        mesh.getVertexPosition(v, p);
+        const dx = (p.x * page.h + page.w) / 2 - xy[2 * v];
+        const dy = ((1 - p.y) * page.h) / 2 - xy[2 * v + 1];
+        assert.ok(Math.hypot(dx, dy) < 0.2, [ms, mesh.name, v, dx, dy].join(' '));
+      }
+    });
+  }
+  idle.stop();
+  assert.throws(() => read({ closedAtRest: true, idleBlink: true }), /待机/);
+  assert.throws(() => measureMotion(root, clips[1], meshes, page.h), /倾听/);
+  clips[1].tracks[0].values[0] = 0.4;
+  assert.throws(() => measureMotion(root, clips[1], meshes, page.h, 'Idle'), /不完整/);
+});
+
 function vertices(part: (typeof parts)[number], ms: number, motion = clip) {
   return poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
 }

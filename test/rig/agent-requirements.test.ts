@@ -92,3 +92,12 @@ test('locked timing follows the individual layer and driver, including an initia
   assert.match(changedLock(cloth, b, snapshot(cloth))!, /衣摆曲线已锁定/);
   assert.match(readyIssues(cloth, b, { motion: defaultMotion }).join(), /缺少/);
 });
+test('an idle blink is separate from the listening blink and honours resting-eye choices', () => {
+  const a = defaultMotion;
+  for (const change of [{ breath: 0.75 }, { idleBlink: true }, { openEyes: 0.85 }]) {
+    assert.match(changedLock('锁定待机曲线', a, { ...a, ...change })!, /待机曲线已锁定/);
+  }
+  assert.equal(changedLock('锁定待机曲线', a, { ...a, blinkMs: 300, gaze: 0 }), undefined);
+  assert.equal(changedLock('锁定呼吸曲线', a, { ...a, idleBlink: true }), undefined);
+  assert.match(changedLock('锁定呼吸曲线', a, { ...a, breath: 0.4 })!, /呼吸曲线已锁定/);
+});

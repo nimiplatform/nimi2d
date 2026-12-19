@@ -1,5 +1,6 @@
 import { BufferAttribute, type Mesh, type NumberKeyframeTrack } from 'three';
 import type { Page } from './rig';
+import type { IdleShape } from './idle';
 
 type Values = ArrayLike<number>;
 type Frame = { time: number; delta: Values };
@@ -82,6 +83,29 @@ function checkWinding(triangles: number[], poses: Float32Array[], height: number
   }
 }
 
+// Keep the resting loop in the same crop. Its breathing poses interpolate
+// among themselves, as do its eyelids. The two groups can overlap, and
+// the jaw may be driven independently by a voice.
+function fitIdle(
+  shapes: IdleShape[],
+  base: Values,
+  bounds: number[],
+  speech?: Values,
+) {
+  if (!shapes.length) return;
+  const lids = shapes.filter(s => s.name.startsWith('lid'));
+  const body = shapes.filter(s => !s.name.startsWith('lid'));
+  for (let axis = 0; axis < 2; ++axis)
+    for (let i = axis; i < base.length; i += 3)
+      for (const sign of [-1, 1]) {
+        const edge = bounds[axis] - sign * base[i] - Math.max(0, sign * (speech?.[i] ?? 0));
+        const room = edge - Math.max(0, ...lids.map(s => sign * s.delta[i]));
+        if (room < -1e-6) throw new Error('待机时眼睑越出画幅。请为眨眼留出空间或导出完整动作。');
+        for (const shape of body)
+          if (sign * shape.delta[i] > room) shape.delta[i] = sign * Math.max(0, room);
+      }
+}
+
 // Only bakeSurface's temporary export mesh is edited here. The listening
 // track uses a single full pose at each interior key and zero at both ends.
 export function cropBakedSurface(
@@ -89,6 +113,7 @@ export function cropBakedSurface(
   track: NumberKeyframeTrack,
   { w, h }: Pick<Page, 'w' | 'h'>,
   budget: number,
+  idle: IdleShape[] = [],
 ) {
   const g = mesh.geometry,
     position = g.attributes.position,
@@ -114,8 +139,10 @@ export function cropBakedSurface(
         }
       }
     }
-  if (!planes.length)
+  if (!planes.length) {
+    fitIdle(idle, base, bounds, speech);
     return (base.length * (1 + shapes.length) + uv.length + track.values.length) * 4 + indices.byteLength;
+  }
   if (speech) throw new Error('口型会越出原画幅。请为说话留出空间或导出完整动作。');
 
   const zero = new Float32Array(base.length);
@@ -175,6 +202,13 @@ export function cropBakedSurface(
     }),
   );
   checkWinding(triangles, poses, h);
+  // Every gesture shares the new edge vertices. Transfer the idle
+  // displacements with the same barycentric coordinates as their UVs.
+  for (const shape of idle)
+    shape.delta = Float32Array.from({ length: 3 * points.length }, (_, j) =>
+      interpolate(points[Math.floor(j / 3)], shape.delta, 3, j % 3),
+    );
+  fitIdle(idle, poses[0], bounds);
   g.setIndex(triangles);
   g.setAttribute('position', new BufferAttribute(poses[0], 3));
   g.setAttribute(

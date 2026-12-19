@@ -162,6 +162,26 @@ export async function compareDelivery(
       samples.push({ ms, ...pixelDifferences(a, b, width, height) });
     }
     const strongest = samples.reduce((p, q) => (q.totalDelta > p.totalDelta ? q : p));
+    // An idle-only revision has identical Listening tracks. Compare the
+    // exported resting loops too, holding either static original at rest.
+    const waiting = first.idle || second.idle ? [1750, 2440, 3720] : [];
+    function wait(take: Delivery, ms: number, buffer: Uint8Array) {
+      if (take.idle) {
+        take.stop();
+        take.idle.seek(ms / 1000);
+      } else take.seek(0);
+      player.render(take.scene, camera);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buffer);
+    }
+    const idleFrames = waiting.map((ms) => {
+      wait(first, ms, a);
+      wait(second!, ms, b);
+      return { ms, ...pixelDifferences(a, b, width, height) };
+    });
+    first.idle?.stop();
+    second.idle?.stop();
+    const resting = idleFrames.sort((p, q) => q.totalDelta - p.totalDelta)[0];
+    const idleChange = resting?.changedPixels ? resting : undefined;
     const fallback = layers[0];
     const focus =
       strongest.totalDelta || fallback
@@ -178,7 +198,7 @@ export async function compareDelivery(
       overview = Math.min(470, Math.max(254, Math.round((cell * h) / w))),
       zoom = 272;
     const detailTimes = focus ? [...new Set([atMs, focus.ms])] : [];
-    const sheet = canvas(2 * cell, caption + overview + (caption + zoom) * detailTimes.length);
+    const sheet = canvas(2 * cell, caption + overview + (caption + zoom) * (detailTimes.length + Number(!!idleChange)));
     const g = sheet.getContext('2d')!;
     g.fillStyle = '#182028';
     g.fillRect(0, 0, sheet.width, sheet.height);
@@ -196,17 +216,37 @@ export async function compareDelivery(
     }
     const fit = Math.min((cell - 3) / width, overview / height);
     row(atMs, 0, '全图', width * fit, height * fit);
-    let detail;
-    if (focus) {
+    function detailBox(f: { x: number; y: number; ms: number; source: string }) {
       const span = Math.min(Math.max(w, h) / 6, w, (h * (cell - 2)) / zoom);
       const cropH = (span * zoom) / (cell - 2);
-      const x = Math.max(0, Math.min(w - span, focus.x - span / 2)),
-        y = Math.max(0, Math.min(h - cropH, focus.y - cropH / 2));
-      detail = { ms: focus.ms, source: focus.source, boxPx: { x, y, width: span, height: cropH } };
+      const x = Math.max(0, Math.min(w - span, f.x - span / 2)),
+        y = Math.max(0, Math.min(h - cropH, f.y - cropH / 2));
+      return { ms: f.ms, source: f.source, boxPx: { x, y, width: span, height: cropH } };
+    }
+    let detail;
+    if (focus) {
+      detail = detailBox(focus);
+      const { x, y, width: span, height: cropH } = detail.boxPx;
       camera.setViewOffset(w, h, x, y, span, cropH);
       player.setSize(cell - 2, zoom, false);
       for (const [i, ms] of detailTimes.entries())
         row(ms, overview + caption + i * (caption + zoom), '同一局部', cell - 2, zoom);
+    }
+    let idleDetail;
+    if (idleChange) {
+      idleDetail = detailBox({ ...idleChange, source: 'sampled pixels', x: idleChange.x * w, y: idleChange.y * h });
+      const box = idleDetail.boxPx;
+      camera.setViewOffset(w, h, box.x, box.y, box.width, box.height);
+      player.setSize(cell - 2, zoom, false);
+      const y = overview + caption + detailTimes.length * (caption + zoom);
+      shots.forEach((take, i) => {
+        take.stop();
+        take.idle?.seek(idleChange.ms / 1000);
+        player.render(take.scene, camera);
+        const mid = (i + 0.5) * cell;
+        g.fillText((i ? '修改后' : '当前') + '   ·   待机 ' + idleChange.ms + ' ms', mid, y + 23);
+        g.drawImage(player.domElement, i * cell + 1, y + caption, cell - 2, zoom);
+      });
     }
     if (gl.isContextLost()) throw new Error('动画回放中断，请重新对照。');
     return {
@@ -220,6 +260,9 @@ export async function compareDelivery(
         unmatched: geometry.unmatched,
         unchanged: geometry.unchanged,
         frames: samples.map(({ x, y, ...counts }) => counts),
+        ...(idleFrames.length && {
+          idleDetail, idleFrames: idleFrames.map(({ x, y, ...counts }) => counts),
+        }),
         detail,
       },
     };

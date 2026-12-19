@@ -67,6 +67,25 @@ const pins: FlexPin[] = [
   { target: 'p3', point: [131.5, 122.5] },
 ];
 
+test('review a resting change separately from the gesture and protect a newly closed resting pose', async () => {
+  const author = await drawing();
+  const next = await revise(draft(author), [motion(author, { breath: 0.6, idleBlink: true })]);
+  const latest = await revise(author, [motion(author, { turn: -0.7, closedAtRest: true })]);
+  const proposed = propose(author, next, latest).choices;
+  const blink = proposed.find(c => c.id === 'motion.idleBlink')!;
+  assert.equal(blink.conflict, true);
+  assert.match(blink.blocked!, /闭眼/);
+  await assert.rejects(applyChoices(author, next, latest, [blink.id]), /闭眼/);
+  const breath = proposed.find(c => c.id === 'motion.breath')!;
+  assert.equal(breath.conflict, false);
+  const kept = await applyChoices(author, next, latest, [breath.id]);
+  const saved = await reopen(kept);
+  assert.deepEqual(saved.figure.structure.motion, { ...latest.figure.structure.motion, breath: 0.6 });
+  const undo = edit(saved.doc, 'undo');
+  assert.deepEqual(buildRevision(saved.original, undo.past, saved.textures).structure.motion,
+    latest.figure.structure.motion);
+});
+
 test('an accepted short answer keeps its meaning through reopen, undo and redo', async () => {
   const author = await drawing();
   const dialogue = [{ request: '能自然些吗？', response: '是慢一点还是动得大一点？' }];
@@ -475,7 +494,7 @@ test('review a new support with its hand and cuff, independently of the original
   const item = (w: Active) => propose(base, next, w).choices.find((c) => c.id.startsWith('art.'))!;
   const slot = item(base);
   assert.doesNotMatch(slot.label, /face/);
-  assert.match(slot.label, /柜台.*支撑.*手套.*arm_R/);
+  assert.match(slot.label, /柜台.*支撑.*手套.*右臂/);
   const withTint = proposed([
     bind(added.layer, grip),
     repair,

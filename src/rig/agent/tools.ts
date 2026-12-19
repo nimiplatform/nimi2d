@@ -1,3 +1,4 @@
+import { layerName } from '../layer-name';
 import {
   createRegistry,
   defineExtension,
@@ -543,6 +544,9 @@ export function productionTools(
         ...(delivery?.overview && {
           composition:
             'Compare uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately. firstSwingAtKeys compares each layer with the same pose without free swing, in source pixels over the first half. Check the tips visually. Whole-body movement does not establish cloth or hair follow-through.',
+        }),
+        ...(delivery?.idleStrip && {
+          idleReview: 'Idle row shows the exported resting animation. Check whether shoulders and chin breathe together, the blink fits the character and the hands and costume stay intact.',
         }),
         ...(delivery?.mouthStrip && {
           mouthReview: 'Mouth row below the face: rest, opening, peak, release. Check lips and any teeth at these times. Watch for a collapsed smile, doubled lines or a cut across the teeth. A highlight alone is not a tooth.',
@@ -1665,6 +1669,14 @@ export function productionTools(
         description: 'Draw each painted pupil toward the middle of its opening before applying gaze. 0 keeps its original placement. Compare inspect_gaze trials on the whole face first.',
       })),
       blink: opt(unit),
+      breath: opt(num({
+        minimum: 0,
+        maximum: 1,
+        description: 'Idle breathing intensity. A separate loop with shoulder expansion and gentle head rise. Zero is still. Leaves the Listening gesture unchanged.',
+      })),
+      idleBlink: opt(bool({
+        description: 'Occasional natural blinks in the separate Idle loop. Only with open eyes at rest. Independent of the requested Listening blink.',
+      })),
       openEyes: opt(
         num({
           minimum: 0,
@@ -1933,7 +1945,7 @@ export function productionTools(
     );
     signal.throwIfAborted();
     if (!change && requireVisible) throw new ToolProblem('试放中未看到这笔修改，未保存。请检查图层和遮挡。');
-    const layer = part(proposed, id).name.slice(0, 64);
+    const layer = layerName(part(proposed, id).name).slice(0, 64);
     if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
     const { sample, ms, rest, motion } = change;
     const previewId = offerPatch(task, id, base, proposed, alsoChange);
@@ -2143,7 +2155,7 @@ export function productionTools(
           throw new ToolProblem(error instanceof Error ? error.message : '没有可修整的残边。');
         }
         const action = carryOutline
-          ? '试移轮廓到「' + part(base, cover).name.slice(0, 48) + '」'
+          ? '试移轮廓到「' + layerName(part(base, cover).name).slice(0, 48) + '」'
           : '修补残影';
         return comparePatch(api.taskId, id, base, proposed, true, action, carryOutline ? cover : undefined);
       }),
@@ -2258,9 +2270,9 @@ export function productionTools(
           text: { ...saved.text, layer: id, alsoChange, applied: true },
           step:
             '已将「' +
-            part(review.proposed, id).name.slice(0, 64) +
+            layerName(part(review.proposed, id).name).slice(0, 64) +
             '」' +
-            (alsoChange ? '与「' + part(review.proposed, alsoChange).name.slice(0, 64) + '」' : '') +
+            (alsoChange ? '与「' + layerName(part(review.proposed, alsoChange).name).slice(0, 64) + '」' : '') +
             '的修改存入候选',
         };
       }),

@@ -5,6 +5,7 @@ import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, typ
 import { canvas, pixels, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { cropBakedSurface } from './frame-clip';
+import { appendIdle, hasIdle, idlePose, idleShapes } from './idle';
 import { extendMesh } from './extend-mesh';
 import { mountFlexible } from './flexible';
 import { mountBreeze } from './breeze';
@@ -473,8 +474,9 @@ export function wholeTakeSpan(figure: Pick<Figure, 'page' | 'parts' | 'structure
   let span = 1;
   const times = new Set(poseTimes(motion));
   for (const { joint } of figure.parts) if (joint.breezeReview) times.add(joint.breezeReview.peakMs);
-  for (const time of times) {
-    const pose = sample(motion, time);
+  const poses = [...times].map((ms) => sample(motion, ms));
+  if (hasIdle(motion)) for (const t of [1570, 1750, 2440]) poses.push(idlePose(motion, t));
+  for (const pose of poses) {
     for (const { mesh, layer, joint } of figure.parts) {
       const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
       for (let i = 0; i < xy.length; i += 2) {
@@ -950,27 +952,45 @@ function cover(f: Figure) {
 
 const glbLimit = 64 * 1024 * 1024;
 
+export function deliveryTracks(f: Figure, scene: THREE.Scene, cropToPage: boolean) {
+  const keys = surfaceKeys(f);
+  const idle: THREE.NumberKeyframeTrack[] = [];
+  let remaining = glbLimit;
+  const tracks = f.parts.map((part, i) => {
+    const z = depth(i, f.parts.length);
+    const { mesh, track } = bakeSurface(part, f, z, keys.get(part.layer.id));
+    scene.add(mesh);
+    const active = hasIdle(f.structure.motion);
+    const eye = ['eye', 'white', 'iris', 'light', 'lash', 'blink'].includes(part.joint.role);
+    const shapes = active
+      ? idleShapes(f.structure.motion, eye, f.page.h, (pose) => positions(part, f, pose, z))
+      : [];
+    if (cropToPage) remaining -= cropBakedSurface(mesh, track, f.page, remaining, shapes);
+    if (active) {
+      const extra = appendIdle(mesh, track, shapes);
+      remaining -= extra.values.byteLength + extra.times.byteLength +
+        shapes.length * (mesh.geometry.attributes.position.array.byteLength + 4 * track.times.length);
+      if (remaining < 0) throw new Error('含待机动作的文件超出 64 MiB，请缩小原画后再导出。');
+      idle.push(extra);
+    }
+    return track;
+  });
+  const clips = [new THREE.AnimationClip('Listening', duration / 1000, tracks)];
+  if (idle.length) clips.push(new THREE.AnimationClip('Idle', -1, idle));
+  return clips;
+}
+
 export async function exportGLB(f: Figure, { cropToPage = false } = {}) {
   if (f.issues.length) throw new Error('请先修复绑定后再交付：' + f.issues.join('、'));
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
   const scene = new THREE.Scene();
-  const surfaces: Surface[] = [];
-  let remaining = glbLimit;
   try {
-    const keys = surfaceKeys(f);
-    const tracks = f.parts.map((part, i) => {
-      const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length), keys.get(part.layer.id));
-      surfaces.push(mesh);
-      if (cropToPage) remaining -= cropBakedSurface(mesh, track, f.page, remaining);
-      scene.add(mesh);
-      return track;
-    });
-    const motion = new THREE.AnimationClip('Listening', duration / 1000, tracks);
-    const result = await new GLTFExporter().parseAsync(scene, { binary: true, animations: [motion] });
+    const animations = deliveryTracks(f, scene, cropToPage);
+    const result = await new GLTFExporter().parseAsync(scene, { binary: true, animations });
     if (!(result instanceof ArrayBuffer)) throw new Error('无法生成独立 GLB');
     return finishTextures(result, cover(f));
   } finally {
-    surfaces.forEach(release);
+    for (const child of scene.children) release(child as Surface);
   }
 }
 

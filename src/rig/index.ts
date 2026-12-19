@@ -1,3 +1,4 @@
+import { layerName } from './layer-name';
 import { waitForNimiShell, type NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive } from '../storage';
 import { projectTitle } from '../library';
@@ -7,6 +8,7 @@ import { addBackdrop, hasBackdrop } from './backdrop';
 import { edit, importProject, pack, portable, start, unpack, withoutReview } from './document';
 import { keepReference, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
+import { hasIdle, idleDuration, idlePose } from './idle';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
   hasSurface,
@@ -128,44 +130,6 @@ function message(error: unknown) {
     return '请在 Nimi 中配置支持 SVG 的绘图模型';
   return error instanceof Error ? error.message : String(error);
 }
-
-// Only the part names in the drawing request have known meanings. Keep
-// custom artist labels and the underlying names used for matching intact.
-const partLabels = new Map([
-  ['back_hair', '后发'],
-  ['hair_bangs', '刘海'],
-  ['face_base', '脸部底色'],
-  ['body_inner', '身体底层'],
-  ['shirt', '上衣'],
-  ['collar', '领口'],
-  ['nose', '鼻子'],
-  ['mouth_closed', '闭嘴'],
-  ['mouth_open', '张嘴'],
-]);
-for (const [tag, side] of [
-  ['L', '左'],
-  ['R', '右'],
-]) {
-  for (const [name, label] of [
-    ['arm', '臂'],
-    ['sleeve', '袖'],
-    ['leg', '腿'],
-    ['brow', '眉'],
-    ['ear', '耳'],
-  ])
-    partLabels.set(name + '_' + tag, side + label);
-  for (const [name, label] of [
-    ['sclera', '眼白'],
-    ['iris', '眼虹膜'],
-    ['lash', '眼睫毛'],
-    ['lashes', '眼睫毛'],
-    ['closed', '眼闭合'],
-    ['highlight', '眼高光'],
-  ])
-    partLabels.set('eye_' + tag + '_' + name, side + label);
-}
-
-const layerName = (name: string) => partLabels.get(name) ?? name;
 
 export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const studio = document.createElement('section');
@@ -443,6 +407,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function currentLayer() {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
   }
+  const idle = button('idle');
+  const idleTime = input('idleTime');
+  idleTime.max = String(idleDuration);
+  const listening = timeline.closest<HTMLElement>('.take')!;
+  function showIdle(on: boolean) {
+    idleTime.hidden = !on;
+    listening.hidden = on;
+    idle.setAttribute('aria-pressed', String(on));
+    idle.textContent = on ? '回到倾听' : '看待机';
+  }
   function draw(preview?: Motion) {
     const directing = studio.classList.contains('directing');
     const figure = current
@@ -478,9 +452,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             p.joint.role === 'white' &&
             p.joint.dir === (active.x + active.w / 2 >= p.joint.headX ? 1 : -1)),
       );
-    const t = timeline.valueAsNumber;
+    const motion = preview ?? figure.structure.motion;
+    idle.hidden = !hasIdle(motion);
+    if (idle.hidden && !idleTime.hidden) {
+      pausePlayback();
+      showIdle(false);
+    }
+    const waiting = !idleTime.hidden;
+    const counter = waiting ? idleTime : timeline;
+    const end = waiting ? idleDuration : duration;
+    const t = counter.valueAsNumber;
     stage.draw(
-      sample(preview ?? figure.structure.motion, t),
+      waiting ? idlePose(motion, t) : sample(motion, t),
       current && !directing && input('wire').checked && !picking ? part?.layer.id : undefined,
       current && !directing && input('solo').checked ? part?.layer.id : undefined,
       current && !directing && !playing && !picking && !trial && !input('original').checked && !input('wire').checked
@@ -489,11 +472,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           : selected
         : undefined,
     );
-    el('cursor').style.left = (100 * t) / duration + '%';
-    el('timecode').textContent = reviewing || directing
-      ? (t / 1000).toFixed(2) + ' / ' + (duration / 1000).toFixed(2) + ' 秒'
+    if (!waiting) el('cursor').style.left = (100 * t) / duration + '%';
+    el('timecode').textContent = reviewing || directing || waiting
+      ? (t / 1000).toFixed(2) + ' / ' + (end / 1000).toFixed(2) + ' 秒'
       : t + ' ms';
-    timeline.ariaValueText = t + ' 毫秒';
+    counter.ariaValueText = t + ' 毫秒';
   }
   const locate = button('locate');
   let previousTime: number | undefined;
@@ -525,17 +508,22 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       };
     };
   }
-  function seek(ms: number) {
+  function pausePlayback() {
     clearLocation();
     cancelAnimationFrame(frame);
     playing = false;
     button('play').textContent = '播放';
+  }
+  function seek(ms: number) {
+    pausePlayback();
+    showIdle(false);
     timeline.valueAsNumber = ms;
     draw();
   }
   function togglePlay(once = false) {
     if (playing) {
-      seek(timeline.valueAsNumber);
+      pausePlayback();
+      draw();
       return;
     }
     if (current && !studio.classList.contains('directing')) clearRange();
@@ -546,22 +534,42 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearLocation();
     playing = true;
     button('play').textContent = '暂停';
-    const start = performance.now() - (timeline.valueAsNumber === duration ? 0 : timeline.valueAsNumber);
+    const counter = idleTime.hidden ? timeline : idleTime;
+    const end = Number(counter.max);
+    const start = performance.now() - (counter.valueAsNumber === end ? 0 : counter.valueAsNumber);
     function tick(time: number) {
       if (!playing) return;
       const elapsed = Math.max(0, time - start);
-      if ((once || reviewing) && elapsed >= duration) {
+      if ((once || reviewing) && counter === timeline && elapsed >= duration) {
         seek(once ? 0 : duration);
         return;
       }
-      timeline.valueAsNumber = Math.round(elapsed % duration);
+      counter.valueAsNumber = Math.round(elapsed % end);
       if (studio.offsetWidth) draw();
-      frame = requestAnimationFrame(tick);
+      if (playing) frame = requestAnimationFrame(tick);
     }
     frame = requestAnimationFrame(tick);
   }
   button('play').onclick = () => togglePlay();
-  button('reset').onclick = () => seek(0);
+  button('reset').onclick = () => {
+    if (idleTime.hidden) return seek(0);
+    pausePlayback();
+    idleTime.value = '0';
+    draw();
+  };
+
+  idle.onclick = () => {
+    if (!idleTime.hidden) return seek(timeline.valueAsNumber);
+    pausePlayback();
+    idleTime.value = '0';
+    showIdle(true);
+    draw();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay();
+  };
+  idleTime.oninput = () => {
+    pausePlayback();
+    draw();
+  };
 
   timeline.oninput = () => seek(timeline.valueAsNumber);
   for (const id of ['wire', 'solo']) input(id).onchange = () => draw();
@@ -1635,11 +1643,26 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     );
     closed.checked = !!motion.closedAtRest;
     closed.onchange = () => {
+      if (closed.checked && motion.idleBlink) {
+        closed.checked = false;
+        return status('请先关闭下方的待机眨眼，再让角色闭眼休息。');
+      }
       const next = { ...motion };
       if (closed.checked) next.closedAtRest = true;
       else delete next.closedAtRest;
       commit({ kind: 'motion', motion: next });
     };
+    const idleBlink = input('idleBlink');
+    idleBlink.checked = !!motion.idleBlink;
+    idleBlink.disabled = !!motion.closedAtRest;
+    idleBlink.onchange = () => {
+      commit({ kind: 'motion', motion: { ...motion, idleBlink: idleBlink.checked } });
+      if (idleBlink.checked && idleTime.hidden && !idle.hidden) idle.click();
+    };
+    slider(el('idleMotion'), '呼吸', motion.breath ?? 0, 0, 1, 0.05, (breath) => {
+      commit({ kind: 'motion', motion: { ...motion, breath } });
+      if (breath && idleTime.hidden && !idle.hidden) idle.click();
+    });
     const curves = el('curves');
     curves.replaceChildren();
     for (const [channel, color] of [

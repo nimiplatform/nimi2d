@@ -692,7 +692,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (next === current) throw new Error('这些修改已在当前工程中。');
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       const face = selection.some((id) =>
-        /^motion\.(openEyes|gaze|blink|leftCorrection|mouth|singleOpening)/.test(id),
+        /^motion\.(openEyes|gaze|yaw|centerGaze|blink|leftCorrection|mouth|singleOpening)/.test(id),
       );
       if (preview && !(await compareTakes(dialog, current, next, face, editor.time()))) return;
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');

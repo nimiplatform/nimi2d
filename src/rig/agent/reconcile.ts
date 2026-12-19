@@ -1,3 +1,4 @@
+import { layerName } from '../layer-name';
 import { addedBackdrop } from '../backdrop';
 import { pack } from '../document';
 import { motionDefaults } from './requirements';
@@ -49,6 +50,8 @@ const labels: Record<string, string> = {
   preserveLipShape: '保留原画唇形',
   reduceLipOverlap: '减轻唇线重叠',
   closedAtRest: '起始闭眼',
+  idleBlink: '待机眨眼',
+  breath: '待机呼吸',
   gain: '运动幅度',
   swayDelayMs: '摆动延后',
   width: '宽度',
@@ -254,7 +257,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     b = proposed.figure.structure,
     c = current.figure.structure;
   const names = new Map([...current.page.layers, ...proposed.page.layers].map((l) => [l.id, l.name]));
-  const name = (id: string) => names.get(id) ?? '缺失图层';
+  const name = (id: string) => layerName(names.get(id) ?? '缺失图层');
   const choices: Choice[] = [];
   const take = (choice: Choice) => {
     choices.push(choice);
@@ -271,6 +274,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       authored.some((op) => op.kind === 'motion' && (op.motion[key] ?? defaults[key]) !== original);
   };
   const conflict = (key: keyof Motion) => {
+    if (key === 'idleBlink' || key === 'closedAtRest') return touched('idleBlink') || touched('closedAtRest');
     // A late rotation changes the look the artist just chose, even
     // when the pupil path itself would be untouched.
     if (key === 'turn') return touched('turn') || touched('yaw');
@@ -296,6 +300,9 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         // Two controls acting on the same expression can override each
         // other even when their individual values still look independent.
         conflict: conflict(k),
+        ...(k === 'idleBlink' && target && c.motion.closedAtRest && {
+          blocked: '当前版本平时闭眼，不能再加待机眨眼。',
+        }),
         ...(k === 'preserveLipShape' && target && base.figure.matchedLips && !current.figure.matchedLips && {
           blocked: '口部图层已经改变，原来的开合方式不能直接套用。',
         }),

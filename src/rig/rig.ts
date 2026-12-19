@@ -133,6 +133,8 @@ const motionFields = z.strictObject({
   arm: value,
   leftInward: value.optional(),
   rightInward: value.optional(),
+  breath: value.optional(),
+  idleBlink: z.boolean().optional(),
   drag: value,
   hairFlow: flow.optional(),
   clothFlow: flow.optional(),
@@ -142,6 +144,11 @@ const motionFields = z.strictObject({
   leftCorrection: z.number().min(-1).max(1),
 });
 export const motion = motionFields.superRefine((m, ctx) => {
+  if (m.closedAtRest && m.idleBlink)
+    ctx.addIssue({
+      code: 'custom', path: ['idleBlink'],
+      message: '角色平时闭眼，不能在待机时再眨眼。可以只保留呼吸。',
+    });
   const { closeMs, openMs, maxCloseMs, maxOpenMs } = blinkTiming(m);
   if (closeMs > maxCloseMs)
     ctx.addIssue({
@@ -238,6 +245,7 @@ export type Pose = Omit<
   sway: number;
   cloth: number;
   swingDrive?: { turn: number; lift: number };
+  rise?: number;
   timeMs?: number;
 };
 export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0, cloth: 0 };
@@ -1250,6 +1258,19 @@ export function poseMesh(
       }
     }
     if (bend) [x, y] = bend(x, y);
+    // Shoulder expansion leads the rise of the chin. Use the same field
+    // across the shirt, sleeves and neckline. Grips, attachments and a
+    // pinned hem still solve against the posed surface, as in Listening.
+    if (pose.breath || pose.rise) {
+      const span = Math.max(1, Math.min(head.w, head.h, j.waistY - j.shoulderY));
+      const throat = Math.max(j.shoulderY, head.y + head.h * 0.9);
+      const below = Math.max(j.waistY, throat + span * 0.6);
+      const up = ease((below - y) / (below - throat));
+      const shoulder = ease((y - throat + span * 0.42) / (span * 0.42));
+      const chest = up * shoulder * (pose.breath ?? 0);
+      x += span * 0.012 * chest * Math.tanh((x - headX) / span);
+      y -= span * (chest * 0.042 + (1 - shoulder) * (pose.rise ?? 0) * 0.026);
+    }
     result[i] = x;
     result[i + 1] = y;
   }

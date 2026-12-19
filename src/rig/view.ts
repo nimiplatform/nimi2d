@@ -62,6 +62,7 @@ export const layout = `
     <div class="row">
       <button id="reset" aria-label="回正" title="回到起点"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z"/></svg></button>
       <button id="play" disabled>播放</button>
+      <button id="idle" hidden aria-pressed="false">看待机</button>
       <span class="timecode" id="timecode">0 ms</span><button id="locate" hidden></button><span></span><small class="legend"><i>转头</i><i>闭眼</i><i>张口</i></small>
     </div>
     <div class="take">
@@ -70,6 +71,7 @@ export const layout = `
       <input class="time" id="time" type="range" min="0" max="3200" value="0" aria-label="倾听时间"/>
       <span id="cursor"></span>
     </div>
+    <input type="range" id="idleTime" min="0" step="1" value="0" hidden aria-label="待机时间"/>
   </div>
 </section>
 <aside class="column controls">
@@ -85,6 +87,9 @@ export const layout = `
       <h2>头部与眼口</h2>
       <label id="restEyes" hidden><input type="checkbox" id="closedAtRest" /> 闭眼开始，睁眼后眨一次，再闭眼</label>
       <div id="motion"></div>
+      <h2>桌面待机</h2>
+      <div id="idleMotion"></div>
+      <label class="row"><input type="checkbox" id="idleBlink" /> 休息时偶尔眨眼</label>
       <details><summary>动作信息</summary><p id="info"></p><p>发梢与袖摆随转头和摆臂变化。左眼补偿只影响转头时的半闭眼。</p></details>
     </div>
     <section class="block" id="layer" hidden>
@@ -359,6 +364,7 @@ export const layout = `
     <div id="duetFrames"></div>
     <div class="row">
       <button type="button" id="duetPlay">暂停</button>
+      <button type="button" id="duetIdle" aria-pressed="false" hidden>看待机</button>
       <button type="button" id="duetSwap" title="盯住同一处，来回看两版">左右互换</button>
       <input id="duetTime" aria-label="对照时间" type="range" min="0" step="1" />
       <time id="duetClock"></time>

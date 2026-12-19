@@ -23,6 +23,8 @@ export const motionDefaults = {
   singleOpening: false,
   preserveLipShape: false,
   reduceLipOverlap: false,
+  breath: 0,
+  idleBlink: false,
 } satisfies Partial<Motion>;
 export function motionValues(m: Motion) {
   return { ...motionDefaults, ...m };
@@ -37,6 +39,8 @@ const curves = {
   衣摆: ['clothFlow', 'drag'],
   摆臂: ['arm', 'leftInward', 'rightInward'],
   张口: ['mouth', 'singleOpening', 'preserveLipShape', 'reduceLipOverlap'],
+  待机: ['breath', 'idleBlink', 'closedAtRest', 'openEyes'],
+  呼吸: ['breath'],
 } as const satisfies Record<string, readonly (keyof Motion)[]>;
 type Curve = keyof typeof curves;
 
@@ -51,7 +55,7 @@ function requirements(intent: string) {
   for (const clause of intent.normalize('NFKC').split(/[,;。!?、\n]|\.(?!\d)/)) {
     const text = clause.replace(/\s+/g, '').toLowerCase();
     if (!text) continue;
-    const lock = /^请?锁定(转头|注视|眨眼|睁眼|发梢|衣摆|摆臂|张口)(?:曲线|轨道)$/.exec(text);
+    const lock = /^请?锁定(转头|注视|眨眼|睁眼|发梢|衣摆|摆臂|张口|待机|呼吸)(?:曲线|轨道)$/.exec(text);
     if (lock) {
       locks.add(lock[1] as Curve);
       continue;

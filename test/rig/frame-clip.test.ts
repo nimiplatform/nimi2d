@@ -75,7 +75,7 @@ function playback({ mesh, track, group }: ReturnType<typeof surface>) {
       xy[j] = 100 + p.x * 50;
       xy[j + 1] = 50 - p.y * 50;
     }
-    return { mesh: { uv, triangles }, xy, image };
+    return { mesh: { uv, triangles, rest: Array.from(xy) }, xy, image };
   };
 }
 function alpha(part: ReturnType<ReturnType<typeof playback>>) {
@@ -146,6 +146,25 @@ test('an uncut mesh is left intact, including the independent speech overlay', (
     assert.equal(track.values, values);
   }
 });
+test('a crop keeps the same idle weights on every new vertex and leaves room for live speech', () => {
+  for (const speech of [false, true]) {
+    const { mesh, track } = speech ? surface(4, 0, 'jawOpen') : surface(36);
+    const idle = [{
+      name: 'inhale', keys: [0, 1, 2], weight: (t: number) => Number(t === 1),
+      delta: Float32Array.from({ length: 12 }, (_, j) => j % 3 ? 0 : 0.7),
+    }];
+    cropBakedSurface(mesh, track, page, budget, idle);
+    const base = mesh.geometry.attributes.position;
+    assert.equal(idle[0].delta.length, base.count * 3);
+    if (!speech) assert.ok(base.count > 4);
+    for (let v = 0; v < base.count; v++) {
+      const x = base.getX(v) + idle[0].delta[3 * v] + (speech ? 0.2 : 0);
+      assert.ok(x <= 2 + 1e-6);
+    }
+    assert.equal(idle[0].delta[0], Math.fround(0.7));
+  }
+});
+
 test('motion and speech can cross together even when each shape fits on its own', () => {
   for (const control of ['jawOpen', 'mouthClose'] as const) {
     const { mesh, track } = surface(15, 0, control);

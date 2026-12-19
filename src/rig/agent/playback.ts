@@ -4,6 +4,7 @@ import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
 import { blinkTiming, duration, eyeTimes, mouthReviewTime, openingMs, poseMesh, sample, supportsSway, type Motion } from '../rig';
 import type { Figure } from '../stage';
+import { hasIdle, idleDuration } from '../idle';
 import { compositionStrip } from './contacts';
 
 const cell = 384,
@@ -19,9 +20,11 @@ export function measureMotion(
   clip: THREE.AnimationClip,
   meshes: THREE.Mesh[],
   height: number,
+  name: 'Listening' | 'Idle' = 'Listening',
 ) {
-  if (!clip || clip.name !== 'Listening' || Math.abs(clip.duration * 1000 - duration) > 0.01)
-    throw new Error('缺少完整的倾听动画。');
+  const idle = name === 'Idle';
+  if (!clip || clip.name !== name || Math.abs(clip.duration * 1000 - (idle ? idleDuration : duration)) > 0.01)
+    throw new Error(idle ? '缺少完整的待机动画。' : '缺少完整的倾听动画。');
   const tracks = new Map(clip.tracks.map((track) => [track.name, track]));
   if (tracks.size !== meshes.length || clip.tracks.length !== meshes.length)
     throw new Error('交付的动画轨道与图层数量不符。');
@@ -34,6 +37,7 @@ export function measureMotion(
       track.getInterpolation() !== THREE.InterpolateLinear ||
       track.times[0] !== 0 ||
       track.times.at(-1) !== Math.fround(clip.duration) ||
+      (idle && mesh.morphTargetInfluences.some((weight, i) => track.values[i] !== weight)) ||
       !track.validate()
     )
       throw new Error('图层的动画轨道不完整。');
@@ -44,6 +48,7 @@ export function measureMotion(
   action.clampWhenFinished = true;
   action.play();
   const seek = (seconds: number) => {
+    if (!action.isScheduled()) action.play();
     action.paused = false;
     mixer.setTime(seconds);
     scene.updateMatrixWorld(true);
@@ -76,8 +81,9 @@ export function measureMotion(
     return box;
   });
   if (!Number.isFinite(maxTravelPx) || maxTravelPx === 0) throw new Error('交付的网格没有有效位移。');
-  if (returnErrorPx > pixelTolerance) throw new Error('倾听动画结束时没有回到开始姿态。');
-  return { seek, bounds, maxTravelPx, returnErrorPx };
+  if (returnErrorPx > pixelTolerance)
+    throw new Error(idle ? '待机循环末尾没有回正。' : '倾听动画结束时没有回到开始姿态。');
+  return { seek, bounds, maxTravelPx, returnErrorPx, stop: () => mixer.stopAllAction() };
 }
 
 // A blink setting alone cannot establish that either lid closes. Check
@@ -271,14 +277,20 @@ export async function openDelivery(figure: Figure, bytes: Uint8Array<ArrayBuffer
     }
   };
   try {
-    if (animation.animations.length !== 1) throw new Error('请只交付本次倾听动作。');
+    const waiting = hasIdle(figure.structure.motion);
+    if (animation.animations.length !== (waiting ? 2 : 1))
+      throw new Error('交付的动作与当前工程不一致。');
     if (!meshes.length || meshes.length !== figure.parts.length)
       throw new Error('交付的图层数量与工程不一致。');
     meshes.forEach((mesh, i) => {
       checkLayer(mesh, figure.parts[i]);
       mesh.renderOrder = i;
     });
-    return { scene, clip, meshes, dispose, ...measureMotion(scene, clip, meshes, figure.page.h) };
+    const idle = waiting
+      ? measureMotion(scene, animation.animations[1], meshes, figure.page.h, 'Idle')
+      : undefined;
+    idle?.stop();
+    return { scene, clip, meshes, dispose, idle, ...measureMotion(scene, clip, meshes, figure.page.h) };
   } catch (error) {
     dispose();
     throw error;
@@ -346,7 +358,7 @@ function composition(
 }
 
 export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBuffer>, reference?: HTMLCanvasElement) {
-  const { scene, clip, meshes, dispose, seek, bounds, maxTravelPx, returnErrorPx } =
+  const { scene, clip, meshes, dispose, seek, stop, idle, bounds, maxTravelPx, returnErrorPx } =
     await openDelivery(figure, bytes);
   let renderer: THREE.WebGLRenderer | undefined;
   try {
@@ -473,7 +485,40 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
       changedFullPixelsFromStart,
       changedFacePixelsWhenHidden: layers.map(({ id, role, pixels }) => ({ id, role, pixels })),
     };
-    return { sheet, measurements, overview, mouthStrip };
+    if (!idle) return { sheet, measurements, overview, mouthStrip };
+    stop();
+    const times = [0, 1750, 2440, 3720];
+    const idleStrip = canvas(sheet.width, bodyHeight + 24);
+    const ctx = idleStrip.getContext('2d')!;
+    ctx.fillStyle = '#202933';
+    ctx.fillRect(0, 0, idleStrip.width, idleStrip.height);
+    ctx.fillStyle = 'white';
+    ctx.font = '600 16px sans-serif';
+    const w = sheet.width / times.length;
+    const camera = frameCamera(body, false);
+    player.setSize(cell, bodyHeight, false);
+    const changedPixels: number[] = [];
+    let still: Uint32Array | undefined;
+    for (const [i, ms] of times.entries()) {
+      idle.seek(ms / 1000);
+      player.render(scene, camera);
+      const frame = read();
+      if (!frame.some(Boolean)) throw new Error('待机动画在 ' + ms + ' 毫秒时没有可见画面。');
+      still ??= frame;
+      changedPixels.push(differing(still, frame));
+      ctx.fillText('待机  ' + ms + ' ms', i * w + 10, 18);
+      const scale = Math.min(w / cell, 1);
+      ctx.drawImage(player.domElement, i * w, 24, cell * scale, bodyHeight * scale);
+    }
+    idle.stop();
+    if (gl.isContextLost()) throw new Error('待机回放中断，请重新检查。');
+    return {
+      sheet, overview, mouthStrip, idleStrip,
+      measurements: {
+        ...measurements,
+        idle: { times, changedPixels, maxTravelPx: idle.maxTravelPx, returnErrorPx: idle.returnErrorPx },
+      },
+    };
   } finally {
     renderer?.dispose();
     renderer?.forceContextLoss();
