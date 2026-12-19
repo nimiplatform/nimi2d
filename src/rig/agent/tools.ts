@@ -1405,6 +1405,9 @@ export function productionTools(
       viewerRight: mark,
       covered,
       mouth: mark,
+      splitLipLine: opt(bool({
+        description: 'For closed lips drawn as two strokes separated by bare skin, include both corners in mouth and set true. Do not include dimples, a nose, teeth, occlusion or shadows. Excludes mouthGap and teethBand.',
+      })),
       viewerLeftIris: opt(mark),
       viewerRightIris: opt(mark),
       mouthGap: opt(
@@ -1425,7 +1428,7 @@ export function productionTools(
       act(api.taskId, reason, async () => {
         const w = await current();
         const calibrating = !job.current.needsFace && (boxes.viewerLeftIris || boxes.viewerRightIris);
-        if (calibrating && (boxes.mouthGap || boxes.teethBand))
+        if (calibrating && (boxes.mouthGap || boxes.teethBand || boxes.splitLipLine))
           throw new ToolProblem(
             'Correct the irises and the jaw separately to keep their previews independent.',
           );

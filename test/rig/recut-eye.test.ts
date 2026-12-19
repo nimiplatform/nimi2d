@@ -21,20 +21,20 @@ class Plate {
     const { width, height } = this;
     if (!this.data.length) this.data = new Uint8ClampedArray(width * height * 4);
     const blank = (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
-    const copy = (s: Plate, x: number, y: number) => {
+    const copy = (s: Plate, x: number, y: number, replace = false) => {
       for (let j = 0; j < s.height; j++)
         for (let i = 0; i < s.width; i++) {
           if (x + i < 0 || y + j < 0 || x + i >= width || y + j >= height) continue;
           const k = 4 * (j * s.width + i);
-          if (s.data[k + 3]) this.data.set(s.data.subarray(k, k + 4), 4 * ((y + j) * width + x + i));
+          if (replace || s.data[k + 3]) this.data.set(s.data.subarray(k, k + 4), 4 * ((y + j) * width + x + i));
         }
     };
     return {
       createImageData: blank,
       clearRect: () => this.data.fill(0),
       scale: (x: number, y: number) => assert.deepEqual([x, y], [1, 1]),
-      putImageData: copy,
-      drawImage: copy,
+      putImageData: (s: Plate, x: number, y: number) => copy(s, x, y, true),
+      drawImage: (s: Plate, x: number, y: number) => copy(s, x, y),
       getImageData: (x: number, y: number, w: number, h: number) => {
         const out = blank(w, h);
         for (let j = 0; j < h; j++) {
@@ -87,7 +87,7 @@ test.after(() => {
 const left = [100, 50, 300, 400],
   right = [100, 600, 300, 950],
   tighter = [100, 50, 278, 400];
-async function drawing(lit = false, mouth = [556, 325, 755, 675]) {
+async function drawing(lit = false, mouth = [556, 325, 755, 675], split?: boolean) {
   const w = 120,
     h = 90,
     source = canvas(w, h),
@@ -105,7 +105,8 @@ async function drawing(lit = false, mouth = [556, 325, 755, 675]) {
         rgb = v <= top + 1 ? [12, 10, 29] : u * u + (v - 8) ** 2 <= 36 ? [25, 46, 66] : [198, 221, 225];
       if (lit && u === -2 && v === 7) rgb = [249, 241, 233];
       const depth = Math.abs(y - 60 + Math.floor(Math.abs(x - 60) / 8));
-      if (x >= 40 && x <= 80 && depth < 4) rgb = depth ? [150, 30, 85] : [41, 12, 24];
+      if (x >= 40 && x <= 80 && depth < 4 && (split === undefined || Math.abs(x - 60) > 4))
+        rgb = depth ? [150, 30, 85] : [41, 12, 24];
       image.data.set([...rgb, 255], 4 * (y * w + x));
     }
   ctx.putImageData(image, 0, 0);
@@ -124,10 +125,24 @@ async function drawing(lit = false, mouth = [556, 325, 755, 675]) {
     viewerLeft: left,
     viewerRight: right,
     mouth,
+    splitLipLine: split,
   });
   const work = await revise(base, ops);
   return { work, source, base, ops };
 }
+
+test('initial face extraction can follow two strokes of one smile without joining them at rest', async () => {
+  await assert.rejects(drawing(false, undefined, false), /最长连续/);
+  const { work, source } = await drawing(false, undefined, true);
+  const lips = work.page.layers.find(l => l.name === 'mouth_closed')!;
+  const mouth = work.page.layers.find(l => l.name === 'mouth_open')!;
+  assert.ok(lips.x <= 40 && lips.x + lips.w >= 81);
+  assert.equal(lips.w, mouth.w);
+  assert.deepEqual(lips.texture.getContext('2d')!.getImageData(60 - lips.x, 60 - lips.y, 1, 1).data,
+    source.getContext('2d')!.getImageData(60, 60, 1, 1).data);
+  assert.ok(work.page.layers.some(l => l.name === 'eye_L_iris'));
+  assert.ok(work.page.layers.some(l => l.name === 'eye_R_iris'));
+});
 
 test('a cropped lip can recover both corners without cutting the eyes or replacing the gesture', async () => {
   const { work, source } = await drawing(true, [556, 421, 755, 606]);
@@ -255,4 +270,48 @@ test('a face correction beneath the selected eye cannot be discarded', async () 
   const local = await makeRedraw({ ...face, texture: paint }, face, { role: 'face' }, false, true);
   const edited = await revise(work, [local]);
   await assert.rejects(recutEye(edited, source, 'viewerLeft', tighter), /脸部笔触/);
+});
+
+test('a foreground strand never travels with the lips when the mouth opens', async () => {
+  const { work: clean, source, base } = await drawing();
+  const original = base.page.layers[0];
+  const marks = { viewerLeft: left, viewerRight: right, mouth: [556, 325, 755, 675] };
+  const pair = (work: Active) => work.page.layers
+    .filter((l) => l.name.startsWith('mouth_'))
+    .map((l) => pixels(l.texture));
+  assert.equal(pair(clean).length, 2);
+  for (const opacity of [255, 112]) {
+    const texture = canvas(4, 16);
+    const g = texture.getContext('2d')!;
+    const stripe = g.createImageData(4, 16);
+    for (let p = 0; p < stripe.data.length; p += 4) stripe.data.set([17, 25, 45, opacity], p);
+    g.putImageData(stripe, 0, 0);
+    const hair = { id: 'p1', name: 'hair_front', x: 58, y: 51, w: 4, h: 16, texture };
+    const picture = canvas(source.width, source.height);
+    const context = picture.getContext('2d')!;
+    context.drawImage(source, 0, 0);
+    context.drawImage(texture, hair.x, hair.y);
+    const before = pixels(picture);
+    const layers = (face: typeof original) => {
+      const page = { ...base.page, layers: [face, hair] };
+      const figure = buildFigure(page, structure(page, []));
+      return { ...base, page, original: figure, figure, basis: figure.basis };
+    };
+    const draft = layers(original);
+    const edited = await revise(draft, await featureEdits(draft, picture, marks));
+    assert.deepEqual(pair(edited), pair(clean));
+    assert.deepEqual(pixels(picture), before);
+    assert.deepEqual(pixels(edited.page.layers[1].texture), stripe);
+    assert.equal(edited.figure.parts.at(-1)?.layer.id, hair.id);
+    const reordered = await revise(draft, [{ kind: 'stack', layer: original.id, inFrontOf: hair.id }]);
+    assert.deepEqual(pair(await revise(reordered, await featureEdits(reordered, picture, marks))), pair(clean));
+
+    // The same reference cannot supply skin when the layer underneath is empty.
+    const damaged = pixels(source);
+    for (let y = 50; y < 69; y++) damaged.data.fill(0, (y * source.width + 58) * 4, (y * source.width + 62) * 4);
+    const hole = canvas(source.width, source.height);
+    hole.getContext('2d')!.putImageData(damaged, 0, 0);
+    const cut = layers({ ...original, texture: hole });
+    await assert.rejects(featureEdits(cut, picture, marks), /工程坐标.*原脸层 p0/);
+  }
 });

@@ -124,29 +124,18 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean, corners = false
     message,
   );
   const ink = low + 0.46 * range;
-  let start = 0,
-    end = -1,
-    first = 0,
-    marks = 0,
+  const strokes: { start: number; length: number }[] = [];
+  let marks = 0,
     upper = 0,
     lower = 0,
     supported = 0;
   for (let u = 0; u < w; u++) {
     const v = path[u],
       mark = at(u, v);
-    if (mark > ink) {
-      first = u + 1;
-      continue;
-    }
-    if (corners) {
-      // A deliberate corner-to-corner selection can span an uninked
-      // highlight. Keep the outer strokes, not just the longest one.
-      if (!marks) start = u;
-      end = u;
-    } else if (u - first > end - start) {
-      start = first;
-      end = u;
-    }
+    if (mark > ink) continue;
+    const last = strokes.at(-1);
+    if (last && last.start + last.length === u) last.length++;
+    else strokes.push({ start: u, length: 1 });
     marks++;
     // The seam can run through the middle of a thick lash. Treat it as
     // touching the top only when the entire strip there is visible ink.
@@ -164,9 +153,19 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean, corners = false
     if (below) lower++;
     if (above && below) supported++;
   }
-  if ((corners ? marks : end - start + 1) < w * 0.5 || supported < 0.25 * w) {
-    if (!eye) throw new Error(message);
-    const span = end - start + 1;
+  // With an explicit two-stroke lip selection, use the two principal
+  // strokes. Dots and isolated marks must not accumulate as a solid line.
+  strokes.sort((a, b) => b.length - a.length);
+  const [primary, other] = strokes;
+  const span = primary?.length ?? 0;
+  const paired = span + (other?.length ?? 0);
+  if ((corners ? paired : span) < w * 0.5 || supported < 0.25 * w) {
+    if (!eye) {
+      const hint = !corners && paired >= w * 0.5 && supported >= 0.25 * w
+        ? '若是同一张嘴的两段闭唇线，请按两侧嘴角一起选取。'
+        : '请核对嘴角和上下边界。';
+      throw new Error(`无法找到完整唇线。选区宽 ${w} 像素，暗线 ${strokes.length} 段覆盖 ${marks} 列，最长连续 ${span} 列。${hint}`);
+    }
     const detail =
       span < w * 0.5
         ? `连续的上睫缘只有 ${span} 列。`
@@ -175,9 +174,16 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean, corners = false
       `眼框为 ${w} × ${h} 像素。${detail}请核对眼角、上睫缘和眼白的范围。单改虹膜框无效。`,
     );
   }
+  let start = primary.start, end = start + span - 1;
   if (corners) {
-    for (let u = start; u <= end; u++) if (data[4 * (path[u] * w + u) + 3] < 128)
-      throw new Error(missingMouth);
+    if (other) {
+      start = Math.min(start, other.start);
+      end = Math.max(end, other.start + other.length - 1);
+    }
+    for (let u = start; u <= end; u++) {
+      if (data[4 * (path[u] * w + u) + 3] < 128)
+        throw new Error('无法找到完整唇线。两侧之间有透明区域，不能连成一个开口。');
+    }
     return { ...c, path, start, end };
   }
   // A short catchlight can break the line at a corner. Pick up adjacent

@@ -2,6 +2,7 @@ import { canvas, pixels } from '../artwork';
 import { covered } from '../occlusion';
 import { checkCoverAtRest, profileMark } from '../eye-cover';
 import { encode } from './frames';
+import { faceMouth } from './mouth-ownership';
 import { assertEyeOwnership, EyeOwnershipIssue, protectFaceFill } from './eye-ownership';
 import {
   center,
@@ -26,7 +27,6 @@ import {
   irisLayers,
   minFeature,
   MouthGapIssue,
-  mouthLayers,
   openedEyeLayers,
 } from './features';
 import { innerLid, lidStudyPixels, traceClosedLid } from './lid-bounds';
@@ -79,16 +79,17 @@ export const eyesSelection = z.object({
   covered: eyeOcclusion.safeExtend({ side: z.enum(['viewerLeft', 'viewerRight']) }).optional(),
 });
 export type ClosedEyeMarks = z.infer<typeof eyesSelection>;
-const selection = eyesSelection
+const featureBoxes = eyesSelection
   .extend({
     mouth: rectangle,
+    splitLipLine: z.boolean().optional(),
     mouthGap: z.array(z.int().min(0).max(1000)).length(2).optional(),
     teethBand: z.array(z.int().min(0).max(1000)).length(2).optional(),
     viewerLeftIris: rectangle.optional(),
     viewerRightIris: rectangle.optional(),
-  })
-  .refine((m) => (!m.covered || !m[`${m.covered.side}Iris`]) && !(m.mouthGap && m.teethBand));
-export type Marks = z.infer<typeof selection>;
+  });
+const selection = featureBoxes.refine((m) => (!m.covered || !m[`${m.covered.side}Iris`]) && !ambiguousMouth(m));
+export type Marks = z.infer<typeof featureBoxes>;
 
 // The original filmstrip and the local face selection use different
 // coordinates. Only reuse boxes within the most recent layout.
@@ -247,10 +248,13 @@ function gapPoint(rect: Box, coordinates: number[]): Point {
   return [rect.x + Math.floor((rect.w * x) / 1000), rect.y + Math.floor((rect.h * y) / 1000)];
 }
 
-type MouthMarks = Pick<Marks, 'mouth' | 'mouthGap' | 'teethBand'>;
+type MouthMarks = Pick<Marks, 'mouth' | 'mouthGap' | 'teethBand' | 'splitLipLine'>;
+function ambiguousMouth(marks: MouthMarks) {
+  return [marks.splitLipLine, marks.mouthGap, marks.teethBand].filter(Boolean).length > 1;
+}
 function jawMark(crop: Box, marks: MouthMarks) {
-  if (marks.teethBand && marks.mouthGap)
-    throw new SelectionProblem('请选择牙齿下的暗线或相连的露齿区域，不能同时标记。');
+  if (ambiguousMouth(marks))
+    throw new SelectionProblem('请选择分段闭唇线、牙齿下的暗线或相连的露齿区域，不能同时标记。');
   if (marks.teethBand) return { teethBand: gapPoint(crop, marks.teethBand) };
   if (marks.mouthGap) return { point: gapPoint(crop, marks.mouthGap) };
 }
@@ -630,7 +634,7 @@ function openingParts(
       (repaired = restoreLipInk(work, source, original, area, points));
     const marker = jawMark(crop, marks);
     const jaw = marker ? { ...marker, face: original, recover } : closedJaw(work, original, parts, lip);
-    parts.push(...mouthLayers(plate, lip, jaw));
+    parts.push(...faceMouth(work, original, plate, lip, jaw, marks.splitLipLine));
   } else if (!lips.some((b) => b.role === 'mouth') || !lips.some((b) => b.role === 'lips')) {
     throw new SelectionProblem('已有口部图层不完整，请先核对原手稿。');
   }
@@ -1243,7 +1247,7 @@ export async function featureEdits(
         return repaired;
       };
       const jaw = marker ? { ...marker, face: original, recover } : closedJaw(work, original, parts, lip);
-      parts.push(...mouthLayers(plate, lip, jaw, mouthOnly && !marker));
+      parts.push(...faceMouth(work, original, plate, lip, jaw, 'mouth' in hints && ((mouthOnly && !marker) || hints.splitLipLine)));
     } catch (error) {
       if (error instanceof MouthGapIssue || !(error instanceof Error && /^无法找到/.test(error.message))) throw error;
       missing.push('mouth ' + error.message);

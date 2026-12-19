@@ -52,6 +52,10 @@ test('resuming a face edit recovers just valid boxes from the matching segmentat
     assert.equal(lastMarks([action('mark_features', { ...covered, ...change }), first]), undefined);
   }
   const smile = { ...boxes, mouthGap: [641, 510] };
+  const split = { ...boxes, splitLipLine: true };
+  assert.deepEqual(lastMarks([action('mark_features', split)]), split);
+  for (const extra of [{ mouthGap: [641, 510] }, { teethBand: [641, 510] }, { splitLipLine: 'yes' }])
+    assert.equal(lastMarks([action('mark_features', { ...split, ...extra })]), undefined);
   assert.deepEqual(lastMarks([action('mark_features', smile), first]), smile);
   const band = { ...boxes, teethBand: [625, 510] };
   assert.deepEqual(lastMarks([action('mark_features', band), first]), band);

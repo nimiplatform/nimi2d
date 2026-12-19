@@ -1016,6 +1016,13 @@ test('an explicit lip selection spans broken ink but cannot cross a transparent 
   assert.ok(opened.h > lips.h);
   assert.throws(() => mouthLayers(drawing(5, true), smile, undefined, true), /完整唇线/);
   assert.throws(() => mouthLayers(drawing(25), smile, undefined, true), /完整唇线/);
+  const dots = raster(80, 48, (x, y) =>
+    y === 22 && x % 3 !== 0 ? [20, 17, 13, 255] : [175, 105, 82, 255],
+  );
+  assert.throws(
+    () => mouthLayers(dots, smile, undefined, true),
+    /暗线 24 段覆盖 48 列，最长连续 2 列/,
+  );
 });
 
 test('a one-pixel curved pen stroke in a tall crop keeps its original corners and opens without new white ink', () => {
