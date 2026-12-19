@@ -126,8 +126,31 @@ async function drawing(lit = false) {
     mouth: [556, 325, 755, 675],
   });
   const work = await revise(base, ops);
-  return { work, source };
+  return { work, source, base, ops };
 }
+
+test('recutting an archived eye uses its recorded backing instead of guessing it from a new fill', async () => {
+  const { work, source, base, ops } = await drawing();
+  const face = work.page.layers[0];
+  const texture = canvas(face.w, face.h);
+  const ctx = texture.getContext('2d')!;
+  ctx.drawImage(face.texture, 0, 0);
+  const dot = ctx.createImageData(1, 1);
+  dot.data.set([167, 126, 179, 255]);
+  // Both eyes were filled with the extraction. Only the left cut is being redone.
+  ctx.putImageData(dot, 26, 17);
+  ctx.putImageData(dot, 92, 17);
+  const backing = await makeRedraw({ ...face, texture }, face, { role: 'face' }, true, true);
+  const recorded = await revise(base, ops.map((op) => op.layer === face.id ? backing : op));
+  const next = await recutEye(recorded, source, 'viewerLeft', tighter);
+  assert.deepEqual(next.page.layers[0].texture.getContext('2d')!.getImageData(92, 17, 1, 1).data, dot.data);
+  assert.deepEqual(edit(next.doc, 'undo').past, recorded.doc.past);
+
+  const manual = await makeRedraw({ ...face, texture }, face, { role: 'face' }, false, true);
+  const edited = await revise(work, [manual]);
+  const partial = await revise(edited, [backing, { ...ops[1], insert: undefined }]);
+  await assert.rejects(recutEye(partial, source, 'viewerLeft', tighter), /脸部笔触/);
+});
 
 test('one local revision keeps the eye IDs, the other eye, lips, timing and unrelated face ink', async () => {
   const { work, source } = await drawing();

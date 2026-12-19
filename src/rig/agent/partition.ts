@@ -514,7 +514,7 @@ export async function assembleInk(
   h: number,
   name: string,
   assigned: ReturnType<typeof assignInk>,
-  repair?: { region: number; before: ReturnType<typeof assignInk> },
+  repair?: { region: number; before: ReturnType<typeof assignInk>; saved: Layer[] },
 ) {
   const { ink: matte, labels, boxes, parts, order } = assigned;
   const base = repair?.before ?? assigned;
@@ -540,6 +540,7 @@ export async function assembleInk(
       order,
       { x: left, y: top, w: width, h: height },
       pad,
+      repair?.saved[i],
     );
     // Regrowing the layers behind a repaired face alters their padding
     // and can move an unrelated silhouette. Copy just the approved ink.

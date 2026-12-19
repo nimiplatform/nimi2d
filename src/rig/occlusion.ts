@@ -1,13 +1,15 @@
-import { canvas } from './artwork';
-import type { Box } from './rig';
+import { canvas, pixels } from './artwork';
+import type { Box, Layer } from './rig';
+
+const footprint = 2;
 
 // Independent meshes resample both sides of a seam. Reserve one texel
 // for each bilinear footprint, including antialiased and transparent edges.
 export function covered(index: number, stride: number, labels: Uint8Array, matte: Uint8ClampedArray) {
   const col = index % stride;
-  if (col < 2 || col >= stride - 2 || !labels[index]) return false;
-  for (let y = index - 2 * stride; y <= index + 2 * stride; y += stride)
-    for (let i = y - 2; i <= y + 2; i++)
+  if (col < footprint || col >= stride - footprint || !labels[index]) return false;
+  for (let y = index - footprint * stride; y <= index + footprint * stride; y += stride)
+    for (let i = y - footprint; i <= y + footprint; i++)
       if (labels[i] !== labels[index] || matte[4 * i + 3] !== 255) return false;
   return true;
 }
@@ -71,6 +73,7 @@ export function regionTexture(
   order: number[],
   box: Box,
   pad: number,
+  saved?: Pick<Layer, 'x' | 'y' | 'texture'>,
 ) {
   const { x: left, y: top, w: width, h: height } = box;
   const texture = canvas(width, height);
@@ -90,6 +93,60 @@ export function regionTexture(
     }
   }
   const firstHidden = end;
+  let backing: typeof image.data | undefined;
+
+  function difference(i: number, j: number) {
+    const { data } = image;
+    return Math.max(
+      Math.abs(data[4 * i] - data[4 * j]),
+      Math.abs(data[4 * i + 1] - data[4 * j + 1]),
+      Math.abs(data[4 * i + 2] - data[4 * j + 2]),
+    );
+  }
+
+  // A stroke that follows the cut can belong to the foreground. Its
+  // colour would otherwise stretch across all the material behind it.
+  // Compare equal spans at the edge and further inside the same layer.
+  function seed(edge: number, next: number, owner: number) {
+    const step = edge - next;
+    const horizontal = Math.abs(step) === 1;
+    const column = edge % width;
+    const side = horizontal ? width : 1;
+    const at = (inward: number, across = 0) => {
+      const x = column + (horizontal ? step * inward : across);
+      return x < 0 || x >= width ? -1 : edge + step * inward + side * across;
+    };
+    for (let i = 1; i <= footprint * 2; i++) if (distance[at(i)] !== 0) return;
+    const inside = at(footprint);
+    const contrast = difference(edge, inside);
+    let variation = 0;
+    for (let i = footprint; i < footprint * 2; i++) variation += difference(at(i), at(i + 1));
+    if (variation >= contrast) return;
+
+    // Require the same contrast along the same cut on both sides.
+    // A gradient or a crossing detail offers less evidence of a rim.
+    for (const offset of [-footprint, footprint]) {
+      let mismatch = contrast;
+      for (let i = -footprint; i <= footprint; i++) {
+        const p = at(i, offset);
+        if (distance[p] !== 0 || distance[at(i + 1, offset)] !== 0 || distance[at(i + footprint, offset)] !== 0)
+          continue;
+        const front = at(i - 1, offset);
+        if (front < 0 || front >= distance.length || labels[index(front)] !== owner) continue;
+        mismatch = Math.min(mismatch, Math.max(difference(p, edge), difference(p + footprint * step, inside)));
+      }
+      variation = Math.max(variation, mismatch);
+      if (variation >= contrast) return;
+    }
+
+    backing ??= image.data.slice();
+    const fraction = 1 - variation / contrast;
+    for (let c = 0; c < 3; c++) {
+      const a = image.data[4 * edge + c];
+      backing[4 * next + c] = a + fraction * (image.data[4 * inside + c] - a);
+    }
+  }
+
   // Continue pigment only behind a nearer opaque layer. The original
   // alpha and the untouched side of every contour stay fixed.
   for (let k = 0; k < end; k++) {
@@ -100,12 +157,33 @@ export function regionTexture(
       const p = index(n);
       if (order[labels[p]] <= order[id] || matte[p * 4 + 3] !== 255) continue;
       image.data.copyWithin(n * 4, j * 4, j * 4 + 4);
+      backing?.copyWithin(n * 4, j * 4, j * 4 + 4);
+      if (!saved && pad > footprint && distance[j] === 0) seed(j, n, labels[p]);
       distance[n] = distance[j] + 1;
       queue[end++] = n;
     }
   }
   const hidden = queue.subarray(firstHidden, end).filter((p) => covered(index(p), w, labels, matte));
-  extendInk(image, distance, hidden);
+  if (saved && hidden.length) {
+    // PSD trims empty margins. Keep the stored RGB in document coordinates,
+    // only where the original owners and opacity still give full cover.
+    const prior = pixels(saved.texture);
+    for (const i of hidden) {
+      const x = left + (i % width) - saved.x;
+      const y = top + Math.floor(i / width) - saved.y;
+      const offset = 4 * (y * prior.width + x);
+      if (x < 0 || x >= prior.width || y < 0 || y >= prior.height || prior.data[offset + 3] !== 255)
+        throw new Error('遮挡区域与原稿的范围或透明度不符。');
+      image.data.set(prior.data.subarray(offset, offset + 3), 4 * i);
+    }
+  } else extendInk({ width, data: backing ?? image.data }, distance, hidden);
+
+  // Never change source strokes, bilinear guards or the coverage mask.
+  if (backing) {
+    const paint = new Uint32Array(backing.buffer);
+    const target = new Uint32Array(image.data.buffer);
+    for (const i of hidden) target[i] = paint[i];
+  }
   context.putImageData(image, 0, 0);
   return texture;
 }

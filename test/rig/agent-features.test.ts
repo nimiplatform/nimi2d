@@ -232,6 +232,102 @@ test('both views keep real off-center iris ink, the sclera under every pupil pix
   }
 });
 
+test('a blink carries a tapered, tinted upper lash around the same corners without copying the pupil', () => {
+  for (const h of [8, 16, 32]) {
+    const w = 3 * h;
+    const rim = (x: number) => Math.round(h * (0.28 + 0.16 * x / (w - 1)));
+    const region = { x: 0, y: 0, w, h };
+    const paint = (x: number, y: number) => {
+      const depth = rim(x) - y;
+      if (depth === 0) return [22, 12, 23, 255];
+      if (depth > 0) {
+        if (x + 1 < w && depth <= (x + 1) * h / (6 * w)) return [68, 25, 30, 255];
+        return [192, 157, 140, 255];
+      }
+      if (Math.abs(x - w / 2) < w / 7 && y < 0.8 * h) return [17, 42, 130, 255];
+      return [232, 220, 204, 255];
+    };
+    for (const side of ['L', 'R'] as const) {
+      const column = (x: number) => side === 'L' ? x : w - 1 - x;
+      const source = raster(w, h, (x, y) => paint(column(x), y));
+      const lid = eyeLayers(source, region, side).at(-1)!;
+      const ink = new Float64Array(w);
+      const moment = new Float64Array(w);
+      let tinted = 0;
+      scan(lid, (x, y, [r, , b, a]) => {
+        assert.ok(b <= 30, 'the blue pupil belongs to the aperture');
+        if (r > 22) tinted++;
+        ink[column(x)] += a / 255;
+        moment[column(x)] += y * a / 255;
+      });
+      assert.ok(ink.every((v) => v > 0));
+      assert.ok(ink[w - 2] > ink[0] + 0.5, 'the thicker end lost its weight');
+      assert.ok(tinted > 0, 'the second pigment disappeared');
+      for (const x of [0, w - 1]) assert.ok(Math.abs(moment[x] / ink[x] - rim(x)) < 0.01);
+    }
+  }
+});
+
+test('the upper lash retains a translucent painted fringe without filling the surrounding transparent row', () => {
+  const region = { x: 0, y: 0, w: 48, h: 16 };
+  for (const alpha of [0, 83, 147, 240]) {
+    const source = raster(region.w, region.h, (x, y) => {
+      if (y === 5 || y === 4) return [20, 12, 29, y === 5 ? 255 : alpha];
+      if (y <= 3) return [201, 181, 153, 255];
+      if (x >= 19 && x <= 28 && y < 13) return gaze;
+      return [218, 229, 242, 255];
+    });
+    const lid = eyeLayers(source, region, 'L').at(-1)!;
+    const ink = new Uint32Array(region.w);
+    scan(lid, (x, _, [r, g, b, a]) => {
+      assert.deepEqual([r, g, b], [20, 12, 29]);
+      ink[x] += a;
+    });
+    assert.ok(ink.every((v) => Math.abs(v - (255 + alpha)) <= 2));
+  }
+});
+
+test('a corner cut by the upper crop edge keeps its clipped attachment point', () => {
+  const region = { x: 0, y: 0, w: 52, h: 18 };
+  for (const side of ['L', 'R'] as const) {
+    const tip = side === 'L' ? 0 : region.w - 1;
+    const source = raster(region.w, region.h, (x, y) => {
+      const line = Math.round(Math.abs(x - tip) / 7);
+      if (y === line) return [15, 12, 23, 255];
+      if (y < line) return [184, 141, 131, 255];
+      return x >= 19 && x <= 32 && y <= 14 ? gaze : [201, 215, 233, 255];
+    });
+    const lid = eyeLayers(source, region, side).at(-1)!;
+    let ink = 0, sum = 0;
+    scan(lid, (x, y, [, , , alpha]) => {
+      if (x !== tip) return;
+      ink += alpha;
+      sum += y * alpha;
+    });
+    // The nominal two-pixel band has one full row and half a row inside the crop.
+    assert.ok(Math.abs(sum / ink - 1 / 3) < 0.01);
+  }
+});
+
+test('a vertical outline joined to the lash does not turn into a square at the closed corner', () => {
+  const region = { x: 0, y: 0, w: 44, h: 16 };
+  for (const side of ['L', 'R'] as const) {
+    const corner = side === 'L' ? 0 : region.w - 1;
+    const source = raster(region.w, region.h, (x, y) => {
+      if (y === 5 || Math.abs(x - corner) < 3) return [16, 12, 20, 255];
+      if (y < 5) return [191, 164, 135, 255];
+      if (x >= 17 && x <= 26 && y < 13) return gaze;
+      return [219, 227, 224, 255];
+    });
+    const lid = eyeLayers(source, region, side).at(-1)!;
+    let weight = 0;
+    scan(lid, (x, _, [, , , alpha]) => {
+      if (x === corner) weight += alpha;
+    });
+    assert.equal(weight, 255);
+  }
+});
+
 test('a closed drawing keeps its own stroke while the accepted opening supplies separate pupil and reflection ink', () => {
   const closed = raster(60, 40, (x, y) => {
     const curve = Math.round(15 + 3 * Math.sin(((x - 5) / 42) * Math.PI));
@@ -554,7 +650,7 @@ test('a marked jaw restores only enclosed translucent ink with a matching source
   assert.deepEqual(read(restored), read(original));
   assert.equal(read(face)[4 * (25 * face.w + 40) + 3], 12);
   const parts = mouthLayers(original.texture, smile, { point: [40, 23], face: restored });
-  assert.throws(() => refillFace(face, face, [], parts, restored, paint([0, 0, 0, 12])), /笔触/);
+  assert.throws(() => refillFace(face, face, undefined, parts, restored, paint([0, 0, 0, 12])), /笔触/);
   const wrong = raster(face.w, face.h, (x, y) => (x === 41 && y === 25 ? [12, 23, 34, 255] : rgba(x, y)));
   assert.throws(() => restoreLipInk(work, wrong, face, smile, [[40, 25]]), /核实/);
   assert.throws(
@@ -754,14 +850,14 @@ test('a smile marker cannot force a closed drawing, exposed tooth, or interrupte
     /分区/,
   );
   const parts = mouthLayers(face.texture, smile, { point: [40, 23], face });
-  assert.throws(() => refillFace(smilingFace(true, true), face, [], parts), /笔触/);
+  assert.throws(() => refillFace(smilingFace(true, true), face, undefined, parts), /笔触/);
   const ink = face.texture.getContext('2d')!;
   const point = (x: number, y: number) => [...ink.getImageData(x, y, 1, 1).data];
   const author = {
     ...face,
     texture: raster(96, 86, (x, y) => (x === 42 && y === 3 ? [11, 23, 52, 255] : point(x, y))),
   };
-  const kept = refillFace(author, face, [], parts);
+  const kept = refillFace(author, face, undefined, parts);
   const rgba = kept.texture.getContext('2d')!.getImageData(0, 0, 96, 86).data;
   const at = (x: number, y: number) => [...rgba.slice(4 * (y * 96 + x), 4 * (y * 96 + x + 1))];
   assert.deepEqual(at(42, 3), [11, 23, 52, 255]);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
-import { initializeCanvas } from 'ag-psd';
+import { initializeCanvas, readPsd, writePsd } from 'ag-psd';
 import { sha256 } from '../../src/glb';
 import { pixels } from '../../src/rig/artwork';
 import { pack, unpack } from '../../src/rig/document';
@@ -297,4 +297,55 @@ test('a surface selection never takes a detached stroke already assigned to a di
   const hair = (w: typeof work) => pixels(w.page.layers[2].texture).data;
   assert.deepEqual(hair(result.work), hair(work));
   assert.deepEqual(pack(work), before);
+});
+
+test('a local repair keeps saved material under an opaque cover across two revisions', async () => {
+  const { source, bytes, recipe, iris, cheek } = await picture();
+  const [body, face, hair] = recipe.parts;
+  const cut = { ...recipe, parts: [{ ...hair, overlap: 100 }, body, face] };
+  const first = await partition(source, bytes, cut.parts, 'Portrait', { acceptCrop: cut.acceptCrop });
+  const saved = async (y: number, alpha = 255) => {
+    const psd = readPsd(first.bytes);
+    const behind = psd.children![0];
+    const ink = pixels(behind.canvas!);
+    const offset = 4 * ((y - behind.top!) * ink.width + 122 - behind.left!);
+    assert.equal(ink.data[offset + 3], 255);
+    ink.data.set([55, 53, 202, alpha], offset);
+    behind.canvas!.getContext('2d')!.putImageData(ink, 0, 0);
+    const stored = new Uint8Array(writePsd(psd));
+    const doc = { ...first.doc, original: await sha256(stored) };
+    return prepare(await unpack(pack({ ...first, bytes: stored, doc })));
+  };
+
+  const work = await saved(46);
+  const snapshot = pack(work);
+  const expected = pixels(work.page.layers[0].texture).data.slice();
+  const one = await previewCut(work, source, bytes, cut, iris);
+  const reopened = await prepare(await unpack(pack(one.work)));
+  const two = await previewCut(reopened, source, bytes, one.recipe, cheek);
+  for (const next of [one.work, reopened, two.work]) {
+    assert.deepEqual(pixels(next.page.layers[0].texture).data, expected);
+    assert.deepEqual(next.doc.past, first.doc.past);
+  }
+  assert.deepEqual(pack(work), snapshot);
+
+  // The face starts at y=40. The visible row and both sampling guards
+  // still have to match the supplied artwork and the original cut.
+  for (const y of [39, 40, 41]) {
+    const conflict = await saved(y);
+    await assert.rejects(previewCut(conflict, source, bytes, cut, iris), /改变|不符/);
+  }
+  const partial = await saved(46, 254);
+  await assert.rejects(previewCut(partial, source, bytes, cut, iris), /改变|不符/);
+  await assert.rejects(previewCut({ ...work, bytes: first.bytes }, source, bytes, cut, iris), /改变|不符/);
+  const sourceLink = { original: first.doc.original, digest: 'sha256:' + 'a'.repeat(64) };
+  await assert.rejects(previewCut({ ...work, sourceLink }, source, bytes, cut, iris), /改变/);
+  const swapped = { ...cut, parts: [body, cut.parts[0], face] };
+  await assert.rejects(previewCut(work, source, bytes, swapped, iris), /改变|不符/);
+
+  const layer = work.page.layers[0];
+  const changed = pixels(layer.texture);
+  changed.data[4 * ((46 - layer.y) * layer.w + 122 - layer.x)]++;
+  layer.texture.getContext('2d')!.putImageData(changed, 0, 0);
+  await assert.rejects(previewCut(work, source, bytes, cut, iris), /改变|不符/);
 });

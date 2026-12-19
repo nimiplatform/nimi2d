@@ -1,6 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import type { Box, Layer, Point } from '../rig';
 import { jawColumn, jawDepth, mouthSupport } from '../jaw';
+import { eyelidOffsets } from '../seam';
 import { exterior } from './exterior';
 
 type Piece = Omit<Layer, 'id'>;
@@ -402,6 +403,73 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
   return result;
 }
 
+// Keep the binding frame and both corners, including a corner cropped by
+// the selection. Fold only the upper side of the lash onto that path.
+// Ink below the seam can be the pupil even when both are black.
+function foldLash(c: Region, edge: Int32Array, closed: Piece) {
+  const { data, w, path, shade, low } = c;
+  const image = pixels(closed.texture);
+  const curve = eyelidOffsets(image);
+  const profile = new Float64Array(c.h);
+  for (let u = 0; u < closed.w; u++) {
+    let row = 0;
+    while (row < closed.h && !image.data[4 * (row * closed.w + u) + 3]) row++;
+    if (row === closed.h) continue;
+    const x = closed.x - c.x + u;
+    const top = path[x];
+    const lid = Math.max(0, Math.min(closed.h - 1, (curve[u] + 0.5) * closed.h - 0.5));
+    let first = edge[x];
+    // Include the antialiased edge that was too faint to trace.
+    const border = 4 * ((first - 1) * w + x);
+    if (
+      first &&
+      c.at(x, first) < shade &&
+      c.at(x, first - 1) >= shade &&
+      data[border + 3] &&
+      luminance(data, border) < shade
+    ) first--;
+    let ink = 0,
+      center = top,
+      contrast = 1;
+    for (let y = top; y >= first; y--) {
+      const i = 4 * (y * w + x);
+      // Pigment past a lighter edge cannot thicken the core again.
+      if (y !== top) contrast = Math.min(contrast, (shade - luminance(data, i)) / (shade - low));
+      const alpha = data[i + 3] * contrast;
+      const next = (center * ink + y * alpha) / (ink + alpha);
+      // Keep the centre intact where the stroke reaches the frame.
+      if (y < top && (lid + next - top < 0 || lid + next - y > closed.h - 1)) {
+        first = y + 1;
+        break;
+      }
+      center = next;
+      ink += alpha;
+      profile[y] = alpha;
+    }
+    // Reverse and translate the colour profile in premultiplied space.
+    const offset = Math.floor(lid + center),
+      fraction = lid + center - offset;
+    for (row = 0; row < closed.h; row++) {
+      const y = offset - row;
+      const a = y >= first && y <= top ? profile[y] * (1 - fraction) : 0;
+      const b = y >= first - 1 && y < top ? profile[y + 1] * fraction : 0;
+      const to = 4 * (row * closed.w + u);
+      if (!a && !b) {
+        image.data.fill(0, to, to + 4);
+        continue;
+      }
+      image.data[to + 3] = a + b;
+      const from = 4 * (y * w + x);
+      for (let k = 0; k < 3; k++) {
+        const before = a ? a * data[from + k] : 0;
+        const after = b ? b * data[from + 4 * w + k] : 0;
+        image.data[to + k] = (before + after) / (a + b);
+      }
+    }
+  }
+  closed.texture.getContext('2d')!.putImageData(image, 0, 0);
+}
+
 export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', hint?: Box): Piece[] {
   const c = read(source, box, true);
   const { w, h, path, start, end, low, shade, range, at } = c;
@@ -492,6 +560,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
 
   const glint = hint ? -1 : markGlint(source, c, irisMask, left, right, path, inner);
   const thickness = Math.max(1, Math.round(h * 0.12));
+  const edge = new Int32Array(w);
   for (let x = start; x <= end; x++) {
     const top = path[x],
       t = (x - start) / (end - start);
@@ -517,6 +586,12 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
       } else if (at(x, y) <= shade && y - top <= thickness) lash.put(x, y, i);
       else white.put(x, y, i);
     }
+    // A solid band continuing out of the sample may include a joined
+    // brow or a vertical outline. Limit its weight and taper the tips.
+    const cropped = !first || at(x, first - 1) < shade;
+    const reach = Math.min(thickness - 1, x - start, end - x);
+    edge[x] = cropped ? Math.max(first, top - reach) : first;
+    // This mask sets the same attachment frame even for a finer lash.
     const lid = path[start] * (1 - t) + path[end] * t + 0.16 * h * Math.sin(Math.PI * t);
     for (let y = Math.floor(lid) - thickness; y <= Math.ceil(lid) + thickness; y++) {
       const coverage = Math.min(1, (thickness + 1) / 2 - Math.abs(y - lid));
@@ -524,11 +599,13 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
     }
   }
   const aperture = white.finish();
-  if (hint) return [...irisLayers(source, aperture, hint, side), lash.finish(), closed.finish()];
+  const blink = closed.finish();
+  foldLash(c, edge, blink);
+  if (hint) return [...irisLayers(source, aperture, hint, side), lash.finish(), blink];
   const layers = [aperture, iris.finish()];
   if (layers[1].w >= layers[0].w) throw new Error(missingEye);
   if (glint >= 0) layers.push(light.finish());
-  return [...layers, lash.finish(), closed.finish()];
+  return [...layers, lash.finish(), blink];
 }
 
 // At a tilted corner the inferred opening can stop partway across a

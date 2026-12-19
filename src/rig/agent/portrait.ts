@@ -1,4 +1,5 @@
 import { canvas, pixels } from '../artwork';
+import { covered } from '../occlusion';
 import { checkCoverAtRest, profileMark } from '../eye-cover';
 import { encode } from './frames';
 import { assertEyeOwnership, EyeOwnershipIssue, protectFaceFill } from './eye-ownership';
@@ -138,7 +139,7 @@ export async function faceDetail(
       lidCheck: original || marks?.mouth ? undefined : checkLids(work, source, marks),
       currentIrisBounds: irisBounds(work),
       focus:
-        'The last picture is a tight crop of the ORIGINAL face. Use 0..1000 normalized [top,left,bottom,right] within this crop. For visible closed lids use paint_open_eyes, allowing room to open below the brows. Never infer pupils from closed lines or hidden eyes. For visible open eyes, use mark_features including lashes and the lip line. If upper teeth are visible, mark mouthGap [y,x] on the dark gap directly beneath them. Dashed yellow boxes show current iris cuts. For a misplaced pupil supply its tighter iris coordinates alongside the original eye and lip boxes. Keep highlights in place.',
+        'The last picture is a tight crop of the ORIGINAL face. Use 0..1000 normalized [top,left,bottom,right] within this crop. Distinguish two closed lids from visible irises and real occlusion. Never infer pupils from a crease or a hidden eye. Allow room to open below the brows. For visible open eyes, include the lashes and the lip line. If upper teeth are visible, mark mouthGap [y,x] on the dark gap directly beneath them. Dashed yellow boxes show current iris cuts. For a misplaced pupil supply its tighter iris coordinates alongside the original eye and lip boxes. Keep highlights in place.',
     },
   };
 }
@@ -610,7 +611,7 @@ function openingParts(
     throw new SelectionProblem('已有口部图层不完整，请先核对原手稿。');
   }
   const map = work.figure.parts.find((p) => p.layer.id === layer.id)!.map;
-  const base = refillFace(layer, original, [], parts, repaired, map, true);
+  const base = refillFace(layer, original, undefined, parts, repaired, map, true);
   const settings = binding.get(layer.id)!;
   return { base, layer, parts, cover, settings };
 }
@@ -754,6 +755,49 @@ function markPortrait(image: HTMLCanvasElement, work: Active, marks?: Partial<Ma
   }
 }
 
+// Diffusion supplies the colour underneath an open eye but smooths out
+// the paper grain. Transfer only local contrast from the surrounding
+// paint. A crease or an eyebrow must not become a second dark stroke.
+function lidTexture(rgba: Uint8ClampedArray, level: Int32Array, face: Layer, eye: Piece) {
+  const { w: width } = face;
+  const x = eye.x - face.x, y = eye.y - face.y;
+  if (
+    !Number.isInteger(x) || !Number.isInteger(y) ||
+    eye.w !== eye.texture.width || eye.h !== eye.texture.height ||
+    width !== face.texture.width || face.h !== face.texture.height
+  ) return;
+  const { w, h } = eye;
+  const ink = pixels(eye.texture).data;
+  const owner = new Uint8Array(w * h).fill(1);
+  const neighbours = [-1, 1, -width, width];
+  const intact = (p: number) => level[p] === 0 && rgba[p * 4 + 3] === 255;
+  const light = (p: number) => (rgba[p * 4] + 2 * rgba[p * 4 + 1] + rgba[p * 4 + 2]) / 4;
+  const contrast = (p: number) => {
+    if (!intact(p) || !neighbours.every((d) => intact(p + d))) return;
+    return light(p) - neighbours.reduce((sum, d) => sum + light(p + d), 0) / 4;
+  };
+  const samples: [number, number][] = [];
+  const offset = (h + 2) * width;
+  for (let v = y; v < y + h; v++) {
+    for (let u = Math.max(x, 1); u < Math.min(x + w, width - 1); u++) {
+      const i = v * width + u;
+      // The lash and white resample independently. Their combined alpha
+      // can hide a seam that becomes visible after linear filtering.
+      if (!(level[i] > 0) || !covered((v - y) * w + u - x, w, owner, ink)) continue;
+      const above = contrast(i - offset), below = contrast(i + offset);
+      if (above === undefined || below === undefined) continue;
+      // A line on one side does not justify extending it through the lid.
+      samples.push([i, Math.abs(above) < Math.abs(below) ? above : below]);
+    }
+  }
+  const amplitudes = samples.map(([, value]) => Math.abs(value)).sort((a, b) => a - b);
+  const limit = 3 * (amplitudes[amplitudes.length >> 1] ?? 0);
+  for (const [p, value] of samples) {
+    const change = Math.max(-limit, Math.min(value, limit));
+    for (let c = 0; c < 3; c++) rgba[4 * p + c] += change;
+  }
+}
+
 // Continue nearby colour under the mobile eye and lip surfaces. The mask
 // does not include an alternate expression; it follows the visible ink.
 export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = false) {
@@ -832,6 +876,9 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
     }
   const texture = canvas(w, h);
   restoreEdge();
+  if (!closedAtRest)
+    for (const p of features)
+      if (classify(p.name) === 'white') lidTexture(out, level, layer, p);
   // The one-pixel guard keeps the fill from copying the old lash back
   // onto the skin. Its uncovered pixels still belong to the original.
   if (!closedAtRest)
@@ -854,21 +901,46 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
   return { ...layer, texture };
 }
 
-// Restore the original before filling a corrected selection. Pixels changed
-// since the previous fill are local edits, not part of the old selection.
+// Use the paint actually stored with the feature extraction. Recomputing
+// it here would mistake a change to the fill algorithm for an author's
+// edit. An extraction can carry earlier hand-painted pixels along with it.
+// Only advance the baseline where the preceding ink was still untouched.
+function selectionInk(work: Active, original: Layer, clean: Uint8ClampedArray) {
+  const prior = clean.slice();
+  const known = new Uint32Array(prior.buffer);
+  let before = new Uint32Array(clean.buffer);
+  for (const row of work.doc.past) {
+    const changes = row.kind === 'group' ? row.changes : [row];
+    const cut = changes.some((op) => op.kind === 'redraw' && op.fromSelection);
+    for (const op of changes) {
+      if (op.kind !== 'redraw' || op.layer !== original.id) continue;
+      const texture = work.textures.get(op.digest);
+      if (!texture || texture.width !== original.texture.width || texture.height !== original.texture.height ||
+          (['x', 'y', 'w', 'h'] as const).some((k, i) => op.bounds[i] !== original[k]))
+        throw new SelectionProblem('脸部轮廓已经改变，请先检查眼口与原画的位置。');
+      const next = new Uint32Array(pixels(texture).data.buffer);
+      if (cut && op.generated && op.settings.role === 'face') {
+        for (let i = 0; i < known.length; i++) if (known[i] === before[i]) known[i] = next[i];
+      }
+      before = next;
+    }
+  }
+  return prior;
+}
+
 export function refillFace(
   layer: Layer,
   original: Layer,
-  previous: Piece[],
+  previous: Active | undefined,
   parts: Piece[],
   repaired = original,
   displayed = layer.texture,
   closedAtRest = false,
   writable?: Uint8ClampedArray,
 ) {
-  const jaw = !writable && parts.find((p) => p.jaw && classify(p.name) === 'lips');
+  const jaw = parts.find((p) => p.jaw && classify(p.name) === 'lips');
   if (
-    !previous.length &&
+    !previous &&
     !jaw &&
     !closedAtRest &&
     layer.texture === original.texture &&
@@ -881,14 +953,10 @@ export function refillFace(
     layer.texture.height !== original.texture.height
   )
     throw new SelectionProblem('脸部轮廓已经改变，请先检查眼口与原画的位置。');
-  const prior = pixels(
-    previous.length
-      ? behindFeatures(previous.some((p) => p.jaw) ? repaired : original, previous).texture
-      : original.texture,
-  ).data;
   const actual = pixels(layer.texture).data;
   const painted = displayed === layer.texture ? actual : pixels(displayed).data;
   const clean = pixels(original.texture).data;
+  const prior = previous ? selectionInk(previous, original, clean) : clean;
   const next = behindFeatures(repaired, parts, closedAtRest);
   const corrected = pixels(next.texture);
   const diff = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
@@ -900,6 +968,7 @@ export function refillFace(
       const x = jaw.x + ((i / 4) % jaw.w) - layer.x,
         y = jaw.y + Math.floor(i / 4 / jaw.w) - layer.y;
       const k = 4 * (x + layer.texture.width * y);
+      if (writable && !writable[k + 3]) continue;
       if (diff(prior, actual, k) || diff(actual, painted, k))
         throw new SelectionProblem('下颌移动区域与已有脸部笔触重叠，请保留原稿或由作者确认。');
     }
@@ -1135,20 +1204,23 @@ export async function featureEdits(
         ...parts.filter((p) => p.jaw),
       ];
     const displayed = work.figure.parts.find((p) => p.layer.id === layer.id)?.map;
-    // Fill depth depends on the whole face. Reproduce it, then commit
-    // only under the old and new ink of the chosen open eye.
+    // Fill depth depends on the whole face. A local correction can only
+    // replace the old and new ink of the selected eye or mouth.
     let writable: Uint8ClampedArray | undefined;
-    if (recut) {
-      next = [...previous.filter((p) => !recut.layers.has(p.id)), ...parts];
+    if (recut || (gap && !full)) {
+      if (recut) next = [...previous.filter((p) => !recut.layers.has(p.id)), ...parts];
       const mask = canvas(layer.texture.width, layer.texture.height);
       const ctx = mask.getContext('2d')!;
       ctx.scale(mask.width / layer.w, mask.height / layer.h);
-      const prior = previous.filter((p) => recut.layers.has(p.id));
-      for (const p of [...prior, ...parts])
-        if (classify(p.name) !== 'blink') ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
+      const prior = previous.filter((p) => recut ? recut.layers.has(p.id) : classify(p.name) === 'lips');
+      for (const p of [...prior, ...parts]) {
+        const role = classify(p.name);
+        if (recut ? role !== 'blink' : role === 'lips')
+          ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
+      }
       writable = pixels(mask).data;
     }
-    const base = refillFace(layer, original, previous, next, repaired, displayed, false, writable);
+    const base = refillFace(layer, original, previous.length ? work : undefined, next, repaired, displayed, false, writable);
     const settings = binding.get(layer.id)!;
     if (!recut || !sameInk(layer, base))
       edits.push(

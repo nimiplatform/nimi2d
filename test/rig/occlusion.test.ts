@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { covered, extendInk } from '../../src/rig/occlusion';
+import { covered, extendInk, regionTexture } from '../../src/rig/occlusion';
 
 test('a hidden texel touching partial coverage or a second owner is not safe to recolour', () => {
   const width = 9;
@@ -71,4 +71,106 @@ test('coarse samples cannot cross a transparent gap between painted islands', ()
   const original = data.slice();
   extendInk({ data, width }, distance, Uint32Array.from(hidden));
   assert.deepEqual(data, original);
+});
+
+function backing(t: TestContext) {
+  let result: ImageData;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement: () => ({
+        getContext: () => ({
+          createImageData: (width: number, height: number) => ({
+            width, height, data: new Uint8ClampedArray(4 * width * height),
+          }),
+          putImageData: (image: ImageData) => { result = image; },
+        }),
+      }),
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  return (size: number, labels: Uint8Array, paint: Uint8ClampedArray) => {
+    regionTexture(size, paint, labels, 1, [0, 1, 2], { x: 0, y: 0, w: size, h: size }, size);
+    return result.data;
+  };
+}
+
+test('a light or dark rim stays at the seam when a moving layer uncovers the material behind it', (t) => {
+  const fill = backing(t);
+  const w = 48;
+  for (const vertical of [false, true]) {
+    const at = (x: number, y: number) => vertical ? x * w + y : y * w + x;
+    for (const stroke of [1, 2]) {
+      const labels = new Uint8Array(w * w);
+      const paint = new Uint8ClampedArray(w * w * 4);
+      const fabric = [145, 95, 160, 255];
+      const rim = stroke === 1 ? [15, 20, 28, 255] : [249, 245, 235, 255];
+      for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+        const p = at(x, y), visible = x < 16 || x >= 32;
+        labels[p] = visible ? 1 : 2;
+        const colour = x >= 16 - stroke && x < 32 + stroke ? rim : fabric;
+        paint.set(visible ? colour : [238, 96, 50, 255], p * 4);
+      }
+      const source = paint.slice();
+      const result = fill(w, labels, paint);
+      assert.deepEqual(paint, source);
+      for (let p = 0; p < labels.length; p++) {
+        assert.equal(result[4 * p + 3], 255);
+        const colour = Array.from(result.subarray(4 * p, 4 * p + 4));
+        if (labels[p] === 1) assert.deepEqual(colour, Array.from(source.subarray(4 * p, 4 * p + 4)));
+        else if (!covered(p, w, labels, source)) assert.deepEqual(colour, rim);
+      }
+      for (let x = 18; x < 30; x++) {
+        const p = at(x, w / 2);
+        for (let c = 0; c < 3; c++) {
+          const colour = result[4 * p + c];
+          assert.ok(Math.abs(colour - fabric[c]) < Math.abs(colour - rim[c]));
+        }
+      }
+    }
+  }
+});
+
+test('an interrupted bank cannot borrow paint across a gap, even at another row on the same cut', (t) => {
+  const fill = backing(t);
+  const w = 36;
+  const labels = new Uint8Array(w * w);
+  const paint = new Uint8ClampedArray(w * w * 4);
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x;
+    labels[p] = x < 10 ? 1 : 2;
+    paint.set(x < 8 ? [240, 5, 32, 255] : [32, 128, 98, 255], p * 4);
+    if (x === 8) {
+      if (y % 2) labels[p] = 0;
+      else paint[4 * p + 3] = 231;
+    }
+  }
+  const result = fill(w, labels, paint);
+  for (let y = 0; y < w; y++) {
+    assert.equal(result[4 * (y * w + 8) + 3], y % 2 ? 0 : 231);
+    for (let x = 10; x < w; x++)
+      assert.deepEqual(Array.from(result.subarray(4 * (y * w + x), 4 * (y * w + x + 1))), [32, 128, 98, 255]);
+  }
+});
+
+test('the normal gradient of a continuous wash is not treated as a rim', (t) => {
+  const fill = backing(t);
+  const w = 28;
+  const labels = new Uint8Array(w * w);
+  const paint = new Uint8ClampedArray(w * w * 4);
+  for (let p = 0; p < labels.length; p++) {
+    const x = p % w;
+    labels[p] = x < 10 ? 1 : 2;
+    paint.set([x * 5, 150 - x * 3, 120, 255], 4 * p);
+  }
+  const result = fill(w, labels, paint);
+  for (let y = 0; y < w; y++)
+    for (let x = 10; x < w; x++) {
+      const offset = 4 * (y * w + x);
+      assert.deepEqual(Array.from(result.subarray(offset, offset + 4)), [45, 123, 120, 255]);
+    }
 });

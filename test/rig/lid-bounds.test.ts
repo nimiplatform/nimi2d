@@ -139,6 +139,43 @@ test('the eye fill uses clean donors but leaves the visible one-pixel border exa
   assert.deepEqual([...data.slice(4 * 60, 4 * 61)], [131, 80, 44, 255]);
 });
 
+test('a blink can carry neighbouring paper grain without copying the eyebrow or changing open edges', () => {
+  const w = 24, h = 36;
+  const fill = (paper: boolean) => {
+    const texture = surface(w, h);
+    const ctx = texture.getContext('2d')!;
+    const paint = ctx.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const eye = y >= 14 && y < 22 && x >= 4 && x < 20;
+        const light = eye ? 230 : y === 8 ? 18 : 174 + (paper && (x + y) % 2 === 0 ? 6 : 0);
+        paint.data.set([light, light - 12, light - 16, 255], 4 * (y * w + x));
+      }
+    }
+    ctx.putImageData(paint, 0, 0);
+    const eye = surface(16, 8);
+    eye.getContext('2d')!.putImageData(ctx.getImageData(4, 14, 16, 8), 0, 0);
+    const layer = behindFeatures({ id: 'p0', name: 'face', x: 0, y: 0, w, h, texture }, [
+      { name: 'eye_R_sclera', x: 4, y: 14, w: 16, h: 8, texture: eye },
+    ]);
+    const actual = layer.texture.getContext('2d')!.getImageData(0, 0, w, h).data;
+    const values = new Set<number>();
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = 4 * (y * w + x);
+        assert.equal(actual[i + 3], 255);
+        if (y < 14 || y >= 22 || x < 4 || x >= 20) assert.equal(actual[i], paint.data[i]);
+        else {
+          assert.ok(Math.abs(actual[i] - 174) < 24);
+          if (x >= 7 && x < 17 && y >= 16 && y < 20) values.add(actual[i]);
+        }
+      }
+    return values;
+  };
+  assert.deepEqual([...fill(false)], [174]);
+  assert.ok(fill(true).size > 1);
+});
+
 test('first extraction protects existing local paint inside a lid and leaves independent strokes alone', () => {
   const { work, plate } = portrait();
   const face = work.figure.parts[0].layer;
@@ -154,9 +191,9 @@ test('first extraction protects existing local paint inside a lid and leaves ind
   const texture = surface(22, 10);
   texture.getContext('2d')!.putImageData(plate.getContext('2d')!.getImageData(9, 11, 22, 10), 0, 0);
   const parts = [{ name: 'eye_R_sclera', x: 9, y: 11, w: 22, h: 10, texture }];
-  assert.throws(() => refillFace({ ...face, texture: paint(19, 18) }, face, [], parts), SelectionProblem);
-  assert.throws(() => refillFace(face, face, [], parts, face, paint(19, 18)), SelectionProblem);
-  const next = refillFace({ ...face, texture: paint(56, 7) }, face, [], parts);
+  assert.throws(() => refillFace({ ...face, texture: paint(19, 18) }, face, undefined, parts), SelectionProblem);
+  assert.throws(() => refillFace(face, face, undefined, parts, face, paint(19, 18)), SelectionProblem);
+  const next = refillFace({ ...face, texture: paint(56, 7) }, face, undefined, parts);
   assert.deepEqual([...next.texture.getContext('2d')!.getImageData(56, 7, 1, 1).data], [4, 158, 28, 255]);
 });
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { sha256 } from '../../glb';
-import { pixels } from '../artwork';
+import { importArtwork, pixels } from '../artwork';
 import { CutIssue } from '../cut';
 import type { Active } from '../project';
 import { supportsSide } from '../rig';
@@ -109,9 +109,11 @@ export async function previewCut(
     doc.kind !== 'psd' ||
     !doc.generated ||
     doc.future.length ||
+    (current.sourceLink && current.sourceLink.original !== doc.original) ||
     source.width !== page.w ||
     source.height !== page.h ||
-    recipe.digest !== (await sha256(bytes))
+    recipe.digest !== (await sha256(bytes)) ||
+    doc.original !== (await sha256(current.bytes))
   )
     throw new CutIssue(changed);
   const face = recipe.parts.findIndex((p) => p.role === 'face');
@@ -156,9 +158,15 @@ export async function previewCut(
       const group = plate.detached.mask[p];
       if (group && patch.mask[p]) reclaimed[group] = (reclaimed[group] ?? 0) + 1;
     }
+  // Read the saved pigment independently of the editable textures that
+  // checkCopy verifies. A repair cannot approve edits to hidden paint.
+  const saved = await importArtwork(current.bytes, 'psd');
+  if (saved.w !== page.w || saved.h !== page.h || saved.layers.length !== assigned.parts.length)
+    throw new CutIssue(changed);
   const work = await assembleInk(original.width, original.height, doc.name, candidate, {
     region: local.region,
     before: assigned,
+    saved: saved.layers,
   });
   checkCopy(current, work, face, patch, original);
   return {
