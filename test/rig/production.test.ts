@@ -425,6 +425,25 @@ test('an eye or underpainting study never directs the next decision to an unavai
   assert.deepEqual(submits, []);
 });
 
+test('a smile trial needs an editable mouth, enough time to review the change and a verified reference', async () => {
+  const { job, submits } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  assert.equal(available(job, 'recut_mouth'), false);
+  job.canReworkSmile = true;
+  job.unbound = ['p1'];
+  assert.equal(available(job, 'recut_mouth'), false);
+  job.unbound = [];
+  assert.equal(available(job, 'recut_mouth'), true);
+  await job.update({ eyesOnly: true });
+  assert.equal(available(job, 'recut_mouth'), false);
+  await job.update({ eyesOnly: undefined, restoreOnly: true });
+  assert.equal(available(job, 'recut_mouth'), false);
+  await job.update({ restoreOnly: undefined, calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'recut_mouth'), false);
+  assert.deepEqual(submits, []);
+});
+
 test('restore the whole scene only from a verified original, with time to preview and inspect the result', async () => {
   const { job, choice, submits } = await session();
   const work = await candidate();

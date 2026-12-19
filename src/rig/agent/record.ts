@@ -286,7 +286,9 @@ export class Production {
   canExtractProp = false;
   canExtractAccessory = false;
   canRecoverInk = false;
+  canReworkSmile = false;
   canRestoreBackdrop = false;
+  playableTake?: number;
   inspect(work: Active) {
     const { editBase, source, id } = this.current;
     this.canExtractAccessory = work.doc.kind === 'psd' && !editBase?.stageReference;
@@ -298,6 +300,9 @@ export class Production {
         ? editBase.original === work.doc.original
         : work.doc.generated && work.sourceLink.production === id);
     this.canRestoreBackdrop = this.canRecoverInk && !hasBackdrop(work);
+    this.canReworkSmile = this.canRecoverInk && !work.figure.structure.jaw.size &&
+      work.figure.parts.some(p => p.joint.role === 'lips' &&
+        work.figure.structure.redraws.get(p.layer.id)?.fromSelection);
     this.canExtractProp =
       this.canExtractAccessory &&
       work.doc.generated === true &&
@@ -330,6 +335,7 @@ export class Production {
         return b && unbound(b);
       })
       .map((l) => l.id);
+    this.playableTake = this.unbound.length || work.figure.issues.length ? undefined : this.current.candidate?.number;
     return work;
   }
   readonly archive: Archive;

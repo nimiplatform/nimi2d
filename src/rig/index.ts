@@ -290,7 +290,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const pending = jobAbort;
     const take = owner?.current.candidate;
     if (!owner || !take || !pending || current) return;
-    if (playingTake === take.number && reviewing) return showFrames('motionView');
+    if (reviewing && (playingTake === take.number || owner.playableTake !== take.number))
+      return showFrames('motionView');
     const control = button('motionView');
     control.disabled = true;
     const valid = () => jobAbort === pending && !pending.signal.aborted && !lifetime.signal.aborted &&
@@ -298,11 +299,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     try {
       const work = await owner.preview();
       if (!valid() || owner.current.candidate?.digest !== take.digest) return;
-      if (work.figure.issues.length) {
-        control.textContent = '等待绑定';
-        return;
-      }
+      if (owner.playableTake !== take.number) return;
       stage ??= new Stage(viewport);
+      const keepPlace = reviewing && !playing && timeline.valueAsNumber > 0;
       if (playing) seek(timeline.valueAsNumber);
       if (!reviewing) select('focus').value = 'all';
       reviewing = work.figure;
@@ -310,9 +309,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       viewport.setAttribute('aria-label', '制作中的动作预览');
       control.textContent = '动作草稿';
       button('play').disabled = false;
-      timeline.valueAsNumber = 0;
+      if (!keepPlace) timeline.valueAsNumber = 0;
       showFrames('motionView');
-      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay(true);
+      if (!keepPlace && !matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay(true);
     } catch {
       if (valid()) control.textContent = '重新试播';
     } finally {
@@ -2645,11 +2644,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   let previousRun = '';
   function showReceipt(r: Receipt) {
     if (lifetime.signal.aborted) return;
-    if (jobAbort && !current && !r.editBase && !candidate && r.candidate?.fitted && !r.needsFace && !r.partition) {
+    if (jobAbort && !current && !r.editBase && !candidate) {
       const control = button('motionView');
-      el('filmViews').hidden = control.hidden = false;
-      if (!sheet) button('frames').hidden = true;
-      if (playingTake !== r.candidate.number) control.textContent = playingTake ? '试播新版' : '试播草稿';
+      if (r.candidate?.fitted && !r.needsFace && !r.partition &&
+          production?.current.id === r.id && production.playableTake === r.candidate.number) {
+        el('filmViews').hidden = control.hidden = false;
+        if (!sheet) button('frames').hidden = true;
+        if (playingTake !== r.candidate.number) control.textContent = playingTake ? '试播新版' : '试播草稿';
+      } else if (!reviewing) control.hidden = true;
     }
     const usage = el('usage');
     usage.hidden = false;

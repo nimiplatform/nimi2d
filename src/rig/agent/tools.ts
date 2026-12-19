@@ -38,7 +38,7 @@ import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
-import { eyePoint, faceOf, faceWindow, featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
+import { eyePoint, faceOf, faceWindow, featureEdits, openEyeEdits, SelectionProblem, smileSelection, suggestLidBounds, type Marks } from './portrait';
 import { MouthGapIssue } from './features';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, draw, refit, requireDraft, stepsRemaining } from './artwork';
@@ -236,6 +236,8 @@ export function available(job: Production, name: string, choice?: Choice) {
   }
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
   if (name === 'inspect_gaze') return !!r.candidate?.fitted && remaining >= 3;
+  if (name === 'recut_mouth')
+    return job.canReworkSmile && !job.unbound.length && remaining >= 4;
   if (name === 'recut_eye')
     return job.faceInView && !job.closedAtRest && !job.unbound.length && remaining >= 4;
   if (name === 'mark_features') return job.faceInView && !job.closedAtRest;
@@ -1151,7 +1153,7 @@ export function productionTools(
     name: 'inspect_portrait',
     replay: 'safe',
     description:
-      'Inspect the original face crop. Before any eye drawing, if this close-up contradicts your initial reading, give take and the corrected originalEyes together. Changes no paint and makes no drawing request.',
+      'Inspect the original face crop for eyelids, visible pupils, lips or teeth before marking features. Before any eye drawing, if this close-up contradicts your initial reading, give take and the corrected originalEyes together. Changes no paint and makes no drawing request.',
     parameters: obj({ reason, take: opt(int({ minimum: 1 })), originalEyes: opt(originalEyes) }),
     execute: ({ reason, take: version, originalEyes: eyes }, api) =>
       act(api.taskId, reason, async () => {
@@ -1316,10 +1318,46 @@ export function productionTools(
         return portrait();
       }),
   });
+  const recutMouth = defineTool({
+    name: 'recut_mouth',
+    description:
+      'Preview a new opening for an existing toothy smile. Separate the lower lip from the original teeth without painting over either. Use darkGap for a visible dark seam under the upper teeth. Use continuousTeeth only for a single visible band of teeth with no seam below. Never use a lip reflection. Review in motion before keep_patch.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      mode: oneOf(['darkGap', 'continuousTeeth']),
+      point: opt(arr(int({ minimum: 0, maximum: 1000 }), {
+        minItems: 2, maxItems: 2,
+        description: 'Default: middle of the original lip selection. After inspect_portrait, specify a point [y,x] in that 0–1000 face crop on the dark seam or inside the continuous band.',
+      })),
+      reason,
+    }),
+    execute: ({ take: version, mode, point, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        job.paintReview = undefined;
+        if (version !== job.current.candidate?.number || !job.canReworkSmile)
+          throw new ToolProblem('请先确认当前版本和原画。');
+        if (point && !job.faceInView) throw new ToolProblem('先用 inspect_portrait 查看面部特写，再标记位置。');
+        const base = await current();
+        const { marks, lips, mouth } = smileSelection(base, mode, point);
+        let next: Active;
+        try {
+          next = await revise(base, await featureEdits(base, source, marks));
+        } catch (error) {
+          if (!(error instanceof SelectionProblem || error instanceof MouthGapIssue)) throw error;
+          const view = await portrait(marks);
+          return {
+            ...view, error: true, text: { ...view.text, message: error.message },
+            preview: 'No ink changed. Inspect the marked face and the original smile. Choose another point only if the source supports it.',
+          };
+        }
+        job.faceInView = false;
+        return comparePatch(api.taskId, lips, base, next, true, '对照露齿笑容', mouth);
+      }),
+  });
   const extract = defineTool({
     name: 'mark_features',
     description:
-      'Locate eyes (lids but no brows) and lips on the face crop, [top,left,bottom,right] in 0–1000. For one fully hidden eye use covered with either the profile contour or a foreground layer. Retain the same hidden box and cover after a paid study. Never turn a lid or foreground into a pupil. Mark mouthGap under visible upper teeth. On a cut face correct just the visible iris boxes or just mouthGap. Omit extra marks for a full recut.',
+      'Locate eyes (lids but no brows) and lips on the face crop, [top,left,bottom,right] in 0–1000. For one fully hidden eye use covered with either the profile contour or a foreground layer. Retain the same hidden box and cover after a paid study. Never turn a lid or foreground into a pupil. Mark mouthGap under upper teeth or teethBand inside a continuous strip with no gap. On a cut face correct only the visible iris boxes or only the mouth. Omit extra marks for a full recut.',
     parameters: obj({
       viewerLeft: mark,
       viewerRight: mark,
@@ -1335,13 +1373,17 @@ export function productionTools(
             'Only with visible upper teeth. One point [y,x] in the dark opening directly under the middle of those teeth, in the same 0–1000 face crop.',
         }),
       ),
+      teethBand: opt(arr(int({ minimum: 0, maximum: 1000 }), {
+        minItems: 2, maxItems: 2,
+        description: 'Only when the visible teeth form one continuous light strip without a dark gap below them. Place [y,x] inside that strip. Excludes mouthGap. Never mark lipstick or a reflection.',
+      })),
       reason,
     }),
     execute: ({ reason, ...boxes }, api) =>
       act(api.taskId, reason, async () => {
         const w = await current();
         const calibrating = !job.current.needsFace && (boxes.viewerLeftIris || boxes.viewerRightIris);
-        if (calibrating && boxes.mouthGap)
+        if (calibrating && (boxes.mouthGap || boxes.teethBand))
           throw new ToolProblem(
             'Correct the irises and the jaw separately to keep their previews independent.',
           );
@@ -1410,7 +1452,7 @@ export function productionTools(
                 ).faceYX,
                 note: error.alternative
                   ? 'A nearby dark edge under a bright band. Inspect the face before trying this mouthGap. It may be a reflection.'
-                  : 'No supported gap in this crop. If the opening is obscured or unclear, omit mouthGap and review the rendered smile.',
+                  : 'No supported dark opening. Inspect the original. Use teethBand only if it shows a continuous strip of teeth. If unclear omit both markers and review the rendered smile.',
               } : undefined,
               eyeEvidence: evidence?.details,
               lidEvidence: error instanceof SelectionProblem ? error.lidEvidence : undefined,
@@ -2623,6 +2665,7 @@ export function productionTools(
         inspectFace,
         gaze,
         recut,
+        recutMouth,
         drawEyes,
         extract,
         inspect,

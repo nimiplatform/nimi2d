@@ -910,8 +910,68 @@ function smilePath(c: Region, point: Point, gap: number) {
   return { path, bounds };
 }
 
+const missingBand = '无法找到连成一片的露齿区域，请点在可见牙齿内部，避开唇部反光。';
+
+// A closed smile can show one continuous strip of teeth without any
+// cavity below it. Only the marked strip supplies the new opening edge.
+function teethPath(c: Region, point: Point) {
+  const { start, end, w, h, data, low, range } = c;
+  const x = point[0] - c.x, y = point[1] - c.y;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x <= start || x >= end || y <= 0 || y >= h - 1)
+    throw new Error(missingBand);
+  const seed = y * w + x;
+  // The weakest channel discounts red lipstick. A bright but strongly
+  // coloured stroke should not connect the marked teeth to surrounding skin.
+  const light = (p: number) => {
+    const r = data[4 * p], g = data[4 * p + 1], b = data[4 * p + 2];
+    return 2 * Math.min(r, g, b) - Math.max(r, g, b);
+  };
+  const shade = Math.min(low, c.at(x, c.path[x]));
+  if (light(seed) - shade <= range * 0.23) throw new Error(missingBand);
+  const halfway = (light(seed) + shade) / 2;
+  const bounds = lipColumns(c);
+  const upper = bounds.map(() => h), lower = bounds.map(() => 0);
+  const seen = new Uint8Array(w * h);
+  const queue = new Uint32Array(w * h);
+  queue[0] = seed;
+  seen[seed] = 1;
+  let count = 1;
+  for (let i = 0; i < count; i++) {
+    const u = queue[i] % w, v = Math.floor(queue[i] / w);
+    if (!v || v === h - 1 || data[4 * queue[i] + 3] !== 255) throw new Error(missingBand);
+    upper[u - start] = Math.min(upper[u - start], v);
+    lower[u - start] = Math.max(lower[u - start], v + 1);
+    for (let j = Math.max(u - 1, start); j <= Math.min(u + 1, end); j++)
+      for (let p = (v - 1) * w + j; p <= (v + 1) * w + j; p += w) {
+        if (seen[p] || light(p) < halfway) continue;
+        seen[p] = 1;
+        queue[count++] = p;
+      }
+  }
+  // Require depth as well as width, next to an observed lip contour.
+  // An isolated glint or skin leaking to the crop cannot define a jaw.
+  let supported = 0;
+  for (const [i, { seam }] of bounds.entries()) {
+    const depth = lower[i] - upper[i];
+    const gap = Math.max(upper[i] - 1 - seam, seam - lower[i]);
+    if (depth >= 2 && gap >= 0 && 2 * gap <= depth) supported++;
+  }
+  if (supported < bounds.length / 4) throw new Error(missingBand);
+  // Follow the underside, never cross the painted teeth. Connect to
+  // the unchanged corners with the same slope limit as the jaw mesh.
+  const path = trace(bounds.length, h, (i, v) => {
+    const { x: u, top, seam } = bounds[i];
+    if (v < top || v < lower[i] || data[4 * (v * w + u) + 3] !== 255) return Infinity;
+    if ((u === start || u === end) && v !== seam) return Infinity;
+    return Math.abs(v - (lower[i] || seam));
+  }, missingBand);
+  for (const [i, column] of bounds.entries()) column.bottom = Math.max(column.bottom, path[i]);
+  return { path, bounds };
+}
+
 type Jaw = {
   point?: Point;
+  teethBand?: Point;
   face: Layer;
   recover?: (area: Box, missing: Point[]) => Layer;
 };
@@ -947,9 +1007,13 @@ function closedLip(c: Region, bounds: ReturnType<typeof lipColumns>, ends: numbe
 }
 
 function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number): Piece[] | undefined {
-  const { path, bounds } = jaw.point
-    ? smilePath(c, jaw.point, gap)
-    : { path: c.path.slice(c.start, c.end + 1), bounds: lipColumns(c) };
+  if (jaw.point && jaw.teethBand) throw new Error('口腔暗线与连续露齿只需指定一处。');
+  const marked = jaw.point || jaw.teethBand;
+  const { path, bounds } = jaw.teethBand
+    ? teethPath(c, jaw.teethBand)
+    : jaw.point
+      ? smilePath(c, jaw.point, gap)
+      : { path: c.path.slice(c.start, c.end + 1), bounds: lipColumns(c) };
   // Keep the dark seam beneath visible teeth. On closed lips carry it
   // with the lower lip, so filtering sees ink along the opening edge.
   const offset = jaw.point ? 1 : 0;
@@ -961,7 +1025,7 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   const starts = bounds.map(({ top }) => c.y + top);
   let face = jaw.face;
   if (
-    !jaw.point &&
+    !marked &&
     (w < 6 ||
       ![face.x, face.y].every(Number.isInteger) ||
       face.texture.width !== face.w ||
@@ -978,7 +1042,7 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
     const top = c.y + path[i] + offset;
     const lip = c.y + bottom + 1;
     const ideal = Math.max(top + gap, lip + reach + taper);
-    if (!jaw.point) return ideal;
+    if (!marked) return ideal;
     const minimum = Math.max(lip, top + gap, top + reach + taper);
     const u = x + i - face.x;
     const { data, width, height } = support.base;
@@ -992,8 +1056,8 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   });
   const end = Math.max(...ends);
   const skin = source.getContext('2d')!.getImageData(x, c.y, w, end - c.y);
-  if (!jaw.point && !closedLip(c, bounds, ends, skin)) return;
-  if (jaw.point && jaw.recover) {
+  if (!marked && !closedLip(c, bounds, ends, skin)) return;
+  if (marked && jaw.recover) {
     const missing: Point[] = [];
     for (const [i, start] of starts.entries())
       for (let row = start; row < ends[i]; row++) if (!support.owns(x + i, row)) missing.push([x + i, row]);
@@ -1003,7 +1067,10 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
     }
   }
   const { owns, base } = support;
-  const samples = path.map((v, i) => v * c.w + c.start + i).sort((a, b) => c.luma[a] - c.luma[b]);
+  // A continuous tooth band has no dark seam on its underside. Use the
+  // original lip contour for the cavity, never a tooth or a lip highlight.
+  const pigmentPath = jaw.teethBand ? c.path.slice(c.start, c.end + 1) : path;
+  const samples = pigmentPath.map((v, i) => v * c.w + c.start + i).sort((a, b) => c.luma[a] - c.luma[b]);
   const pigment = 4 * samples[Math.floor(samples.length / 5)];
   const cavity = c.data.subarray(pigment, pigment + 4);
   function piece(name: string, h: number) {
@@ -1029,14 +1096,14 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
       const from = 4 * (x + i - face.x + (row - face.y) * base.width);
       const at = 4 * (i + (row - c.y) * w);
       if (!owns(x + i, row) || [0, 1, 2, 3].some((k) => base.data[from + k] !== skin.data[at + k])) {
-        if (!jaw.point) return;
+        if (!marked) return;
         throw new Error(missingSupport);
       }
       if (row < top) continue;
       const to = 4 * (i + (row - y) * w);
       lower.data.set(base.data.subarray(from, from + 4), to);
       if (row < top + gap) {
-        const edge = 4 * (v * c.w + c.start + i);
+        const edge = 4 * (pigmentPath[i] * c.w + c.start + i);
         const mix = Math.sin((Math.PI * (row - top + 0.5)) / gap);
         for (let k = 0; k < 3; k++) inside.data[to + k] = c.data[edge + k] * (1 - mix) + cavity[k] * mix;
         inside.data[to + 3] = 255;

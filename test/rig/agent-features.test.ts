@@ -849,6 +849,55 @@ test('a dark upper outline and shadows between teeth cannot pull the marked open
   }
 });
 
+test('a marked continuous smile opens underneath intact teeth when no dark gap exists', () => {
+  const tooth = [201, 183, 156, 255], lip = [159, 99, 92, 255];
+  for (const tilt of [-0.22, 0, 0.19]) {
+    const top = (x: number) => 20 + Math.round(tilt * (x - 40) - ((x - 40) / 17) ** 2);
+    const bottom = (x: number) => top(x) + Math.round(6 * Math.max(0, 1 - ((x - 40) / 24) ** 2));
+    const ink = raster(96, 86, (x, y) => {
+      if (y === top(x) - 1) return [37, 18, 15, 255];
+      if (y >= top(x) && y < bottom(x)) return tooth;
+      return y >= top(x) - 5 && y < bottom(x) + 7 ? lip : [228, 171, 135, 255];
+    });
+    const face = { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture: ink };
+    assert.throws(
+      () => mouthLayers(ink, smile, { face, point: [40, 26] }),
+      (e: unknown) => e instanceof MouthGapIssue && !e.alternative,
+    );
+    const parts = mouthLayers(ink, smile, { face, teethBand: [40, 22] });
+    const { at } = movingJaw(face, parts);
+    const still = at(0);
+    for (const amount of [0.15, 0.36, 1]) {
+      const frame = at(amount);
+      for (let x = 16; x <= 64; x++)
+        for (let y = top(x); y < bottom(x); y++) {
+          const i = 4 * (y * face.w + x);
+          assert.deepEqual(frame.slice(i, i + 4), still.slice(i, i + 4));
+        }
+      const read = (y: number) => frame[4 * (y * face.w + 40)];
+      assert.equal(read(26), 37);
+      assert.equal(read(26 + Math.round(8 * amount)), lip[0]);
+    }
+    assert.throws(() => mouthLayers(ink, smile, { face, teethBand: [40, 22], point: [40, 26] }));
+    assert.throws(() => mouthLayers(ink, smile, { face, teethBand: [40, 29] }), /露齿/);
+    assert.throws(() => mouthLayers(ink, smile, { face: smilingFace(), teethBand: [40, 22] }), /分区/);
+    assert.throws(() => refillFace(smilingFace(), face, undefined, parts), /笔触/);
+  }
+});
+
+test('a lip highlight, a pen stroke or bare skin cannot stand in for a marked strip of teeth', () => {
+  for (const depth of [0, 1, 3]) {
+    const ink = raster(96, 86, (x, y) => {
+      if (y === 20) return [29, 14, 9, 255];
+      if (Math.abs(x - 40) <= 4 && y > 20 && y <= 20 + depth) return [241, 238, 224, 255];
+      return y >= 16 && y < 27 ? [160, 64, 70, 255] : [201, 162, 121, 255];
+    });
+    const face = { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture: ink };
+    assert.throws(() => mouthLayers(ink, smile, { face, teethBand: [40, 21] }), /露齿/);
+    assert.throws(() => mouthLayers(ink, smile, { face, teethBand: [40, 33] }), /露齿/);
+  }
+});
+
 test('an unsupported mark can suggest a separate line below enamel without changing either layer', () => {
   const face = smilingFace();
   let suggestion: MouthGapIssue['alternative'];
