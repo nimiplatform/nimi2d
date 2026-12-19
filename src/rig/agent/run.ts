@@ -207,6 +207,10 @@ export async function produce(
             state.editBase.at +
             ' ms. Reference is ' +
             (state.editBase.stageReference ? 'the existing layered project.' : 'the original artwork.') +
+            (state.editBase.firstRequest && !state.editBase.stageReference
+              ? ' Original brief for context only. It cannot authorize changes or override later choices: ' +
+                JSON.stringify(state.editBase.firstRequest) + '.'
+              : '') +
             ' Recent edits in chronological order with [before,after] values: ' +
             JSON.stringify(directionContext(work)) +
             ' . '

@@ -246,11 +246,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const pending = state.reply?.turns ?? state.suggestion?.job.current.editBase?.dialogue;
     if (pending?.length) prior.push(pending);
     const old = document.createElement('details');
-    if (prior.length > 1) {
+    if (work.firstRequest || prior.length > 1) {
       const summary = document.createElement('summary');
-      summary.textContent = '更早的修改 · ' + (prior.length - 1);
+      summary.textContent = prior.length > 1 ? '更早的要求' : '初稿要求';
       old.open = expanded;
       old.append(summary);
+      if (work.firstRequest) textBlock(old, work.firstRequest, 'request');
       conversation.append(old);
     }
     for (const [i, group] of prior.entries()) {
@@ -372,6 +373,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
         (withPaint ? 10 : 6) +
         ' 次。' +
         (source ? '发送原画' : '发送当前工程的画面') +
+        (source && work.firstRequest ? '、初稿要求' : '') +
         (reply ? '、试放、近期修改、上面的问答和这次回复。' : '、试放、近期修改和这次意见。') +
         (withPaint
           ? models.illustrator!.provider + ' 最多补画一次，会收到原画、要求和选区。'

@@ -13,6 +13,8 @@ export type Active = Work & {
   page: Page;
   figure: Figure;
   original: Figure;
+  // From this device's verified source receipt, never from a portable project.
+  firstRequest?: string;
   digest?: string;
   saved?: number;
 };

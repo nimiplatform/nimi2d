@@ -28,6 +28,7 @@ const count = z.int().nonnegative();
 const editBase = z.strictObject({
   project: z.uuid(),
   draftId: z.uuid().optional(),
+  firstRequest: z.string().min(1).max(1600).optional(),
   dialogue: dialogue.optional(),
   original: z.hash('sha256'),
   number: z.int().positive(),
@@ -330,6 +331,10 @@ export class Production {
   private digest?: string;
   private change: Change;
   current: Receipt;
+  get firstRequest() {
+    const { editBase, intent } = this.current;
+    return editBase ? editBase.firstRequest : intent.trim() || undefined;
+  }
   constructor(scope: NimiAppScope, current: Receipt, onChange: Change, previous?: string) {
     this.scope = scope;
     this.archive = new Archive(scope.client.storage.assets);
@@ -430,7 +435,11 @@ export class Production {
     if (seed && 'take' in seed) {
       const { take, feedback, ...mode } = seed;
       const copyId = crypto.randomUUID();
-      let editing = feedback && { ...feedback, project: take.doc.id };
+      let editing = feedback && {
+        ...feedback,
+        project: take.doc.id,
+        firstRequest: feedback.stageReference ? undefined : take.firstRequest,
+      };
       let inherited: Receipt['editBase'];
       if (prior && previous) {
         if (parent.candidate?.digest === prior.digest) {
@@ -439,6 +448,7 @@ export class Production {
             at: prior.at,
             stageReference: prior.stageReference,
             draftId: prior.draftId,
+            firstRequest: prior.firstRequest,
             dialogue: prior.dialogue,
           };
         } else {

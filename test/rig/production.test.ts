@@ -1554,6 +1554,35 @@ test('a saved feedback draft stays in its own editor and out of exports and prod
   assert.equal(work.doc.view.draft, draft);
 });
 
+test('reopening a local edit carries its first brief without turning it into a new instruction', async () => {
+  const { job, submits } = await session();
+  const take = await candidate();
+  const note = '保持第一版的发色。锁住眼神。';
+  take.firstRequest = note;
+  const files = [pack(take), portable(take)];
+  for (const file of files) assert.equal(new TextDecoder().decode(file).includes(note), false);
+  const models = { director: { provider: '视觉', revision: '1' } };
+  for (const stageReference of [false, true]) {
+    const edit = await Production.start(
+      job.scope,
+      new File(['source'], '角色.png'),
+      '请望向左边。',
+      models,
+      { maxCalls: 6, maxDrawings: 0 },
+      noop,
+      { take, feedback: { at: 320, stageReference } },
+    );
+    const reopened = await Production.read(job.scope, edit.current.id, noop);
+    assert.equal(reopened.firstRequest, stageReference ? undefined : note);
+    assert.equal(reopened.current.intent, '请望向左边。');
+    assert.equal(reopened.current.lockBaseline, undefined);
+    const local = { ...take, ...(await unpack(await reopened.takeBytes())) };
+    if (stageReference) assert.equal(await readReference(job.scope, local), undefined);
+    else assert.equal((await readReference(job.scope, local))?.firstRequest, note);
+  }
+  assert.deepEqual(submits, []);
+});
+
 test('the approved illustration follows a fitted local take, never an imported file or a rendered stage', async () => {
   const { job, files, submits } = await session();
   const work = await candidate();
@@ -1571,10 +1600,12 @@ test('the approved illustration follows a fitted local take, never an imported f
   assert.deepEqual(await job.takeBytes(), prepared);
   assert.equal('sha256:' + (await sha256(prepared)), job.current.candidate!.digest);
   assert.deepEqual((await unpack(pack(local))).sourceLink, local.sourceLink);
-  assert.equal((await readReference(job.scope, local))?.size, 6);
+  const reference = await readReference(job.scope, local);
+  assert.equal(reference?.image.size, 6);
+  assert.equal(reference?.firstRequest, '左袖');
   const next = await revise(local, [{ kind: 'motion', motion: { ...defaultMotion, blinkMs: 170 } }]);
   const copy = { ...next, doc: { ...next.doc, id: crypto.randomUUID() } };
-  assert.equal(await (await readReference(job.scope, copy))!.text(), 'source');
+  assert.equal(await (await readReference(job.scope, copy))!.image.text(), 'source');
   const out = await unpack(portable(copy));
   assert.equal(out.sourceLink, undefined);
   assert.equal(out.doc.view?.skipped, undefined);
@@ -1615,8 +1646,9 @@ test('a paired source is stored once for local copies and missing or changed byt
     { ...work, doc: { ...work.doc, id: crypto.randomUUID() } },
     get,
   );
-  assert.equal(await (await readReference(job.scope, local))!.text(), 'reference');
-  assert.equal(await (await readReference(job.scope, copy))!.text(), 'reference');
+  assert.equal((await readReference(job.scope, local))?.firstRequest, undefined);
+  assert.equal(await (await readReference(job.scope, local))!.image.text(), 'reference');
+  assert.equal(await (await readReference(job.scope, copy))!.image.text(), 'reference');
   const keys = [...files.keys()].filter((n) => n.startsWith('rig/references/'));
   assert.equal(keys.length, 1);
   files.set(keys[0], new Uint8Array([1, 2, 3]));

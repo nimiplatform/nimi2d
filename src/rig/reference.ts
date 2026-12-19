@@ -28,9 +28,9 @@ export async function readReference(scope: NimiAppScope, work: Active) {
   if (link.production) {
     const job = await Production.read(scope, link.production, () => {});
     if (job.current.source !== link.digest || job.current.editBase?.stageReference) throw new Error(mismatch);
-    return job.source();
+    return { image: await job.source(), firstRequest: job.firstRequest };
   }
   const entry = await new Archive(scope.client.storage.assets).read(pairedFile(link.digest));
   if (entry.digest !== link.digest) throw new Error(mismatch);
-  return new Blob([entry.bytes], { type: 'image/png' });
+  return { image: new Blob([entry.bytes], { type: 'image/png' }), firstRequest: undefined };
 }

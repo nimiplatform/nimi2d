@@ -2183,11 +2183,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const work = await unpack(bytes);
       if (path !== projects + work.doc.id + '.nrig') throw new Error('存档身份不匹配');
       const ready = await prepare(work, digest);
-      const image = await readReference(s, ready).catch(() => undefined);
+      const reference = await readReference(s, ready).catch(() => undefined);
       if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
-      if (image) artwork.set(ready.original, async () => image);
+      if (reference) {
+        ready.firstRequest = reference.firstRequest;
+        artwork.set(ready.original, async () => reference.image);
+      }
       display(ready);
-      if (image) setReference(image);
+      if (reference) setReference(reference.image);
       else if (ready.sourceLink) status('原画缺失或已改变。分层和动作仍可编辑，暂时无法对照原画或补画。', true);
     });
   function atEditor(work: Active): Active {
@@ -2617,6 +2620,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       showFrames('still');
     }
     if (work && record?.current.candidate?.fitted && !record.current.editBase?.stageReference) {
+      work.firstRequest = record.firstRequest;
       artwork.set(work.original, source ? async () => source : () => record.source());
     }
     candidate = work;
@@ -3128,6 +3132,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       }
       // Never offer an editable copy without its pending local write receipt.
       if (work?.digest && canShow() && active.current.status === 'ready' && !paused) {
+        work.firstRequest = active.firstRequest;
         artwork.set(work.original, () => active.source());
         display(work, true);
         status('已保存「' + work.doc.name + '」。播放看看效果。');
@@ -3310,7 +3315,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           }
           if (previous !== current || production !== record || !belongsTo(base, r))
             throw new Error('工程或候选已变动，请重新选择。');
-          if (!r.editBase!.stageReference) artwork.set(base.original, () => record.source());
+          if (!r.editBase!.stageReference) {
+            base.firstRequest = record.firstRequest;
+            artwork.set(base.original, () => record.source());
+          }
           display(base);
         }
         directions.returned(record);

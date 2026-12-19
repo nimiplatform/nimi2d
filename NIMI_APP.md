@@ -20,7 +20,11 @@ If the assistant asks which effect you prefer, reply directly, even after reopen
 
 During playback, **看变化处** zooms in on a change found in the sampled frames. Click either image to magnify the same spot in both versions. Click again to return. **左右互换** swaps the two views without interrupting playback. You can ask for a lock of hair, a sleeve or a hem to trail the motion. To restore its timing, select that independently moving layer and set **摆动延后** to 0 under **绑定**. To add a breeze, tell the assistant which loose hair or scarf ends to move and in which direction. After accepting, select the layer and open **绑定** to change or remove the breeze. You can also adjust closing, holding the eyes closed and reopening independently.
 
-Motion edits need only a vision model. Each request shows the media, recent changes and instructions it will send, and the maximum number of calls. Choose additional painting only when needed. Accepted changes and requests stay with the project through undo, redo and reopening. An exported NRIG includes accepted feedback. Use GLB for playback.
+In **一起改**, a project linked to its original artwork on this device can show the first brief. The assistant uses it for context when editing and follows your latest choices. The first brief stays in the local production record and is omitted from NRIG exports.
+
+To bring back the full scene, ask the assistant while the original, fully opaque PNG is available at the same canvas size. The background becomes a separate layer. Studio fills covered areas locally. Check the moving edges before accepting the change.
+
+Motion edits and background restoration need only a vision model. Each request shows the media, recent changes and instructions it will send, and the maximum number of calls. Choose additional painting only when needed. Accepted changes and requests stay with the project through undo, redo and reopening. An exported NRIG includes accepted feedback. Use GLB for playback.
 
 Choose **让原画动起来** and describe the motion you want for your PNG. Transparent or solid backgrounds are easier to separate. For a character in a scene, check for missing hair tips, openings and props. If you have a layered SVG of the same composition, use **选择分层 SVG** to extract the drawing locally. The SVG supplies closed eyes, the open mouth and details hidden behind other parts. Check the eyes, lips, collar and wrists in motion before saving. Keep both source files for further edits.
 
@@ -37,7 +41,7 @@ Studio runs without Cubism Core. Proprietary editor projects are unsupported.
 
 ## Optional assistance
 
-Use **建议** to send the instruction and motion parameters through Nimi to a companion. The model file stays local. Review suggestions individually. Only an explicitly requested first draft can apply automatically after all checks pass and while your working position remains unchanged. Review any gaze compensation that changes a requested head angle or expression mix that hides a blink. When receiving lean proposals from another app, share the project ID and revision only with authorized apps.
+Use **建议** to send the instruction and motion parameters through Nimi to a companion. The model file stays local. Review suggestions individually. If you use only some changes or choose **暂不采用**, open **再看未采用的建议** to review the rest. Studio checks them against the current motion. Only an explicitly requested first draft can apply automatically after all checks pass and while your working position remains unchanged. Review any gaze compensation that changes a requested head angle or expression mix that hides a blink. When receiving lean proposals from another app, share the project ID and revision only with authorized apps.
 
 If the original PNG is still linked to the current take, select one to four layers and choose **检查亮边** to compare outlines on dark and light backgrounds. Keep intentional highlights. One undo restores all layers in an accepted adjustment. For a cropped portrait, select an affected sleeve and use **保持画面下缘平齐** in **绑定** to control its bottom edge.
 
