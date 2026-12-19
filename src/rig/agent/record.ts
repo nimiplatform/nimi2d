@@ -273,6 +273,7 @@ export class Production {
     task: number;
     layer: string;
     alsoChange?: string;
+    affectedLayers?: string[];
     base: Active;
     proposed: Active;
     cut?: CutRecipe;

@@ -607,9 +607,9 @@ export function productionTools(
     // objects. Show the newly assembled pose while there is time to act.
     return summary(hadLooseParts && !job.unbound.length ? 'first' : 'all');
   };
-  function offerPatch(task: number, layer: string, base: Active, proposed: Active, alsoChange?: string) {
+  function offerPatch(task: number, layer: string, base: Active, proposed: Active, alsoChange?: string, affectedLayers?: string[]) {
     if (job.unbound.length || job.current.maxCalls - job.current.calls < 3) return;
-    job.paintReview = { task, layer, base, proposed, alsoChange };
+    job.paintReview = { task, layer, base, proposed, alsoChange, affectedLayers };
     return task;
   }
   type Result = {
@@ -2279,9 +2279,9 @@ export function productionTools(
   const keep = defineTool({
     name: 'keep_patch',
     description:
-      'Save the exact local edit just previewed to this candidate. Use layer as id and copy previewId. If and only if the preview names alsoChange, supply that second layer too. Reject by choosing another tool.',
-    parameters: obj({ id, previewId: int({ minimum: 0 }), alsoChange: opt(id), reason }),
-    execute: ({ id, previewId, alsoChange }, api) =>
+      'Save the exact local edit just previewed to this candidate. Use layer as id and copy previewId. Copy alsoChange or the entire ordered affectedLayers only when supplied. Reject by choosing another tool.',
+    parameters: obj({ id, previewId: int({ minimum: 0 }), alsoChange: opt(id), affectedLayers: opt(arr(id)), reason }),
+    execute: ({ id, previewId, alsoChange, affectedLayers }, api) =>
       act(api.taskId, '保存局部修改到候选', async () => {
         const review = job.paintReview;
         job.paintReview = undefined;
@@ -2290,6 +2290,8 @@ export function productionTools(
           review.task !== previewId ||
           review.layer !== id ||
           review.alsoChange !== alsoChange ||
+          review.affectedLayers?.length !== affectedLayers?.length ||
+          review.affectedLayers?.some((item, i) => item !== affectedLayers?.[i]) ||
           review.base !== take ||
           job.current.steps.at(-1)?.task !== previewId ||
           job.current.maxCalls - job.current.calls < 2
@@ -2312,8 +2314,8 @@ export function productionTools(
         const saved = await save(review.proposed);
         return {
           ...saved,
-          text: { ...saved.text, layer: id, alsoChange, applied: true },
-          step:
+          text: { ...saved.text, layer: id, alsoChange, affectedLayers, applied: true },
+          step: affectedLayers ? '已把夹缝去底色的 ' + affectedLayers.length + ' 层修改一起存入候选。' :
             '已将「' +
             layerName(part(review.proposed, id).name).slice(0, 64) +
             '」' +
@@ -2523,16 +2525,17 @@ export function productionTools(
   const spill = defineTool({
     name: 'preview_spill',
     description:
-      'Preview removing stray background color from the outer edge of ONE cut layer. Choose a small area [x,y,width,height] in original canvas pixels. Within it sample keep [x,y] on solid visible material of this layer and remove [x,y] on adjacent empty background or a trapped remnant matching that background. Include clear background inside the area. Protect highlights and pale strokes. Inspect both dark and light previews before keep_patch.',
+      'Preview leftover background. For a gap between limbs and clothing, give enclosed only: one layer ID from each enclosed matte observation to inspect. It follows the same paper across cuts. Otherwise use one id, area [x,y,width,height], keep [x,y] on solid material of that layer and remove [x,y] on empty background or matching trapped paper. Include clear paper in the area. Protect fabric, skin, glints and glass. Inspect both backgrounds before keep_patch.',
     parameters: obj({
       take: int({ minimum: 1 }),
-      id,
-      area: arr(int({ minimum: 0 }), { minItems: 4, maxItems: 4 }),
-      keep: sampleXY,
-      remove: sampleXY,
+      enclosed: opt(arr(id, { minItems: 1, maxItems: 3 })),
+      id: opt(id),
+      area: opt(arr(int({ minimum: 0 }), { minItems: 4, maxItems: 4 })),
+      keep: opt(sampleXY),
+      remove: opt(sampleXY),
       reason,
     }),
-    execute: ({ take: version, id, area, keep, remove, reason }, api) =>
+    execute: ({ take: version, id, area, keep, remove, enclosed, reason }, api) =>
       act(api.taskId, reason, async () => {
         job.paintReview = undefined;
         const r = job.current;
@@ -2546,6 +2549,23 @@ export function productionTools(
         )
           throw new ToolProblem('Inspect the current cut and motion before selecting edge paint.');
         const base = await current();
+        if (enclosed) {
+          if (id || area || keep || remove || !job.canRecoverInk)
+            throw new ToolProblem('请只选择当前原稿的封闭底色，不要同时指定单层取样。');
+          const { next, sample, layers } = await previewFringe(base, source, enclosed, 'enclosed').catch((error) => {
+            throw new ToolProblem(error instanceof Error ? error.message : '请核对选区和底色。');
+          });
+          const affectedLayers = layers.map(l => l.id);
+          const layer = affectedLayers[0];
+          const previewId = offerPatch(api.taskId, layer, base, next, undefined, affectedLayers);
+          show?.(sample, '夹缝去底色');
+          return {
+            text: { take: version, layer, affectedLayers, layers, previewId, applied: false },
+            sample,
+            preview: 'Only matching opaque samples are proposed. Overlaps and translucent edges stay. Compare rest and motion on dark and light backgrounds. If all affected layers improve, use keep_patch with id, previewId and affectedLayers exactly as returned.',
+          };
+        }
+        if (!id || !area || !keep || !remove) throw new ToolProblem('请指定一个图层、区域和两处取样。');
         const [x, y, w, h] = area;
         const { next, sample, count } = await previewSpill(base, source, id, {
           area: { x, y, w, h },

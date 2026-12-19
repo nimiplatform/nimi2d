@@ -1,7 +1,67 @@
 import type { Box, Point } from '../rig';
-import { tolerance } from '../foreground';
+import { paperDistance, tolerance } from '../foreground';
 
 export type Spill = { area: Box; keep: Point; remove: Point };
+type Enclosure = { bounds: [number, number, number, number]; owner: number };
+
+// A thin feather from the original cut can share the paper's own colour.
+// Besides matching the source, it must touch solid material on this sheet.
+export function cutFeather(image: ImageData, t: number, source: ImageData, p: number) {
+  const { data, width: w } = image;
+  if (data[4 * t + 3] >= 128) return false;
+  for (let c = 0; c < 3; c++)
+    if (Math.abs(data[4 * t + c] - source.data[4 * p + c]) > tolerance) return false;
+  for (const row of [t - w, t, t + w])
+    for (let q = row - 1; q <= row + 1; q++)
+      if (Math.abs((q % w) - (t % w)) <= 1 && data[4 * q + 3] === 255) return true;
+  return false;
+}
+
+// A matte observation is a downsampled location, never an erase mask.
+// Pick the connected paper patch with the most support on the named layer
+// in that observation. Follow it across the actual full-resolution cut.
+export function enclosedSpills(source: ImageData, owner: Uint8Array, spots: Enclosure[]) {
+  const { width: w, height: h } = source;
+  const distance = paperDistance(source, owner);
+  if (!distance) throw new Error('原画没有能核对的底色。');
+  const seen = new Uint8Array(w * h);
+  const queue = new Uint32Array(w * h);
+  const hits = spots.map(({ owner: id, bounds: [x, y, width, height] }) => ({
+    matches: (p: number) =>
+      owner[p] === id && p % w >= x && p % w < x + width && p >= y * w && p < (y + height) * w,
+    score: 0,
+    patch: new Uint32Array(),
+  }));
+  for (let i = 0; i < seen.length; i++) {
+    if (seen[i] || !hits.some(hit => hit.matches(i)) || distance(i) > 1) continue;
+    let end = 1, exposed = false;
+    queue[0] = i;
+    seen[i] = 1;
+    for (let j = 0; j < end; j++) {
+      const p = queue[j];
+      for (const q of [p - 1, p + 1, p - w, p + w]) {
+        if (!owner[q] || Math.abs(p % w - q % w) > 1) {
+          exposed = true;
+        } else if (!seen[q] && distance(q) <= 1) {
+          seen[q] = 1;
+          queue[end++] = q;
+        }
+      }
+    }
+    if (exposed) continue;
+    let patch;
+    for (const hit of hits) {
+      let score = 0;
+      for (let j = 0; j < end; j++) if (hit.matches(queue[j])) score++;
+      if (score <= hit.score) continue;
+      hit.score = score;
+      patch ??= queue.slice(0, end);
+      hit.patch = patch;
+    }
+  }
+  if (hits.some(hit => !hit.score)) throw new Error('未找到与选区相符的封闭底色。');
+  return [...new Set(hits.map(hit => hit.patch))];
+}
 
 // Estimate signed coverage along the local paper-to-ink colour line.
 // Sharpening can push a boundary sample beyond the paper (negative alpha).

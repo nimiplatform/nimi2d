@@ -1445,6 +1445,37 @@ test('a paint comparison never authorizes a stale patch after reopening or switc
   assert.deepEqual((await reopen()).current.candidate, before);
 });
 
+test('a grouped background preview needs its complete affected layer list', async () => {
+  const { job, choice, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  const before = job.current.candidate!;
+  job.unbound = [];
+  job.draft = async () => work;
+  job.revealed = { digest: before.digest, masks: new Map(), areas: [] };
+  const tools = productionTools(job, source, choice, job.scope.signal, noop, () => false).snapshot().tools();
+  const keep = tools.find(t => t.tool.name === 'keep_patch')!.tool;
+  const preview = tools.find(t => t.tool.name === 'preview_spill')!.tool;
+  const request = { take: before.number, enclosed: ['p1'], reason: '查看夹缝' };
+  assert.ok(compile(preview.parameters).check(request));
+  const refused = await preview.execute({ ...request, id: 'p1' }, { taskId: 1 } as ToolExecutionApi, BACKGROUND_CONTEXT);
+  assert.ok(refused.isError);
+  assert.equal(job.paintReview, undefined);
+  const ids = ['p1', 'p2', 'p3'];
+  let task = 1;
+  for (const incorrect of [{}, { alsoChange: 'p2' }, { affectedLayers: ids.slice(0, 2) },
+    { affectedLayers: ['p1', 'p3', 'p2'] }, { affectedLayers: ids, alsoChange: 'p3' }]) {
+    job.paintReview = { base: work, proposed: work, layer: 'p1', task, affectedLayers: ids };
+    const check = { id: 'p1', previewId: task, reason: '夹缝去底色' };
+    assert.ok(compile(keep.parameters).check({ ...check, affectedLayers: ids }));
+    const error = await keep.execute({ ...check, ...incorrect }, { taskId: ++task } as ToolExecutionApi, BACKGROUND_CONTEXT);
+    assert.ok(error.isError);
+    assert.match(JSON.stringify(error.output), /preview no longer matches/);
+    assert.equal(job.paintReview, undefined);
+    assert.deepEqual((await reopen()).current.candidate, before);
+  }
+});
+
 test('an edge cleanup cannot write a layer without seeing the current preview', async () => {
   const { job, choice, reopen } = await session();
   const work = await candidate();

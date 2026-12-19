@@ -1,10 +1,12 @@
 import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
 import { exterior } from './exterior';
-import { fit, spillMarks, type Spill } from './spill';
+import { cutFeather, enclosedSpills, fit, spillMarks, type Spill } from './spill';
+import { inspectMatte } from './matte';
+import { hasBackdrop } from '../backdrop';
 import { revise, type Active } from '../project';
 import { paintEdit } from '../redraw';
-import { restPose, poseMesh, hasSurface, type Box, type Layer, type Redraw } from '../rig';
+import { restPose, poseMesh, hasSurface, sample, type Box, type Layer, type Redraw } from '../rig';
 import { rasterize, sleeveSeamRows } from '../seam';
 import { Stage, type Figure } from '../stage';
 
@@ -105,7 +107,9 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
   return result;
 }
 
-function select(work: Active, source: HTMLCanvasElement, layers?: string[], spill?: Spill) {
+function select(work: Active, source: HTMLCanvasElement, layers?: string[], method?: Spill | 'enclosed') {
+  const spill = method === 'enclosed' ? undefined : method;
+  const enclosed = method === 'enclosed' ? layers : undefined;
   const {
     parts,
     page: { w, h },
@@ -128,15 +132,23 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], spil
     blocked = new Uint8Array(w * h);
   const originals = new Map(work.original.page.layers.map((layer) => [layer.id, layer]));
   const area = { x: 0, y: 0, w, h };
+  const material = new Set(['arm', 'leg', 'sleeve', 'body', 'skirt', 'collar']);
   const local = (l: Layer, p: number) => (Math.floor(p / w) - l.y) * l.w + (p % w) - l.x;
   for (const [index, { mesh, joint, layer, map }] of parts.entries()) {
     const xy = poseMesh(mesh, layer, joint, restPose(structure.motion), structure.motion.leftCorrection);
+    const image = pixels(map);
+    const allowFeather = enclosed && material.has(joint.role) && map === layer.texture &&
+      layer.texture === originals.get(layer.id)?.texture;
     rasterize(
-      { mesh, xy, image: pixels(map) },
+      { mesh, xy, image },
       area,
       w,
       h,
       (p, texel) => {
+        // A cut can feather a single source colour over itself. Keep that
+        // translucent edge intact and test only the solid sheet beneath it.
+        if (allowFeather && owner[p] && texel === local(layer, p) && cutFeather(image, texel, original, p))
+          return;
         // A previously covered surface could show through after the change.
         if ((owner[p] && owner[p] !== index + 1) || texel !== local(layer, p)) blocked[p] = 1;
         owner[p] = index + 1;
@@ -150,12 +162,31 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], spil
   const paper = sampled?.paper ?? subject?.paper;
   if (!paper) return { reason: '没有可确认的原画底色，已保留现有透明度。', selections: [] };
   const { background, tolerance } = paper;
-  const marks = sampled?.marks ?? fringe(original, subject!, owner);
+  let patches: Uint32Array[] | undefined;
+  if (enclosed) {
+    if (work.doc.kind !== 'psd' || !work.doc.generated || hasBackdrop(work) || reference !== source)
+      throw new Error('请使用与原稿对齐的无背景分层。');
+    const risks = inspectMatte(work.figure, source);
+    patches = enclosedSpills(original, owner, enclosed.map(id => {
+      const hit = risks.find(r => r.kind === 'enclosed' && r.layers[0] === id);
+      if (!hit) throw new Error('请从当前作品的封闭底色中选择。');
+      return { bounds: hit.restBounds, owner: parts.findIndex(p => p.layer.id === id) + 1 };
+    }));
+  }
+  const marks = patches ? new Map<number, Pick<Mark, 'alpha' | 'donor'>>()
+    : sampled?.marks ?? fringe(original, subject!, owner);
+  for (const patch of patches ?? []) {
+    for (const pixel of patch) {
+      if (!material.has(parts[owner[pixel] - 1].joint.role))
+        throw new Error('请避开五官、头发及道具。');
+      marks.set(pixel, { alpha: 0, donor: pixel });
+    }
+  }
   const selections: Selection[] = [];
   for (const [index, part] of parts.entries()) {
     const { layer, map, joint } = part,
       { id, name } = layer;
-    if ((layers && !layers.includes(id)) || part.lens || !hasSurface(joint.role)) continue;
+    if ((!patches && layers && !layers.includes(id)) || part.lens || !hasSurface(joint.role)) continue;
     const basis = originals.get(id);
     if (
       !basis ||
@@ -168,7 +199,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], spil
       continue;
     // A one-pixel change in the sleeve's outside width can alter the
     // shoulder weights even when the edited texel never touches the torso.
-    const pinned = joint.seam && new Set(sleeveSeamRows.map((v) => Math.floor(v * layer.h)));
+    const pinned = !patches && joint.seam && new Set(sleeveSeamRows.map((v) => Math.floor(v * layer.h)));
     const list: Mark[] = [];
     let current: Uint8ClampedArray | undefined,
       raw: Uint8ClampedArray | undefined,
@@ -205,7 +236,9 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], spil
       if (owner[p] !== index + 1 || blocked[p] || blocked[mark.donor]) continue;
       const x = p % w,
         y = Math.floor(p / w);
-      if (pinned?.has(y - layer.y) || !unchanged(p) || !unchanged(mark.donor, !!spill)) continue;
+      if (patches) {
+        if (!unchanged(p, true)) throw new Error('夹缝包含调色、重绘或半透明笔触，请保留该处。');
+      } else if ((pinned && pinned.has(y - layer.y)) || !unchanged(p) || !unchanged(mark.donor, !!spill)) continue;
       list.push({ pixel: p, texel: local(layer, p), ...mark });
       left = Math.min(left, x);
       right = Math.max(right, x + 1);
@@ -219,7 +252,19 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[], spil
         info: { id, name, pixels: list.length, bounds: [left, top, right - left, bottom - top] },
       });
   }
-  return { selections, original };
+  if (patches && enclosed) {
+    const picked = new Uint8Array(owner.length);
+    for (const selection of selections)
+      for (const p of selection.marks) picked[p.pixel] = owner[p.pixel];
+    for (const patch of patches) {
+      const materials = new Set<number>();
+      for (const p of patch) if (picked[p]) materials.add(picked[p]);
+      if (materials.size < 2) throw new Error('此处未确认跨层夹缝，请保留笔触或另行取色。');
+    }
+    if (enclosed.some(id => !selections.some(s => s.info.id === id)))
+      throw new Error('部分选区无法修改，请检查遮挡或已有的编辑。');
+  }
+  return { selections, original, patches };
 }
 
 export function inspectFringe(work: Active, source: HTMLCanvasElement, layers?: string[]): FringeLayer[] {
@@ -264,8 +309,18 @@ function detail(marks: Mark[], w: number) {
   return [best.x / best.n, best.y / best.n];
 }
 
-async function compare(before: Figure, after: Figure, selections: Selection[], area?: Box) {
-  const sheet = canvas(1152, 40 + 254 * selections.length),
+async function compare(before: Figure, after: Figure, selections: Selection[], area?: Box, patches?: Uint32Array[]) {
+  const windows = patches?.flatMap(patch => {
+    let x = Infinity, y = Infinity, right = 0, bottom = 0;
+    for (const p of patch) {
+      const u = p % before.page.w, v = Math.floor(p / before.page.w);
+      x = Math.min(x, u); y = Math.min(y, v);
+      right = Math.max(right, u + 1); bottom = Math.max(bottom, v + 1);
+    }
+    const box = { x, y, w: right - x, h: bottom - y };
+    return [0, 1460].map(ms => ({ ...box, ms }));
+  });
+  const sheet = canvas(1152, 40 + 254 * (windows ?? selections).length),
     g = sheet.getContext('2d')!;
   // Reuse exactly these samples in the author's resizable comparison.
   const panels = selections.map(() => [] as [number, number, number, number][]);
@@ -281,18 +336,21 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
   try {
     for (const [index, figure] of [before, after].entries()) {
       stage.load(figure);
-      stage.draw(restPose(figure.structure.motion));
+      if (!windows) stage.draw(restPose(figure.structure.motion));
       const { w, h } = figure.page;
-      for (const [row, { marks, info }] of selections.entries()) {
-        const [x, y] = area ? [area.x + area.w / 2, area.y + area.h / 2] : detail(marks, w);
-        const scale = area ? Math.min(286 / area.w, 218 / area.h) : 2;
+      for (const [row, entry] of (windows ?? selections).entries()) {
+        const window = 'ms' in entry ? entry : undefined;
+        if (window) stage.draw(sample(figure.structure.motion, window.ms));
+        const bounds = window ?? area;
+        const [x, y] = bounds ? [bounds.x + bounds.w / 2, bounds.y + bounds.h / 2] : detail(selections[row].marks, w);
+        const scale = bounds ? Math.min(286 / bounds.w, 218 / bounds.h) / (window ? 1.35 : 1) : 2;
         const dx = 143 / scale,
           dy = 109 / scale;
         const top = 40 + row * 254;
         for (const [k, color] of ['#18212a', '#f3ece4'].entries()) {
           const left = 288 * (2 * k + index);
           const destination: [number, number, number, number] = [left, top, 286, 218];
-          panels[row][2 * k + index] = destination;
+          if (!windows) panels[row][2 * k + index] = destination;
           g.fillStyle = color;
           g.fillRect(...destination);
           g.drawImage(
@@ -307,7 +365,8 @@ async function compare(before: Figure, after: Figure, selections: Selection[], a
         if (!index) {
           g.fillStyle = '#f5f5f7';
           g.fillText(
-            info.name + (area ? ' · 框选内调整 ' : '（局部） · 全层候选 ') + info.pixels + ' 像素',
+            window ? '夹缝 ' + (1 + Math.floor(row / 2)) + ' · ' + window.ms + ' ms'
+              : selections[row].info.name + (area ? ' · 框选内调整 ' : '（局部） · 全层候选 ') + selections[row].info.pixels + ' 像素',
             576,
             top + 242,
             1110,
@@ -332,12 +391,14 @@ export async function previewFringe(
   work: Active,
   source: HTMLCanvasElement,
   layers: string[],
-  spill?: Spill,
+  method?: Spill | 'enclosed',
 ) {
+  const spill = method === 'enclosed' ? undefined : method;
   if (spill && layers.length !== 1) throw new Error('去底色时请只选择一个图层。');
   if (!layers.length || layers.length > 4) throw new Error('一次请选择 1 至 4 个图层查看亮边对照。');
-  const { selections, original, reason } = select(work, source, layers, spill);
+  const { selections, original, reason, patches } = select(work, source, layers, method);
   if (!original) throw new Error(reason);
+  if (patches) layers = selections.map(s => s.info.id);
   const edits: Redraw[] = [],
     ordered: Selection[] = [];
   for (const id of layers) {
@@ -366,10 +427,10 @@ export async function previewFringe(
   }
   const next = await revise(work, edits);
   if (!sameGeometry(work.figure, next.figure)) throw new Error('这些亮边会影响网格或接缝，请改选其他图层。');
-  if (spill) {
+  if (method) {
     const issue = next.figure.issues.find((note) => !work.figure.issues.includes(note));
     if (issue) throw new Error(issue);
   }
-  const { sample, panels } = await compare(work.figure, next.figure, ordered, spill?.area);
+  const { sample, panels } = await compare(work.figure, next.figure, ordered, spill?.area, patches);
   return { sample, layers: ordered.map((s) => s.info), edits, panels, next };
 }
