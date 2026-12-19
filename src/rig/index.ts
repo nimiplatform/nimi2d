@@ -2554,6 +2554,29 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   async function restoreProduction() {
     const id = runs.value;
     if (!id || jobAbort) return;
+    // The selector changes before the project and its artwork finish loading.
+    // Do not leave the previous take's image, cost or actions under the new name.
+    if (production?.current.id !== id) {
+      offer(undefined);
+      clearFilm();
+      invalidate();
+      raw = undefined;
+      for (const key of ['raw', 'usage', 'steps', 'underpaint', 'resume', 'newReview', 'newTake'])
+        el(key).hidden = true;
+    }
+    if (production && production.current.id !== id) {
+      el('preview').hidden = true;
+      if (reference) URL.revokeObjectURL(reference);
+      reference = undefined;
+      input('compare').checked = false;
+      input('compare').parentElement!.hidden = true;
+      showReference();
+      previousRun = '';
+      production = undefined;
+      el('makingTitle').textContent = '制作记录';
+      el<HTMLTextAreaElement>('intent').value = '';
+      job('正在打开这份记录…');
+    }
     const request = ++latestRead,
       original = reference;
     const wanted = () =>
@@ -2567,7 +2590,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const loading = loadingTakes.get(id) ?? readTake(id).finally(() => loadingTakes.delete(id));
     loadingTakes.set(id, loading);
     const loaded = await loading.catch((error) => {
-      if (wanted()) throw error;
+      if (wanted()) {
+        job('未能打开这份记录，请刷新进度重试。');
+        throw error;
+      }
     });
     if (!loaded || !wanted()) return;
     const { record, work, source, selection } = loaded;
@@ -2628,19 +2654,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('takes').scrollIntoView({ block: 'nearest' });
   };
   button('retrieve').onclick = () => void run(restoreProduction);
-  runs.onchange = () => {
-    offer(undefined);
-    raw = undefined;
-    button('raw').hidden = true;
-    button('underpaint').hidden =
-      button('resume').hidden =
-      button('newReview').hidden =
-      button('newTake').hidden =
-      button('useRegions').hidden =
-        true;
-    invalidate();
-    void restoreProduction().catch(fail);
-  };
+  runs.onchange = () => void restoreProduction().catch(fail);
   el<HTMLDetailsElement>('takes').ontoggle = () => {
     if (el<HTMLDetailsElement>('takes').open && !runs.options.length) void listTakes().catch(fail);
   };
