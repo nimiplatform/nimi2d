@@ -79,16 +79,16 @@ function band(part: Part) {
 
 // Bilinear filtering samples outside the last opaque texel of the jaw.
 // Pad the display texture only. The mesh and authored alpha stay exact.
-function pad(part: Part, face: Part) {
+function pad(part: Part, face?: Part) {
   const { x, y, w, h } = part.layer;
   const image = pixels(part.map);
-  const skin = face.map.getContext('2d')!.getImageData(x - face.layer.x, y - face.layer.y, w, h);
+  const skin = face?.map.getContext('2d')!.getImageData(x - face.layer.x, y - face.layer.y, w, h);
   for (let u = 0; u < w; u++) {
     let edge = u;
     while (edge < w * h && !image.data[4 * edge + 3]) edge += w;
     for (let i = u; i < w * h; i += w) {
       if (image.data[4 * i + 3]) edge = i;
-      else if (part.joint.role === 'lips') image.data.set(skin.data.subarray(4 * i, 4 * i + 4), 4 * i);
+      else if (skin) image.data.set(skin.data.subarray(4 * i, 4 * i + 4), 4 * i);
       else image.data.copyWithin(4 * i, 4 * edge, 4 * edge + 4);
     }
   }
@@ -130,7 +130,7 @@ export function articulateJaw(lips: Part, mouth: Part, face: Part) {
   }
   lips.joint.gain = mouth.joint.gain = face.joint.gain;
   pad(lips, face);
-  pad(mouth, face);
+  pad(mouth);
 }
 
 // A generated opening can contain the original strokes with a strip of
@@ -188,22 +188,41 @@ export function partLips(lips: Part, mouth: Part, rows: NonNullable<ReturnType<t
     const jaw = { rest: [] as number[], travel: [] as number[] };
     part.mesh = mesh;
     part.joint.jaw = jaw;
-    return (x: number, a: number, b: number, top: number, bottom: number, up: number, down: number) => {
-      if (a === b) return;
-      const n = mesh.rest.length / 2;
-      for (const u of [x, x + 1]) {
-        mesh.rest.push(layer.x + u, a, layer.x + u, b);
-        mesh.uv.push(u / layer.w, (a - layer.y) / layer.h, u / layer.w, (b - layer.y) / layer.h);
-        jaw.rest.push(top, bottom);
-        jaw.travel.push(up, down);
-      }
-      mesh.triangles.push(n, n + 1, n + 2, n + 2, n + 1, n + 3);
+    const cavity = part === mouth;
+    // Each section has two lip strips and one opening between them.
+    const stride = cavity ? 2 : 4;
+    return (u: number, top: number, bottom: number, up: number, down: number) => {
+      const a = cavity ? top + up : top;
+      const b = cavity ? bottom + down : bottom;
+      const n = jaw.rest.length;
+      mesh.rest.push(layer.x + u, a, layer.x + u, b);
+      mesh.uv.push(u / layer.w, (a - layer.y) / layer.h, u / layer.w, (b - layer.y) / layer.h);
+      jaw.rest.push(top, bottom);
+      jaw.travel.push(up, down);
+      const prev = n - stride;
+      if (prev < 0) return;
+      // A tapered corner has only one triangle.
+      if (mesh.rest[2 * prev + 1] !== mesh.rest[2 * prev + 3]) mesh.triangles.push(prev, prev + 1, n);
+      if (a !== b) mesh.triangles.push(n, prev + 1, n + 1);
     };
   }
   const lip = surface(lips), cavity = surface(mouth);
-  for (const [x, { top, split, bottom, up, down }] of rows.entries()) {
-    lip(x, top, split, top, split, up, up);
-    lip(x, split, bottom, split, bottom, down, down);
-    cavity(x, split + up, split + down, split, split, up, down);
+  function section(x: number, i: number) {
+    const { top, split, bottom, up, down } = rows[i];
+    // Ease a quantised step by a quarter texel. Keep the cut between the
+    // same two rows at both ends of the gesture, including at the teeth.
+    const turn = rows[i - 1] && rows[i + 1] && top < split && split < bottom
+      ? Math.sign(rows[i - 1].split + rows[i + 1].split - 2 * split)
+      : 0;
+    const cut = split + turn / 4;
+    lip(x, top, cut, up, up);
+    lip(x, cut, bottom, down, down);
+    cavity(x, cut, cut, up, down);
   }
+  // Connect pixel centres directly. At either key every painted texel is
+  // sampled on its own column and the neighbours share the moving edge.
+  section(0, 0);
+  for (let i = 0; i < rows.length; i++) section(i + 0.5, i);
+  section(rows.length, rows.length - 1);
+  pad(lips);
 }

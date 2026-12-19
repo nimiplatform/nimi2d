@@ -1184,3 +1184,38 @@ test('a blank, a gradient, an isolated stroke or invalid box do not qualify as a
   assert.throws(() => eyeLayers(line, box, 'L'), /眼/);
   assert.throws(() => mouthLayers(blank, { ...box, x: -2 }), /唇/);
 });
+
+test('the moving mouth has one continuous opening with the same painted edge on both lips', () => {
+  const { page, edits } = smileDrawing();
+  const motion = { ...defaultMotion, preserveLipShape: true };
+  const { parts } = buildFigure(page, structure(page, [...edits, { kind: 'motion', motion }]));
+  const lips = parts.find((p) => p.joint.role === 'lips')!;
+  const opening = parts.find((p) => p.joint.role === 'mouth')!;
+  for (const mouth of [0, 0.4, 1]) {
+    const pose = { ...neutral, mouth, turn: -0.6 };
+    const lip = poseMesh(lips.mesh, lips.layer, lips.joint, pose, 0);
+    const gap = poseMesh(opening.mesh, opening.layer, opening.joint, pose, 0);
+    const edges = new Map<number, Set<number>>();
+    const lipPoints = new Set<string>();
+    for (let i = 0; i < lip.length; i += 2) lipPoints.add(lip[i] + ',' + lip[i + 1]);
+    for (const index of opening.mesh.triangles) {
+      const x = gap[2 * index], y = gap[2 * index + 1];
+      assert.ok(lipPoints.has(x + ',' + y), 'the cavity and lip separated');
+      if (!edges.has(x)) edges.set(x, new Set());
+      edges.get(x)!.add(y);
+    }
+    // Two independent quads ending at different heights leave a step.
+    // At a shared x there can only be a top and a bottom, or one closed point.
+    assert.ok(edges.size > 2);
+    assert.equal(Math.max(...[...edges.values()].map(s => s.size)), mouth ? 2 : 1);
+  }
+
+  const { w, h, texture } = lips.layer;
+  const raw = texture.getContext('2d')!.getImageData(0, 0, w, h).data;
+  const display = lips.map.getContext('2d')!.getImageData(0, 0, w, h).data;
+  assert.ok(raw.some((v, i) => i % 4 === 3 && !v), 'the authored cut retains transparent pixels');
+  for (let i = 0; i < raw.length; i += 4) {
+    if (raw[i + 3]) assert.deepEqual(display.slice(i, i + 4), raw.slice(i, i + 4));
+    else assert.equal(display[i + 3], 255, 'bilinear filtering must not sample transparent black');
+  }
+});
