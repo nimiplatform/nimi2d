@@ -398,7 +398,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   type Track = MotionCursor['track'];
   let track: Track = 'body';
   let activePanel: MotionCursor['panel'] = 'inspect';
-  let editPosition: (MotionCursor & { timelineChoice: number }) | undefined;
+  let editPosition: (MotionCursor & { timelineChoice: number; scrollTop: number }) | undefined;
   let delayed: number | undefined;
   function showViewWarning(form: LocalForm) {
     if (scope.signal.aborted || session?.form !== form) return;
@@ -772,13 +772,24 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     useGaze.hidden = !gazeTrial;
     // Exploring a candidate or an old revision must not change where the
     // author was working, including when the compared clip is shorter.
-    if (m) editPosition ??= { time, timelineChoice, panel: activePanel, track, selected, selectedExpression };
-    else if (editPosition) {
+    viewed = m;
+    if (m) {
+      editPosition ??= {
+        time,
+        timelineChoice,
+        panel: activePanel,
+        track,
+        selected,
+        selectedExpression,
+        scrollTop: document.querySelector('.propertyBody')!.scrollTop,
+      };
+    } else if (editPosition) {
       ({ time, timelineChoice, selected, selectedExpression } = editPosition);
       inspect(editPosition.track, false);
+      if (activePanel !== editPosition.panel) panel(editPosition.panel);
+      document.querySelector('.propertyBody')!.scrollTop = editPosition.scrollTop;
       editPosition = undefined;
     }
-    viewed = m;
     previewTitle = title;
     if (!m) select('compare').value = 'current';
     pause();
