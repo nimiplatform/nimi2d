@@ -313,6 +313,20 @@ test('only a single admitted PNG base and mask can be submitted together', async
   assert.equal(choice.role, 'reference');
 });
 
+test('an oversized single input stops before upload even below the aggregate limit', async () => {
+  for (const base of ['reference', 'source']) {
+    const role = { ...inputRole(base), maxItemBytes: pngPixel.size - 1 };
+    const { scope, image, writes } = patchSession([role]);
+    Object.assign(image, { maxTotalInputBytes: pngPixel.size * 2 });
+    const choice = await describe(scope);
+    await assert.rejects(
+      submit(scope, choice, pngPixel, '分层', scope.signal, () => assert.fail('persisted'), 'png', dimensions),
+      /单张大小上限/,
+    );
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('failed preflight and cancellation cannot start a paid edit or submit one image alone', async () => {
   const { scope, image, roles, writes } = patchSession();
   const check = async (format: 'png' | 'svg', blob: Blob, canvas = dimensions) => {

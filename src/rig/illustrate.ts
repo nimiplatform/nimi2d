@@ -71,6 +71,7 @@ export async function describe(scope: NimiAppScope) {
     provider,
     revision: config.revision,
     role: base.role as 'reference' | 'source',
+    ...(base.maxItemBytes !== undefined && { itemLimit: base.maxItemBytes }),
     ...(mask && paired && formats.includes('png') && image.maxN !== 0
       ? {
           mask: {
@@ -150,6 +151,8 @@ export async function submit(
   const { storage, ai } = scope.client;
   if (choice.limit && png.size + (mask?.size ?? 0) > choice.limit)
     throw new Error('图片总大小超过该模型的输入上限。');
+  if (!mask && choice.itemLimit && png.size > choice.itemLimit)
+    throw new Error('参考图超过绘图模型的单张大小上限。');
   signal.throwIfAborted();
   let role = choice.role;
   if (mask) {
