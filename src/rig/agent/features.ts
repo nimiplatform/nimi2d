@@ -846,22 +846,50 @@ function smilePath(c: Region, point: Point, gap: number) {
     }
     throw new MouthGapIssue(alternative);
   }
-  // A shadow between two teeth can break the bright band. Locate the
-  // first lit span below the upper outline in each column independently.
-  // A second span can be a lower tooth or highlight and moves with the lip.
-  const floor = bounds.map(({ x: u, top, bottom }) => {
-    let rim = 255, edge = -1, peak = -1;
-    for (let v = top; v <= bottom; v++) {
+  // The first dark trace may follow either lip. Look past its taper for
+  // both edges of the bright band. A highlight running out of the crop
+  // has no lower boundary. A second band should move with the jaw.
+  const bands = bounds.map(({ x: u, top, bottom }, i) => {
+    let rim = 255, first = -1, edge = -1, peak = -1, lower = h;
+    let ended = false;
+    for (let v = Math.max(0, top - gap); v < h; v++) {
       if (pale(u, v, Math.max(rim, at(x, mark)))) {
+        if (ended) {
+          lower = v;
+          break;
+        }
+        if (first < 0) first = v;
         edge = v;
-        if (peak < 0 || at(u, v) > at(u, peak)) peak = v;
-      } else if (edge >= 0) return edge;
+        peak = Math.max(peak, at(u, v));
+      } else if (edge >= 0) ended = true;
       rim = Math.min(rim, at(u, v));
     }
-    // At a clipped edge only use a crest with an observed drop below it.
-    // A flat bright region running out of the crop can be bare skin.
-    return peak >= 0 && at(u, peak) > at(u, bottom) ? peak : -1;
+    const limit = Math.min(c.path[start] + i, c.path[end] + end - u);
+    if (!ended || first > bottom || edge >= limit || peak <= at(u, edge + 1)) edge = -1;
+    return { first, edge, lower };
   });
+
+  // Track the row on both sides of the marked gap. A shadow between
+  // teeth may interrupt it. Only bridge overlapping bands within the
+  // opening depth, with the same one-row slope as the exported seam.
+  for (const step of [-1, 1]) {
+    let last = x - start;
+    for (let i = last + step; i >= 0 && i < bands.length; i += step) {
+      const a = bands[last], b = bands[i];
+      if (b.edge < 0) continue;
+      const span = Math.abs(i - last);
+      const apart = Math.max(a.first, b.first) > Math.min(a.edge, b.edge) + 1;
+      if (span > gap || Math.abs(a.edge - b.edge) > span || (span > 1 && apart)) b.edge = -1;
+      else last = i;
+    }
+  }
+
+  // Widen the search just enough to reach the underside of a tooth and
+  // still meet the anchored corners without a step larger than one row.
+  const reach = bands.map(({ edge }) => edge + 1);
+  for (let i = 1; i < reach.length; i++) reach[i] = Math.max(reach[i], reach[i - 1] - 1);
+  for (let i = reach.length - 2; i >= 0; i--) reach[i] = Math.max(reach[i], reach[i + 1] - 1);
+  for (const [i, column] of bounds.entries()) column.bottom = Math.max(column.bottom, reach[i]);
   const anchor = bounds[x - start];
   const offset = (mark - anchor.mid) / anchor.arc;
   const path = trace(
@@ -871,7 +899,11 @@ function smilePath(c: Region, point: Point, gap: number) {
       const { x: u, top, bottom, mid, arc } = bounds[i];
       if (v < top || v > bottom || (u === x && v !== mark) || c.data[4 * (v * c.w + u) + 3] !== 255)
         return Infinity;
-      return (at(u, v) - low) / range + Math.abs(v - Math.max(floor[i], mid + offset * arc)) / gap;
+      // Penalise crossing either painted row in texels. Scaling that
+      // penalty by the opening width favours a darker outer contour.
+      const { edge, lower } = bands[i];
+      const crossing = Math.max(0, edge + 1 - v) + Math.max(0, v + 1 - lower);
+      return crossing + (at(u, v) - low) / range + Math.abs(v - Math.max(edge, mid + offset * arc)) / gap;
     },
     missingGap,
   );
@@ -959,8 +991,8 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
     return ideal;
   });
   const end = Math.max(...ends);
-  const skin = jaw.point ? undefined : source.getContext('2d')!.getImageData(x, c.y, w, end - c.y);
-  if (skin && !closedLip(c, bounds, ends, skin)) return;
+  const skin = source.getContext('2d')!.getImageData(x, c.y, w, end - c.y);
+  if (!jaw.point && !closedLip(c, bounds, ends, skin)) return;
   if (jaw.point && jaw.recover) {
     const missing: Point[] = [];
     for (const [i, start] of starts.entries())
@@ -992,15 +1024,13 @@ function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number):
   for (const [i, v] of path.entries()) {
     const top = c.y + v + offset;
     for (let row = starts[i]; row < ends[i]; row++) {
-      if (!owns(x + i, row)) {
-        if (skin) return;
-        throw new Error(missingSupport);
-      }
-      // A covered corner or redrawn patch cannot support an inferred jaw.
+      // An opaque face can still be underpainting. Do not move it in
+      // place of a lip or tooth owned by a separate foreground layer.
       const from = 4 * (x + i - face.x + (row - face.y) * base.width);
-      if (skin) {
-        const at = 4 * (i + (row - c.y) * w);
-        for (let k = 0; k < 4; k++) if (base.data[from + k] !== skin.data[at + k]) return;
+      const at = 4 * (i + (row - c.y) * w);
+      if (!owns(x + i, row) || [0, 1, 2, 3].some((k) => base.data[from + k] !== skin.data[at + k])) {
+        if (!jaw.point) return;
+        throw new Error(missingSupport);
       }
       if (row < top) continue;
       const to = 4 * (i + (row - y) * w);

@@ -811,6 +811,44 @@ test('a marked smile keeps both rows of teeth, moves the jaw, and exports one sy
   );
 });
 
+test('a dark upper outline and shadows between teeth cannot pull the marked opening through a smile', () => {
+  const upper = [235, 214, 185, 255], lower = [169, 153, 135, 255];
+  for (const tilt of [-1, 0, 1]) {
+    for (const depth of [3, 7]) {
+      const ridge = (x: number) => 18 + Math.round(tilt * (x - 40) / 6 - ((x - 40) / 18) ** 2);
+      const edge = (x: number) => ridge(x) + Math.round(depth * Math.max(0, 1 - ((x - 40) / 25) ** 4));
+      const ink = raster(96, 86, (x, y) => {
+        const top = ridge(x), end = edge(x);
+        if (y === top) return [8, 4, 0, 255];
+        if (y > top && y <= end) return x % 9 === 1 ? [95, 75, 45, 255] : upper;
+        if (y > end && y <= end + 2) return [69, 65, 65, 255];
+        if (y === end + 3 && Math.abs(x - 40) < 14) return lower;
+        if (y === end + 4) return [40, 24, 24, 255];
+        if (y >= top - 5 && y < end + 10) return [151, 33, 41, 255];
+        return [210, 170, 128, 255];
+      });
+      const face = { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture: ink };
+      const parts = mouthLayers(ink, smile, { face, point: [40, edge(40) + 1] });
+      let bottom = 0;
+      scan(parts[0], (_x, _y, rgba) => {
+        assert.notDeepEqual(rgba, upper);
+        if (rgba[0] === lower[0]) bottom++;
+      });
+      assert.equal(bottom, 27);
+      const { at } = movingJaw(face, parts);
+      const original = at(0);
+      for (const amount of [0.15, 0.36, 1]) {
+        const frame = at(amount);
+        for (let x = 16; x <= 64; x++)
+          for (let y = ridge(x) + 1; y <= edge(x); y++) {
+            const p = 4 * (y * face.w + x);
+            if (original[p] === upper[0]) assert.deepEqual(frame.slice(p, p + 4), original.slice(p, p + 4));
+          }
+      }
+    }
+  }
+});
+
 test('an unsupported mark can suggest a separate line below enamel without changing either layer', () => {
   const face = smilingFace();
   let suggestion: MouthGapIssue['alternative'];
@@ -853,6 +891,13 @@ test('a smile marker cannot force a closed drawing, exposed tooth, or interrupte
   assert.throws(() => refillFace(smilingFace(true, true), face, undefined, parts), /笔触/);
   const ink = face.texture.getContext('2d')!;
   const point = (x: number, y: number) => [...ink.getImageData(x, y, 1, 1).data];
+  // A fully opaque face can be underpainting. The visible lower tooth
+  // may belong to a separate foreground layer, not the moving jaw.
+  const base = {
+    ...face,
+    texture: raster(96, 86, (x, y) => (x === 40 && y === 25 ? point(40, 26) : point(x, y))),
+  };
+  assert.throws(() => mouthLayers(face.texture, smile, { point: [40, 23], face: base }), /分区/);
   const author = {
     ...face,
     texture: raster(96, 86, (x, y) => (x === 42 && y === 3 ? [11, 23, 52, 255] : point(x, y))),

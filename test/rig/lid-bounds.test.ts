@@ -120,7 +120,7 @@ function portrait(kind = 'lid') {
   return { work, plate };
 }
 
-test('the eye fill uses clean donors but leaves the visible one-pixel border exactly as painted', () => {
+test('eye and lip fills use clean donors but leave the visible one-pixel border exactly as painted', () => {
   const texture = surface(11, 10),
     ctx = texture.getContext('2d')!;
   const original = ctx.createImageData(11, 10);
@@ -131,12 +131,14 @@ test('the eye fill uses clean donors but leaves the visible one-pixel border exa
   ctx.putImageData(original, 0, 0);
   const eye = surface(5, 4);
   eye.getContext('2d')!.putImageData(ctx.getImageData(3, 3, 5, 4), 0, 0);
-  const body = behindFeatures({ id: 'p0', name: 'face', x: 0, y: 0, w: 11, h: 10, texture }, [
-    { name: 'eye_R_sclera', x: 3, y: 3, w: 5, h: 4, texture: eye },
-  ]);
-  const data = body.texture.getContext('2d')!.getImageData(0, 0, 11, 10).data;
-  assert.deepEqual([...data.slice(4 * 82, 4 * 83)], [12, 8, 6, 255]);
-  assert.deepEqual([...data.slice(4 * 60, 4 * 61)], [131, 80, 44, 255]);
+  for (const name of ['eye_R_sclera', 'mouth_closed']) {
+    const body = behindFeatures({ id: 'p0', name: 'face', x: 0, y: 0, w: 11, h: 10, texture }, [
+      { name, x: 3, y: 3, w: 5, h: 4, texture: eye },
+    ]);
+    const data = body.texture.getContext('2d')!.getImageData(0, 0, 11, 10).data;
+    assert.deepEqual([...data.slice(4 * 82, 4 * 83)], [12, 8, 6, 255]);
+    assert.deepEqual([...data.slice(4 * 60, 4 * 61)], [131, 80, 44, 255]);
+  }
 });
 
 test('a blink can carry neighbouring paper grain without copying the eyebrow or changing open edges', () => {

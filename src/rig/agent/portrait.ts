@@ -879,11 +879,11 @@ export function behindFeatures(layer: Layer, features: Piece[], closedAtRest = f
   if (!closedAtRest)
     for (const p of features)
       if (classify(p.name) === 'white') lidTexture(out, level, layer, p);
-  // The one-pixel guard keeps the fill from copying the old lash back
-  // onto the skin. Its uncovered pixels still belong to the original.
+  // The one-pixel guard keeps the fill from copying the old lash or
+  // lip edge onto the skin. Restore the exposed part of that guard.
   if (!closedAtRest)
     for (const p of features) {
-      if (!['white', 'lash'].includes(classify(p.name))) continue;
+      if (p.jaw || !['white', 'lash', 'lips'].includes(classify(p.name))) continue;
       const x = Math.max(0, Math.floor(((p.x - layer.x) * w) / layer.w) - 1),
         y = Math.max(0, Math.floor(((p.y - layer.y) * h) / layer.h) - 1);
       const right = Math.min(w, Math.ceil(((p.x + p.w - layer.x) * w) / layer.w) + 1),
@@ -1215,8 +1215,14 @@ export async function featureEdits(
       const prior = previous.filter((p) => recut ? recut.layers.has(p.id) : classify(p.name) === 'lips');
       for (const p of [...prior, ...parts]) {
         const role = classify(p.name);
-        if (recut ? role !== 'blink' : role === 'lips')
-          ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
+        if (recut ? role === 'blink' : role !== 'lips') continue;
+        const left = p.x - layer.x, top = p.y - layer.y;
+        ctx.drawImage(p.texture, left, top, p.w, p.h);
+        // A jaw can expose the one-texel fill guard of the previous
+        // closed lips. Include that footprint in the usual edit checks.
+        if (!recut && !p.jaw)
+          for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]])
+            ctx.drawImage(p.texture, left + dx, top + dy, p.w, p.h);
       }
       writable = pixels(mask).data;
     }
