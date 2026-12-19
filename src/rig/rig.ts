@@ -326,17 +326,20 @@ export function mouthWeight(role: 'lips' | 'mouth', { mouth, reduceLipOverlap }:
 function windowed(t: number, start: number, rise: number, hold: number, fall: number) {
   return ease((t - start) / rise) - ease((t - start - rise - hold) / fall);
 }
+const responseStart = 565;
+const responseRise = 210;
+export const mouthPeakMs = responseStart + responseRise;
 function aperture(m: Motion, ms: number) {
   // A single response eases from the first peak into the smaller second
   // peak. Both phrases share the exact opening and return curves.
   if (m.singleOpening && ms >= 910 && ms <= 1380)
     return m.mouth * (1 - 0.36 * ease((ms - 910) / 470));
-  return m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290));
+  return m.mouth * (windowed(ms, responseStart, responseRise, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290));
 }
 export function mouthReviewTime(m: Motion) {
   const desired = Math.min(0.15, m.mouth);
-  let t = 565;
-  while (t < 775 && aperture(m, t) < desired) t++;
+  let t = responseStart;
+  while (t < mouthPeakMs && aperture(m, t) < desired) t++;
   return t;
 }
 

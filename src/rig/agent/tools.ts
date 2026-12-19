@@ -568,6 +568,7 @@ export function productionTools(
         take: candidate!.number,
         fitted: candidate!.fitted,
         ...plots(work.figure),
+        mouthTrial: review?.mouthTrial,
         ...checks,
         delivery: delivery?.measurements,
         ...(view === 'first' && candidate?.fitted && !base && !job.unbound.length && {
@@ -582,7 +583,7 @@ export function productionTools(
           idleReview: 'Idle row shows the exported resting animation. Check whether shoulders and chin breathe together, the blink fits the character and the hands and costume stay intact.',
         }),
         ...(delivery?.mouthStrip && {
-          mouthReview: 'Mouth row below the face: rest, opening, peak, release. Check lips and any teeth at these times. Watch for a collapsed smile, doubled lines or a cut across the teeth. A highlight alone is not a tooth.',
+          mouthReview: 'Two mouth rows, close up then at desktop scale. Both show the exported rest, opening, peak and release. Check the expression in context and whether it reads at that size. Watch for a collapsed smile, doubled lines or a cut across the teeth. A highlight alone is not a tooth.',
         }),
         comparison: comparison?.measurements,
         readyIssues: view === 'final' ? job.readyIssues() : undefined,

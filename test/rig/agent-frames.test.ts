@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filmstrip, inspectLayers } from '../../src/rig/agent/frames';
+import { filmstrip, inspectLayers, mouthStudy } from '../../src/rig/agent/frames';
 import { compositionStrip, contactCrop } from '../../src/rig/agent/contacts';
-import { duration, skeleton, structure, type Layer, type Page } from '../../src/rig/rig';
+import { duration, sample, skeleton, structure, type Layer, type Page, type Pose } from '../../src/rig/rig';
 import type { Figure } from '../../src/rig/stage';
 
 function drawing(): Figure {
@@ -108,6 +108,55 @@ test('invalid frame requests and missing layers fail before an offscreen stage i
       /一到四个不同的图层/,
     );
   await assert.rejects(filmstrip({ ...figure, parts: [] }, 'face', times), /脸部/);
+});
+
+test('mouth trials hold the pose and the crop fixed and distinguish travel from visible colour', (t) => {
+  const poses: Pose[] = [], crops: number[][] = [];
+  // An opaque foreground covers a moving mouth. The mesh can respond
+  // while all three rendered crops are indistinguishable.
+  const surface = { width: 100, height: 140 } as HTMLCanvasElement;
+  const ctx = {
+    fillRect() {},
+    fillText() {},
+    drawImage(source: HTMLCanvasElement, ...args: number[]) {
+      if (source === surface) crops.push(args);
+    },
+    getImageData(x: number, y: number, w: number, h: number) {
+      return { data: new Uint8ClampedArray(4 * w * h).fill(255) };
+    },
+  };
+  const stage = {
+    focus() {},
+    view: { x: 0, y: 0, span: 1 },
+    draw(pose: Pose) { poses.push(pose); },
+  };
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ getContext: () => ctx }) },
+  });
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'document', old);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const figure = drawing();
+  assert.equal(mouthStudy(figure, stage, surface, []), undefined);
+  const { motion } = figure.structure;
+  const face = figure.parts[0];
+  for (const role of ['mouth', 'lips'] as const)
+    figure.parts.push({
+      ...face, joint: { ...face.joint, role, mouth: face.layer },
+      mesh: { rest: [44, 30, 56, 30, 48, 34], triangles: [0, 1, 2], uv: [0, 0, 1, 0, 0.5, 1] },
+    });
+  const { measures } = mouthStudy(figure, stage, surface, [sample(motion, 0)])!;
+  assert.deepEqual(poses[1], sample(motion, measures.ms));
+  assert.deepEqual(poses, [0, motion.mouth, 1].map(mouth => ({ ...poses[1], mouth })));
+  assert.equal(crops.length, 3);
+  assert.ok(crops.every(crop => JSON.stringify(crop) === JSON.stringify(crops[0])));
+  const [rest, current, full] = measures.trials;
+  assert.equal(rest.travelSpanPx, 0);
+  assert.ok(current.travelSpanPx > 0 && current.travelSpanPx < full.travelSpanPx);
+  assert.ok(measures.trials.every(t => !t.changedPixels && !t.maxDelta));
 });
 
 test('review draws the complete reference next to the same page at rest and in motion', (t) => {

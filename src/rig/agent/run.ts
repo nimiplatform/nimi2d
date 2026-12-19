@@ -43,6 +43,8 @@ Use direct_motion to match the intended performance. Slow a blink with blinkClos
 
 For a desktop companion, distinguish idle from reacting to speech. Use direct_motion breath and idleBlink for requested resting movement. These make a separate loop. Keep the listening gesture expressive but do not make the character mouth words or repeatedly turn while waiting. Check the exported idle row, including shoulders, face, attachments and contacts. Keep a quiet character quiet. A loop cannot prove live speech sync.
 
+When mouthTrial is present, the three crops show zero drive, the current gesture and full opening in the same pose at the stated window size. Only the middle one is the authored motion. travelSpanPx measures vertical mesh movement, not visible space between the lips. changedPixels and maxDelta compare rendered colour with zero drive. Judge the actual crops. A small face can need more motion to read as a subtle reply. Preserve the resting expression and any visible teeth. Check the final animation at that scale and close up before reporting a response.
+
 Treat warnings as leads. Look at both sides of a seam before repairing. If a duplicate edge remains after a part moves, compare repair_trail on the current reveal. Use covered paint on the same layer for an underlap, the actual reference for missing strokes, or restore_hidden under identified covers for missing material. Compare repairs in motion. Check halos on both light and dark fields. Distinguish leftover paper, translucent fabric, a solid base and a soft cast shadow. Where a painted shadow has become an opaque patch after removing a plain background, compare preview_shadow if available. Preserve real supports and decoration. Decide from the reference and both backgrounds, and ask if the intended effect is unclear. Keep a local preview only when it improves the image without erasing real details. Undo a damaging change while possible.
 
 An attempted edit may have failed. Trust the measured result and current take. Do not repeat unchanged operations or spend a new drawing on a local mistake. If the same flaw persists, use the actual difference between the poses to revise your approach. A preview alone has changed nothing. Do not spend the remaining work on an incidental detail while a requested action is missing. When the current picture is already useful, explain a minor visible limit and stop. Keep time for check_face on the latest version and finish_take. Inspect the actual delivered animation, including rest, turning, blinking, speech and return. Verify the whole pose against the reference. Do not claim preservation of missing scenery, support or movement.
@@ -237,6 +239,7 @@ export async function produce(
         (work
           ? JSON.stringify({
               ...plots(work.figure),
+              mouthTrial: review?.mouthTrial,
               take: state.candidate!.number,
               undoableTake: state.undoable ? state.candidate?.number : undefined,
               fitted: state.candidate!.fitted,

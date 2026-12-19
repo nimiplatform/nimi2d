@@ -1,6 +1,8 @@
 import { canvas, pixels, tint } from '../artwork';
 import { lensPaint } from '../iris-motion';
-import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
+import { duration, mouthPeakMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
+import { pixelDifferences } from './take-comparison';
+import { referenceWindow } from './playback';
 import { Stage, type Figure } from '../stage';
 import { compositionStrip, contactSheet, type Contact, type RevealDetail } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
@@ -186,6 +188,77 @@ function comparisons(page?: HTMLCanvasElement, details?: HTMLCanvasElement) {
   return strip;
 }
 
+// A face close-up can make a motion smaller than a display pixel look
+// convincing. Fit the complete figure once, then crop without zooming.
+// Only the mouth drive changes. A pre-existing smile can remain at zero.
+export function mouthStudy(
+  figure: Figure,
+  stage: Pick<Stage, 'focus' | 'view' | 'draw'>,
+  surface: HTMLCanvasElement,
+  poses: Pose[],
+) {
+  const mouth = figure.parts.find((p) => p.joint.role === 'mouth');
+  if (!mouth?.mesh.triangles.length || !figure.parts.some((p) => p.joint.role === 'lips')) return;
+  const { motion } = figure.structure;
+  const peak = sample(motion, mouthPeakMs);
+  const { width, height } = referenceWindow;
+  const cropHeight = 176;
+  stage.focus('all');
+  const { view } = stage;
+  const box = motionBounds(figure, [...poses, peak], view, false);
+  const scale = Math.min(width / (box.w * surface.width), height / (box.h * surface.height));
+  const toScreen = scale * surface.height / (figure.page.h * view.span);
+  const frame = canvas(width, cropHeight);
+  const g = frame.getContext('2d')!;
+  const strip = canvas(3 * width, cropHeight + 27);
+  const ctx = strip.getContext('2d')!;
+  ctx.fillStyle = '#202933';
+  ctx.fillRect(0, 0, strip.width, strip.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  const { mesh, layer, joint } = mouth;
+  const closed = poseMesh(mesh, layer, joint, { ...peak, mouth: 0 }, motion.leftCorrection);
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const i of mesh.triangles) {
+    left = Math.min(left, closed[2 * i]);
+    right = Math.max(right, closed[2 * i]);
+    top = Math.min(top, closed[2 * i + 1]);
+    bottom = Math.max(bottom, closed[2 * i + 1]);
+  }
+  const x = width / 2 - ((left + right) / 2 - view.x * figure.page.w) * toScreen;
+  const y = cropHeight * 0.66 - ((top + bottom) / 2 - view.y * figure.page.h) * toScreen;
+  const names = ['开口为零', '当前动作', '开口最大'];
+  let first: Uint8Array | undefined;
+  const trials = [0, peak.mouth, 1].map((drive, i) => {
+    const pose = { ...peak, mouth: drive };
+    stage.draw(pose);
+    g.fillStyle = '#485562';
+    g.fillRect(0, 0, width, cropHeight);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(surface, x, y, surface.width * scale, surface.height * scale);
+    ctx.drawImage(frame, i * width, 0);
+    ctx.fillText(names[i] + ' · ' + width + ' × ' + height, (i + 0.5) * width, cropHeight + 19);
+    const data = new Uint8Array(g.getImageData(0, 0, width, cropHeight).data.buffer);
+    first ??= data;
+    const { changedPixels, maxDelta } = pixelDifferences(first, data, width, cropHeight);
+    const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
+    let low = Infinity, high = -Infinity;
+    for (const v of mesh.triangles) {
+      const dy = xy[2 * v + 1] - closed[2 * v + 1];
+      low = Math.min(low, dy);
+      high = Math.max(high, dy);
+    }
+    return { drive, travelSpanPx: Number(((high - low) * toScreen).toFixed(2)), changedPixels, maxDelta };
+  });
+  return {
+    strip,
+    measures: { fit: [width, height], ms: mouthPeakMs, layer: layer.id, trials },
+  };
+}
+
+type MouthStudy = NonNullable<ReturnType<typeof mouthStudy>>;
+
 export async function reviewMotion(
   work: Active,
   original: HTMLCanvasElement,
@@ -201,6 +274,7 @@ export async function reviewMotion(
   comparison?: HTMLCanvasElement,
 ) {
   const details = motionDetails(work, original);
+  let mouthTrial: MouthStudy['measures'] | undefined;
   if (delivered) {
     let closeUps: HTMLCanvasElement | undefined;
     if (details.contacts.length) {
@@ -221,14 +295,15 @@ export async function reviewMotion(
       comparisons(comparisons(delivered.mouthStrip, delivered.idleStrip), comparison),
       overview ? '原画对照' : undefined,
     );
-    return { ...details, sample };
+    return { ...details, sample, mouthTrial };
   }
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
     original,
     contacts: details.contacts,
+    onTrial: (trial) => { mouthTrial = trial; },
     show,
   });
-  return { ...details, sample };
+  return { ...details, sample, mouthTrial };
 }
 
 export async function filmstrip(
@@ -238,7 +313,7 @@ export async function filmstrip(
   layers?: string[],
   bounds?: [number, number, number, number],
   review?: { original: HTMLCanvasElement; show?: Preview } & (
-    | { contacts: Contact[] }
+    | { contacts: Contact[]; onTrial?: (trial: MouthStudy['measures']) => void }
     | { trails: RevealDetail[] }
   ),
   reference?: HTMLCanvasElement,
@@ -280,6 +355,7 @@ export async function filmstrip(
   const surface = canvas(1, 1);
   const stage = new Stage(surface);
   let details: HTMLCanvasElement | undefined;
+  let trial: MouthStudy | undefined;
   try {
     const selected = layers && !(reference && bounds) ? new Set(layers) : undefined;
     stage.load(selected ? isolate(figure, selected) : figure);
@@ -337,6 +413,7 @@ export async function filmstrip(
     } else if (review && 'trails' in review) {
       details = contactSheet(figure, stage, surface, review.original, review);
     } else if (review) {
+      if (review.onTrial) trial = mouthStudy(figure, stage, surface, poses);
       stage.focus('page');
       const overview = compositionStrip(
         figure.page,
@@ -356,7 +433,8 @@ export async function filmstrip(
   } finally {
     stage.dispose();
   }
-  return present(sheet, details, review?.show, undefined, review ? '原画对照' : undefined);
+  if (trial && review && 'contacts' in review) review.onTrial?.(trial.measures);
+  return present(sheet, details, review?.show, trial?.strip, review ? '原画对照' : undefined);
 }
 
 // Compare overlapping paint with the camera and the full rig fixed.

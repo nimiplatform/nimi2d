@@ -12,6 +12,7 @@ const cell = 384,
   faceHeight = 216,
   rowHeight = 560,
   pixelTolerance = 0.001;
+export const referenceWindow = { width: cell, height: 640 };
 
 // The delivered surfaces have independent LINEAR morph tracks. A vertex
 // can be furthest from its initial position only at one of its own keys.
@@ -138,10 +139,9 @@ export function deliveredBlinkHold(
   return end - start;
 }
 
-function frameCamera(bounds: THREE.Box3, detail: boolean) {
+function frameCamera(bounds: THREE.Box3, detail: boolean, height = detail ? faceHeight : bodyHeight) {
   const mid = bounds.getCenter(new THREE.Vector3());
   const size = bounds.getSize(new THREE.Vector3());
-  const height = detail ? faceHeight : bodyHeight;
   const scale = (detail ? 0.7 : 0.54) * Math.max(size.x / cell, size.y / height);
   const w = cell * scale,
     h = height * scale;
@@ -462,7 +462,7 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
       const camera = frameCamera(lips, true);
       const w = sheet.width / mouthTimesMs.length,
         h = Math.round((w * faceHeight) / cell);
-      mouthStrip = canvas(sheet.width, h + 26);
+      mouthStrip = canvas(sheet.width, 2 * h + 52);
       const ctx = mouthStrip.getContext('2d')!;
       ctx.fillStyle = '#202933';
       ctx.fillRect(0, 0, mouthStrip.width, mouthStrip.height);
@@ -474,6 +474,21 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
         player.render(scene, camera);
         ctx.fillText(ms + ' ms', (i + 0.5) * w, 19);
         ctx.drawImage(player.domElement, i * w, 26, w, h);
+      }
+      // Show the same exported frames at desktop scale. Keep a single
+      // crop and the full scene, so occlusion and head movement survive.
+      const { width, height } = referenceWindow;
+      const desk = frameCamera(body, false, height);
+      desk.updateMatrixWorld();
+      const mid = lips.getCenter(new THREE.Vector3()).project(desk);
+      const x = THREE.MathUtils.clamp(Math.round((1 + mid.x) * width / 2 - w / 2), 0, width - w);
+      const y = THREE.MathUtils.clamp(Math.round((1 - mid.y) * height / 2 - h * 0.66), 0, height - h);
+      player.setSize(width, height, false);
+      for (const [i, ms] of mouthTimesMs.entries()) {
+        seek(ms / 1000);
+        player.render(scene, desk);
+        ctx.fillText(ms + ' ms · ' + width + ' × ' + height, (i + 0.5) * w, h + 45);
+        ctx.drawImage(player.domElement, x, y, w, h, i * w, h + 52, w, h);
       }
     }
     const motionFrame = changedFullPixelsFromStart.reduce(
