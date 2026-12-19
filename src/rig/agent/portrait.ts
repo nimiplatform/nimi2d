@@ -15,7 +15,9 @@ import {
   type Redraw,
 } from '../rig';
 import { makeRedraw } from '../redraw';
-import type { Active } from '../project';
+import { paintedEye, type Active } from '../project';
+import { calibratePaintedIris } from './painted-iris';
+import type { EyeGrid, EyeStudy } from './eye-grid';
 import {
   completeSclera,
   eyeLayers,
@@ -105,8 +107,9 @@ export async function faceDetail(
   source: HTMLCanvasElement,
   marks?: Partial<Marks>,
   original?: HTMLCanvasElement,
+  grid?: EyeGrid,
 ) {
-  const image = portraitCrop(work, source);
+  const image = portraitCrop(work, source, grid);
   const guide = canvas(image.width, image.height);
   guide.getContext('2d')!.drawImage(image, 0, 0);
   markPortrait(guide, work, marks);
@@ -114,12 +117,15 @@ export async function faceDetail(
   // coordinate guide stays available as a separate view for close inspection.
   const visible = original ? faceComparison(portraitCrop(work, original), image) : image;
   const [sample, frame] = await Promise.all([encode(guide), encode(visible)]);
-  const { x, y, w, h } = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const { x, y, w, h } = crop;
+  const study = grid?.toPixels(crop);
   return {
     sample,
     display: [frame, original ? '睁眼对照' : '面部特写', guide, '眼口选区'] as const,
     text: {
       faceSizePx: [w, h],
+      ...(study && { studySizePx: [study.w, study.h] }),
       faceOriginXY: [x, y],
       previousBoxes: marks,
       lidCheck: original || marks?.mouth ? undefined : checkLids(work, source, marks),
@@ -200,13 +206,13 @@ export function featureBox(rect: Box, coordinates: number[]) {
     bottom <= top
   )
     throw new Error('需要完整的局部坐标。');
-  const x = rect.x + Math.floor((rect.w * left) / 1000),
-    y = rect.y + Math.floor((rect.h * top) / 1000);
+  const x = Math.floor(rect.x + (rect.w * left) / 1000),
+    y = Math.floor(rect.y + (rect.h * top) / 1000);
   return {
     x,
     y,
-    w: rect.x + Math.ceil((rect.w * right) / 1000) - x,
-    h: rect.y + Math.ceil((rect.h * bottom) / 1000) - y,
+    w: Math.ceil(rect.x + (rect.w * right) / 1000) - x,
+    h: Math.ceil(rect.y + (rect.h * bottom) / 1000) - y,
   };
 }
 
@@ -505,11 +511,11 @@ function closedJaw(work: Active, face: Layer, parts: Piece[], lip: Box) {
 function openingParts(
   work: Active,
   source: HTMLCanvasElement,
-  opened: HTMLCanvasElement,
+  opened: EyeStudy,
   marks: Marks,
   authorized: ClosedEyeMarks,
 ) {
-  if (opened.width !== source.width || opened.height !== source.height || !selection.safeParse(marks).success)
+  if (!selection.safeParse(marks).success)
     throw new SelectionProblem('请使用同一画幅的睁眼图，并在同一面部特写上框选眼口。');
   const hidden = authorized.covered?.side;
   if (
@@ -520,17 +526,18 @@ function openingParts(
   )
     throw new SelectionProblem('请保留补画时指定的遮挡图层和被挡眼框。');
   const { layer, original, crop, plate, regions, cover } = openingAreas(work, source, authorized);
-  const { plate: fresh } = portraitInput(work, opened);
+  const { grid, paint } = opened;
+  const closeup = grid.toPixels(crop);
   const parts: Piece[] = [];
   const lip = featureBox(crop, marks.mouth);
   if (hidden) {
     const area = featureBox(crop, marks[hidden]);
     if (lip.y < area.y + area.h) throw new SelectionProblem('嘴唇框须避开被挡眼框。');
   }
-  for (const { area, side, lid, check } of regions) {
+  for (const { area, side, lid, check, permits } of regions) {
     const eye = side === 'R' ? 'viewerLeft' : 'viewerRight';
     const name = side === 'R' ? '画面左眼' : '画面右眼';
-    const box = featureBox(crop, marks[eye]);
+    const box = featureBox(closeup, marks[eye]);
     const iris = side === 'R' ? marks.viewerLeftIris : marks.viewerRightIris;
     const within = ([t, l, b, r]: number[]) => {
       const [top, left, bottom, right] = authorized[eye];
@@ -544,10 +551,31 @@ function openingParts(
     }
     if (lip.y < area.y + area.h) throw new SelectionProblem('嘴唇框须避开眼部。');
     try {
-      const layers = openedEyeLayers(plate, fresh, lid, box, side, iris && featureBox(crop, iris));
-      for (const part of layers) check(part);
-      if (cover) requireCover(work, cover, layers[0]);
-      parts.push(...assertEyeOwnership(work, layers));
+      const layers = openedEyeLayers(
+        opened.original,
+        paint,
+        grid.toPixels(lid),
+        box,
+        side,
+        iris && featureBox(closeup, iris),
+      ).slice(0, -1);
+      // A filled sclera can extend beyond the measured lash. Check all of
+      // its pixels against the original grant, not just the detected iris.
+      for (const part of layers) {
+        const { data } = pixels(part.texture);
+        const approved = paint.getContext('2d')!.getImageData(part.x, part.y, part.w, part.h).data;
+        for (let i = 0; i < part.w * part.h; ++i) {
+          if (!data[4 * i + 3]) continue;
+          const px = part.x + (i % part.w);
+          const py = part.y + Math.floor(i / part.w);
+          const center = grid.toPage({ x: px + 0.5, y: py + 0.5, w: 0, h: 0 });
+          if (approved[4 * i + 3] !== 255 || !permits(Math.floor(center.x), Math.floor(center.y)))
+            throw new SelectionProblem(name + ' · 有笔触超出获准的睁眼范围，请对照眼角和眼睑。');
+        }
+      }
+      const owned = assertEyeOwnership(work, layers, grid).map(grid.toPage);
+      if (cover) requireCover(work, cover, owned[0]);
+      parts.push(...owned, lid);
     } catch (error) {
       if (error instanceof EyeOwnershipIssue)
         throw new SelectionProblem(name + ' · ' + error.message, undefined, error);
@@ -582,7 +610,7 @@ function openingParts(
 export function checkOpening(
   work: Active,
   source: HTMLCanvasElement,
-  opened: HTMLCanvasElement,
+  opened: EyeStudy,
   marks: Partial<Marks> | undefined,
   authorized: ClosedEyeMarks,
 ) {
@@ -603,7 +631,7 @@ export function checkOpening(
 export async function openEyeEdits(
   work: Active,
   source: HTMLCanvasElement,
-  opened: HTMLCanvasElement,
+  opened: EyeStudy,
   marks: Marks,
   authorized: ClosedEyeMarks,
 ): Promise<Operation[]> {
@@ -615,11 +643,13 @@ export async function openEyeEdits(
   return [...edits, { kind: 'motion', motion: { ...work.figure.structure.motion, closedAtRest: true } }];
 }
 
-function portraitCrop(work: Active, source: HTMLCanvasElement) {
-  const { crop: b, plate } = portraitInput(work, source);
+function portraitCrop(work: Active, source: HTMLCanvasElement, grid?: EyeGrid) {
+  const b = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const area = grid ? grid.toPixels(b) : b;
+  const plate = grid ? source : portraitInput(work, source).plate;
   const ratio = 800 / Math.max(b.w, b.h);
   const image = canvas(Math.max(1, Math.round(ratio * b.w)), Math.max(1, Math.round(ratio * b.h)));
-  image.getContext('2d')!.drawImage(plate, b.x, b.y, b.w, b.h, 0, 0, image.width, image.height);
+  image.getContext('2d')!.drawImage(plate, area.x, area.y, area.w, area.h, 0, 0, image.width, image.height);
   return image;
 }
 
@@ -1029,6 +1059,12 @@ export async function featureEdits(
         const eye = previous.find((p) => p.name === 'eye_' + side + '_sclera');
         if (!eye || binding.get(eye.id)?.role !== 'white')
           throw new SelectionProblem('找不到原眼孔，请先检查眼白层。');
+        if (paintedEye(work, eye.id)) {
+          const layers = calibratePaintedIris(work, eye, placement, side);
+          if (cover) requireCover(work, cover, layers[0]);
+          parts.push(...layers);
+          continue;
+        }
         cut = irisLayers(plate, eye, placement, side);
       } else continue;
       if (cover) requireCover(work, cover, cut[0]);

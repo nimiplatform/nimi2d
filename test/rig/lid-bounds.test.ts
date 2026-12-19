@@ -12,6 +12,8 @@ import {
   SelectionProblem,
   suggestLidBounds,
 } from '../../src/rig/agent/portrait';
+import { eyeGrid } from '../../src/rig/agent/eye-grid';
+import { eyeStudy } from '../../src/rig/agent/eye-art';
 import type { Active } from '../../src/rig/project';
 import { buildFigure } from '../../src/rig/stage';
 import { structure } from '../../src/rig/rig';
@@ -55,9 +57,18 @@ function surface(width = 0, height = 0) {
         for (let i = 3; i < black.length; i += 4) black[i] = 255;
         place(black, w, h, x, y);
       },
-      drawImage: (src: HTMLCanvasElement, x: number, y: number) => {
+      drawImage: (src: HTMLCanvasElement, x: number, y: number, ...args: number[]) => {
         const c = src.getContext('2d')!.getImageData(0, 0, src.width, src.height);
-        place(c.data, c.width, c.height, x, y);
+        if (args.length !== 6) return place(c.data, c.width, c.height, x, y);
+        const [sw, sh, dx, dy, dw, dh] = args;
+        const scaled = new Uint32Array(dw * dh), from = new Uint32Array(c.data.buffer);
+        for (let v = 0; v < dh; v++)
+          for (let u = 0; u < dw; u++) {
+            const sx = x + Math.floor((u + 0.5) * sw / dw);
+            const sy = y + Math.floor((v + 0.5) * sh / dh);
+            if (sx < c.width && sy < c.height) scaled[v * dw + u] = from[sy * c.width + sx];
+          }
+        place(new Uint8ClampedArray(scaled.buffer), dw, dh, dx, dy);
       },
     }),
   };
@@ -437,15 +448,47 @@ test('a hidden eye never enters the drawing mask, and one real lid is still requ
   );
 });
 
+test('a dense study preserves subpixel detail and excludes every sample beyond the original mask', () => {
+  const { work, src, selection } = oneLid();
+  const bounds = featureBox(size, selection.viewerLeft);
+  for (const side of [256, 1024]) {
+    const scale = side / size.w;
+    const drawing = surface(side, side);
+    const g = drawing.getContext('2d')!;
+    const image = g.createImageData(side, side);
+    for (let i = 0; i < side * side; i++) image.data.set([i % 2 ? 239 : 17, 42, 33, 255], 4 * i);
+    g.putImageData(image, 0, 0);
+    const { paint, original, composite, grid } = eyeStudy(work, src, selection, drawing);
+    const read = (s: HTMLCanvasElement, x: number, y: number) => [
+      ...s.getContext('2d')!.getImageData(x, y, 1, 1).data,
+    ];
+    const x = bounds.x * scale,
+      y = bounds.y * scale;
+    assert.equal(paint.width, side);
+    assert.deepEqual(read(paint, x, y), [17, 42, 33, 255]);
+    assert.deepEqual(read(paint, x + 1, y), [239, 42, 33, 255]);
+    assert.equal(grid.toPage({ x, y, w: 1, h: 1 }).w, 1 / scale);
+    for (const u of [x - 1, x + bounds.w * scale, 50 * scale]) {
+      assert.deepEqual(read(paint, u, y), [0, 0, 0, 0]);
+      assert.deepEqual(read(composite, u, y), read(original, u, y));
+      assert.equal(read(drawing, u, y)[3], 255);
+    }
+    image.data[4 * (y * side + x + 1) + 3] = 254;
+    g.putImageData(image, 0, 0);
+    assert.throws(() => eyeStudy(work, src, selection, drawing), /未覆盖完整/);
+  }
+});
+
 test('eye completion cannot change the approved cover, its box or the hidden iris', async () => {
   const { work, src, selection } = oneLid();
+  const opening = { grid: eyeGrid(size, src), paint: src, original: src, composite: src };
   const request = { ...selection, mouth: [710, 280, 920, 640] };
   for (const left of [110, 125]) {
     // Both marks exceed the approved bounds. Only the first reaches a new pixel.
     const outer = { ...request, viewerLeft: [210, left, 499, 499] };
-    const prior = checkOpening(work, src, src, outer, selection);
+    const prior = checkOpening(work, src, opening, outer, selection);
     assert.equal(prior?.eligible, false);
-    await assert.rejects(openEyeEdits(work, src, src, outer, selection), (error) => {
+    await assert.rejects(openEyeEdits(work, src, opening, outer, selection), (error) => {
       assert.ok(error instanceof SelectionProblem);
       assert.equal(prior?.message, error.message);
       assert.deepEqual(prior?.evidence, error.lidEvidence);
@@ -468,12 +511,12 @@ test('eye completion cannot change the approved cover, its box or the hidden iri
     { viewerRightIris: [245, 760, 315, 857] },
   ])
     await assert.rejects(
-      openEyeEdits(work, src, src, { ...request, ...changed }, selection),
+      openEyeEdits(work, src, opening, { ...request, ...changed }, selection),
       SelectionProblem,
     );
-  await assert.rejects(openEyeEdits(work, src, src, request, marks), /遮挡图层/);
+  await assert.rejects(openEyeEdits(work, src, opening, request, marks), /遮挡图层/);
   await assert.rejects(
-    openEyeEdits(work, src, src, { ...request, mouth: [525, 650, 750, 840] }, selection),
+    openEyeEdits(work, src, opening, { ...request, mouth: [525, 650, 750, 840] }, selection),
     /嘴唇框/,
   );
   const binding = work.figure.structure.bindings;

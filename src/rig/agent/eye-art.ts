@@ -1,8 +1,19 @@
 import { canvas, decodeCanvas, pixels } from '../artwork';
 import { savedDrawing } from '../illustrate';
 import type { Active } from '../project';
-import { checkOpening, eyeOpeningMask, faceDetail, faceOf, faceWindow, type ClosedEyeMarks, type Marks } from './portrait';
+import { eyeGrid, type EyeStudy } from './eye-grid';
+import {
+  checkOpening,
+  eyeOpeningMask,
+  faceDetail,
+  faceOf,
+  faceWindow,
+  type ClosedEyeMarks,
+  type Marks,
+} from './portrait';
 import type { Production } from './record';
+
+const studySide = 1024;
 
 // Use the same crop for both the submitted mask and the local extraction.
 // A small face in a full-body drawing would have only a few eye pixels.
@@ -36,21 +47,25 @@ export function encodePNG(bitmap: HTMLCanvasElement) {
   );
 }
 
+function square(input: HTMLCanvasElement, frame: ReturnType<typeof eyeFrame>, size: number, mask = false) {
+  const out = canvas(size, size),
+    g = out.getContext('2d')!;
+  if (mask) {
+    g.fillStyle = 'black';
+    g.fillRect(0, 0, size, size);
+    g.imageSmoothingEnabled = false;
+  }
+  g.drawImage(input, frame.x, frame.y, frame.side, frame.side, 0, 0, size, size);
+  return out;
+}
+
 export async function eyeInputs(work: Active, source: HTMLCanvasElement, eyes: ClosedEyeMarks) {
   const frame = portraitFrame(work, source);
-  const square = (input: HTMLCanvasElement, mask = false) => {
-    const out = canvas(1024, 1024),
-      g = out.getContext('2d')!;
-    if (mask) {
-      g.fillStyle = 'black';
-      g.fillRect(0, 0, 1024, 1024);
-      g.imageSmoothingEnabled = false;
-    }
-    g.drawImage(input, frame.x, frame.y, frame.side, frame.side, 0, 0, 1024, 1024);
-    return encodePNG(out);
-  };
   const mask = eyeOpeningMask(work, source, eyes);
-  const [portrait, selection] = await Promise.all([square(source), square(mask, true)]);
+  const [portrait, selection] = await Promise.all([
+    encodePNG(square(source, frame, studySide)),
+    encodePNG(square(mask, frame, studySide, true)),
+  ]);
   return { portrait, selection };
 }
 
@@ -63,17 +78,37 @@ export async function openView(
   png: Uint8Array<ArrayBuffer>,
 ) {
   const image = await decodeCanvas(new Blob([png], { type: 'image/png' }));
+  return eyeStudy(work, source, eyes, image);
+}
+
+export function eyeStudy(
+  work: Active,
+  source: HTMLCanvasElement,
+  eyes: ClosedEyeMarks,
+  image: HTMLCanvasElement,
+): EyeStudy {
   if (image.width !== image.height) throw new Error('补画改变了脸部画幅，未采用。');
-  const { x, y, side } = portraitFrame(work, source);
-  const mask = pixels(eyeOpeningMask(work, source, eyes));
-  const view = canvas(source.width, source.height),
-    g = view.getContext('2d')!;
-  g.drawImage(image, x, y, side, side);
-  const painted = pixels(view);
-  const before = pixels(source);
+  const frame = portraitFrame(work, source);
+  const { x, y, side } = frame;
+  const sx = work.page.w / source.width,
+    sy = work.page.h / source.height;
+  const grid = eyeGrid({ x: x * sx, y: y * sy, w: side * sx, h: side * sy }, image);
+  const original = square(source, frame, image.width);
+  const approved = square(eyeOpeningMask(work, source, eyes), frame, studySide, true);
+  const mask = pixels(
+    image.width === approved.width
+      ? approved
+      : square(approved, { x: 0, y: 0, side: approved.width }, image.width, true),
+  );
+  const painted = pixels(image);
+  const before = pixels(original);
+  const ink = new Uint32Array(painted.data.buffer, painted.data.byteOffset, painted.data.length / 4);
   let changes = 0;
   for (let k = 0; k < before.data.length; k += 4) {
-    if (!mask.data[k]) continue;
+    if (mask.data[k] !== 255) {
+      ink[k / 4] = 0;
+      continue;
+    }
     if (painted.data[k + 3] !== 255) throw new Error('补画未覆盖完整的眼部选区。');
     for (let c = k; c < k + 3; c++) {
       if (before.data[c] !== painted.data[c]) changes++;
@@ -81,8 +116,11 @@ export async function openView(
     }
   }
   if (!changes) throw new Error('补画没有改变眼部。');
-  g.putImageData(before, 0, 0);
-  return view;
+  const paint = canvas(image.width, image.height);
+  const composite = canvas(image.width, image.height);
+  paint.getContext('2d')!.putImageData(painted, 0, 0);
+  composite.getContext('2d')!.putImageData(before, 0, 0);
+  return { original, grid, paint, composite };
 }
 
 export async function readOpening(job: Production, work: Active, source: HTMLCanvasElement) {
@@ -104,13 +142,14 @@ export async function portraitPreview(
       view.text.focus =
         'ORIGINAL face. Identify why only one eye is visible. Give both viewerLeft and viewerRight boxes [top,left,bottom,right] in 0–1000. If the far eye is hidden by the angle of a profile, give covered={side:the hidden image side,profile:true}. Box the outside edge of the nose bridge at eye level on that side. For an independent foreground object instead use covered={side:the hidden image side,layer:its ID} and box the socket behind it. Never mark a hidden iris. Use mark_features for a visible iris, paint_open_eyes only for a clearly closed visible lid. If the far eye itself is partly visible or you cannot tell, finish for review. Possible foreground layers: ' +
         JSON.stringify(job.eyeCovers ?? []) +
-        '. Face base: ' + faceOf(work).id +
+        '. Face base: ' +
+        faceOf(work).id +
         '. Only for missing skin behind an actual object use complete_underlap on the face and its cover before marking features.';
     return view;
   }
   const { eyes } = job.current.opening;
   const opened = await readOpening(job, work, source);
-  const view = await faceDetail(work, opened, marks ?? eyes, source);
+  const view = await faceDetail(work, opened.composite, marks ?? eyes, source, opened.grid);
   view.text.lidCheck = checkOpening(work, source, opened, marks, eyes);
   view.text.focus =
     'Open-eye proposal. If it preserves this face, use mark_features on the visible lids, irises and original lips. ' +

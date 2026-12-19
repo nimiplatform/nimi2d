@@ -109,6 +109,11 @@ test('an unusable selection reports the actual pixel constraint and distinguishe
     tall,
     (e) => e instanceof EyeSelectionIssue && e.target === 'eye' && /宽 7、高 8/.test(e.message),
   );
+  const narrow = { ...white, w: 3, h: 4, texture: raster(3, 4, () => gaze) };
+  assert.throws(
+    () => irisLayers(src, narrow, { ...narrow, w: 2 }, 'R'),
+    (e) => e instanceof EyeSelectionIssue && e.target === 'iris' && /分离睫缘后.*宽 3、高 4/.test(e.message),
+  );
   const broad = () => irisLayers(src, white, box, 'R');
   assert.throws(
     broad,
@@ -633,7 +638,7 @@ test('a marked smile keeps both rows of teeth, moves the jaw, and exports one sy
     const dict = mesh.morphTargetDictionary!;
     assert.equal('mouthClose' in dict, false);
     assert.equal(mesh.morphTargetInfluences![dict.jawOpen], 0);
-    assert.ok(mesh.geometry.morphAttributes.position[dict.jawOpen].array.some((v) => v !== 0));
+    assert.ok(mesh.geometry.morphAttributes.position?.[dict.jawOpen]?.array.some((v) => v !== 0));
   }
   assert.throws(() => structure(page, [edits[0]]), /相配/);
   assert.throws(() => structure(page, [{ ...edits[0], fromSelection: undefined }, edits[1]]), /下颌/);

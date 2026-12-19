@@ -295,7 +295,13 @@ export function irisLayers(source: HTMLCanvasElement, aperture: Piece, hint: Box
   )
     throw new Error(missingEye);
   const { data: original } = pixels(texture);
-  const c = pigment(source, aperture, true);
+  let c;
+  try {
+    c = pigment(source, aperture, true);
+  } catch (error) {
+    if (!(error instanceof EyeSelectionIssue)) throw error;
+    throw new EyeSelectionIssue('分离睫缘后，' + error.message, 'iris');
+  }
   const maxWidth = Math.floor(w * 0.65);
   if (hint.w < 2 || hint.h < 2 || hint.w > maxWidth)
     throw new EyeSelectionIssue(

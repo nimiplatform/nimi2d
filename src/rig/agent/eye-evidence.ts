@@ -28,6 +28,7 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
     side,
     reason,
     part,
+    grid,
     masks: { prior, current, front, white, above },
   } = error;
   const { x, y, w, h } = box,
@@ -35,6 +36,11 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
   const face = faceOf(work),
     crop = faceWindow(face, page.w, page.h);
   const role = classify(part.name);
+  const toPage = (px: number, py: number) => {
+    if (!grid) return eyePoint(page, source, crop, px, py);
+    const { x, y } = grid.toPage({ x: px + 0.5, y: py + 0.5, w: 0, h: 0 });
+    return eyePoint(page, source, crop, Math.floor(x), Math.floor(y));
+  };
   const selected = pixels(part.texture).data,
     aperture = pixels(white.texture).data;
   const material = role === 'iris' || role === 'light';
@@ -72,19 +78,20 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
         spots.set(kind, {
           kind,
           pixels: 1,
-          ...eyePoint(page, source, crop, a, b),
+          ...toPage(a, b),
           alpha: { originalFace: prior.data[j], currentFace: current.data[j], foreground: front.data[j] },
         });
     }
 
   const tile = canvas(w, h),
     g = tile.getContext('2d')!;
+  if (grid) g.imageSmoothingEnabled = false;
   const below = work.figure.parts.slice(
     0,
     work.figure.parts.findIndex((p) => p.layer === face),
   );
   const overlaps = [...above, ...below].flatMap((p) => {
-    const l = p.layer;
+    const l = grid ? grid.toPixels(p.layer) : p.layer;
     if (l.x >= x + w || l.y >= y + h || l.x + l.w <= x || l.y + l.h <= y) return [];
     g.clearRect(0, 0, w, h);
     g.drawImage(p.map, l.x - x, l.y - y, l.w, l.h);
@@ -93,13 +100,16 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
     for (let i = 0; i < failed.length; i++) if (failed[i] && ink[4 * i + 3]) n++;
     return n ? [{ layer: l.id, plane: above.includes(p) ? 'front' : 'behind', pixels: n }] : [];
   });
+  const region = grid ? grid.toPage(box) : box;
+  const piece = grid ? grid.toPage(part) : part;
   const details = {
     side,
     reason,
     part: role,
     face: face.id,
-    cropXYWH: [x, y, w, h],
-    partXYWH: [part.x, part.y, part.w, part.h],
+    cropXYWH: [region.x, region.y, region.w, region.h],
+    partXYWH: [piece.x, piece.y, piece.w, piece.h],
+    ...(grid && { paintSamples: [w, h] }),
     spots: [...spots.values()],
     overlaps,
     coordinates:
@@ -133,7 +143,9 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
     ctx.drawImage(tile, left, top, w * scale, h * scale);
   };
   g.clearRect(0, 0, w, h);
-  g.drawImage(source, -x, -y, page.w, page.h);
+  const field = { x: 0, y: 0, w: page.w, h: page.h };
+  const plate = grid ? grid.toPixels(field) : field;
+  g.drawImage(source, plate.x - x, plate.y - y, plate.w, plate.h);
   show(0, '原画');
   g.putImageData(prior, 0, 0);
   show(1, '分层时的脸');
@@ -165,6 +177,10 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
     );
   }
   ctx.fillStyle = '#d1dce5';
-  ctx.fillText('工程坐标  ' + x + ', ' + y + '     放大范围  ' + w + ' × ' + h + ' px', 12, 237);
+  ctx.fillText(
+    '工程坐标  ' + Math.floor(region.x) + ', ' + Math.floor(region.y) + '     取样  ' + w + ' × ' + h + ' px',
+    12,
+    237,
+  );
   return { sheet, details };
 }

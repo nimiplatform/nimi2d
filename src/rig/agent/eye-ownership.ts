@@ -1,6 +1,7 @@
 import { canvas, pixels } from '../artwork';
 import type { Active } from '../project';
 import { classify, type Box, type Layer, type Point } from '../rig';
+import type { EyeGrid } from './eye-grid';
 
 type Piece = Omit<Layer, 'id'>;
 const outside = '无法分清眼睛与遮挡物或背景。请把眼孔与虹膜框收回到可见的脸部。';
@@ -29,6 +30,7 @@ export class EyeOwnershipIssue extends Error {
       above: Active['figure']['parts'];
     },
     readonly point?: Point,
+    readonly grid?: EyeGrid,
   ) {
     super(messages[reason]);
   }
@@ -81,7 +83,7 @@ export function protectFaceFill(level: Int32Array, ink: Uint8ClampedArray) {
 }
 
 /** Check the complete cut before narrowing any paint to the face. */
-export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piece[] {
+export function assertEyeOwnership(work: Active, layers: readonly Piece[], grid?: EyeGrid): Piece[] {
   const white = layers.find((p) => classify(p.name) === 'white');
   const iris = layers.find((p) => classify(p.name) === 'iris');
   const { parts } = work.figure;
@@ -95,8 +97,11 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
     h = Math.max(...layers.map((p) => p.y + p.h)) - y;
   const crop = canvas(w, h),
     ctx = crop.getContext('2d')!;
+  // Ownership follows the original pixels, including one-pixel occlusions.
+  if (grid) ctx.imageSmoothingEnabled = false;
   const draw = (part: Layer, map: HTMLCanvasElement) => {
-    ctx.drawImage(map, part.x - x, part.y - y, part.w, part.h);
+    const box = grid ? grid.toPixels(part) : part;
+    ctx.drawImage(map, box.x - x, box.y - y, box.w, box.h);
   };
   draw(original, original.texture);
   const prior = pixels(crop);
@@ -119,6 +124,7 @@ export function assertEyeOwnership(work: Active, layers: readonly Piece[]): Piec
       { x, y, w, h },
       { prior, current, front, white, above },
       point,
+      grid,
     );
   };
   const aperture = pixels(white.texture),

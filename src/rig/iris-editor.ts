@@ -1,9 +1,11 @@
 import { faceOf, featureEdits, SelectionProblem } from './agent/portrait';
+import { eyeGrid, type EyeGrid } from './agent/eye-grid';
+import { openingPaint, studyPixels } from './agent/painted-iris';
 import { recutEye } from './agent/recut-eye';
 import { canvas } from './artwork';
 import { irisPreview, reviewIrises, type IrisReview } from './iris-review';
 import { paintedEye, revise, type Active } from './project';
-import { operations, type Box, type Point } from './rig';
+import type { Box, Point } from './rig';
 import type { Figure } from './stage';
 
 export function extractedEye(work: Active, id: string) {
@@ -15,41 +17,46 @@ export function extractedEye(work: Active, id: string) {
   );
 }
 
-// The local editor selects in document pixels, independently of the
-// normalized coordinate grid used by the production assistant.
+// Snap pointer drags outwards on the grid the author can actually see.
 export function irisPixels(box: Box): Box {
   const x = Math.floor(box.x),
     y = Math.floor(box.y);
   return { x, y, w: Math.ceil(box.x + box.w) - x, h: Math.ceil(box.y + box.h) - y };
 }
 
-export function irisSource(work: Active, eye: Figure['parts'][number], reference?: HTMLCanvasElement) {
+export function irisSource(
+  work: Active,
+  eye: Figure['parts'][number],
+  reference?: HTMLCanvasElement,
+): { source: HTMLCanvasElement; grid?: EyeGrid } {
   const painted = paintedEye(work, eye.layer.id);
-  if (reference && !painted) return reference;
+  if (reference && !painted) return { source: reference };
   const face = faceOf(work);
   const original = work.original.page.layers.find((p) => p.id === face.id);
   if (!original) throw new Error('找不到分层时的原稿，请先核对脸部图层。');
-  const { w, h } = work.page;
-  const source = canvas(w, h);
-  const g = source.getContext('2d')!;
   if (!painted) {
-    g.drawImage(original.texture, original.x, original.y, original.w, original.h);
-    return source;
+    const source = canvas(work.page.w, work.page.h);
+    source.getContext('2d')!.drawImage(original.texture, original.x, original.y, original.w, original.h);
+    return { source };
   }
-  // Reconstruct the first accepted opening from archived unshaded paint.
-  // Later gaze adjustments and colour edits must not become the next source.
-  g.drawImage(face.texture, face.x, face.y, face.w, face.h);
-  const ids = new Set([eye.layer.id, ...(eye.lens ?? []).map((p) => p.layer.id)]);
-  for (const part of work.figure.parts)
-    if (part.joint.role === 'lash' && part.joint.dir === eye.joint.dir) ids.add(part.layer.id);
-  for (const op of operations(work.doc.past)) {
-    if (op.kind !== 'redraw' || !op.fromSelection || !ids.delete(op.layer)) continue;
-    const ink = work.textures.get(op.digest);
-    if (!ink) throw new Error('缺少已保存的睁眼笔触。');
-    g.drawImage(ink, ...op.bounds);
+  // Frame just this eye at the resolution of its original study. Do not
+  // enlarge the whole document or resample the iris through the face.
+  const paint = openingPaint(work, eye);
+  const white = paint.find((part) => part.id === eye.layer.id)!;
+  const { width, height } = white.texture;
+  const dx = Math.ceil(width / 4),
+    dy = Math.ceil(height / 2);
+  const source = canvas(width + 2 * dx, height + 2 * dy);
+  const area = eyeGrid(white, white.texture).toPage({ x: -dx, y: -dy, w: source.width, h: source.height });
+  const grid = eyeGrid(area, source);
+  const g = source.getContext('2d')!;
+  const { x, y, w, h } = grid.toPixels(face);
+  g.drawImage(face.texture, x, y, w, h);
+  for (const part of paint) {
+    const box = studyPixels(grid, part);
+    g.drawImage(part.texture, box.x, box.y);
   }
-  if (ids.size) throw new Error('找不到完整的睁眼图层，请检查当前眼睛。');
-  return source;
+  return { source, grid };
 }
 
 export async function chooseIris(
@@ -58,8 +65,8 @@ export async function chooseIris(
   eye: Figure['parts'][number],
   reference?: HTMLCanvasElement,
 ) {
-  const source = irisSource(work, eye, reference);
-  const origin = source === reference ? '原画' : paintedEye(work, eye.layer.id) ? '睁眼试稿' : '分层稿';
+  const { source, grid } = irisSource(work, eye, reference);
+  const origin = source === reference ? '原画' : grid ? '睁眼试稿' : '分层稿';
   const at = <T extends HTMLElement = HTMLElement>(id: string) => dialog.querySelector<T>('#rig-' + id)!;
   const input = at<HTMLCanvasElement>('irisSource');
   const result = at<HTMLCanvasElement>('irisView');
@@ -72,14 +79,10 @@ export async function chooseIris(
   const whole = at<HTMLButtonElement>('wholeEye');
   const pupil = at<HTMLButtonElement>('irisOnly');
   const reset = at<HTMLButtonElement>('irisReset');
-  const fromStudy = paintedEye(work, eye.layer.id);
-  at('irisTools').hidden = fromStudy || !!work.figure.structure.motion.closedAtRest;
-  const frame = {
-    x: box.x - box.w * 0.25,
-    y: box.y - box.h * 0.5,
-    w: box.w * 1.5,
-    h: box.h * 2,
-  };
+  at('irisTools').hidden = !!grid || !!work.figure.structure.motion.closedAtRest;
+  const frame = grid
+    ? { x: 0, y: 0, w: source.width, h: source.height }
+    : { x: box.x - box.w * 0.25, y: box.y - box.h * 0.5, w: box.w * 1.5, h: box.h * 2 };
   input.width = 900;
   input.height = Math.round((900 * frame.h) / frame.w);
   const ctx = input.getContext('2d')!;
@@ -90,7 +93,8 @@ export async function chooseIris(
   acknowledge.type = 'checkbox';
   const consent = document.createElement('label');
   consent.append(acknowledge, ' 我已核对调色范围');
-  const bounds = eye.lens!.find((p) => p.joint.role === 'iris')!.layer;
+  const iris = eye.lens!.find((p) => p.joint.role === 'iris')!.layer;
+  const bounds = grid ? studyPixels(grid, iris) : iris;
   let selection: Box = bounds;
   let full = false,
     opening: Box | undefined;
@@ -99,7 +103,8 @@ export async function chooseIris(
 
   function mark() {
     ctx.clearRect(frame.x, frame.y, frame.w, frame.h);
-    ctx.drawImage(source, 0, 0, work.page.w, work.page.h);
+    if (grid) ctx.drawImage(source, 0, 0);
+    else ctx.drawImage(source, 0, 0, work.page.w, work.page.h);
     if (opening && !full) {
       ctx.save();
       ctx.strokeStyle = '#ffe2a6';
@@ -154,9 +159,11 @@ export async function chooseIris(
     change('正在核对虹膜与眼白…');
     const token = revision;
     try {
+      const area = irisPixels(selection);
+      const placement = grid ? grid.toPage(area) : area;
       const next = opening
-        ? await recutEye(work, source, side, opening, full ? undefined : irisPixels(selection))
-        : await revise(work, await featureEdits(work, source, { [side + 'Iris']: irisPixels(selection) }));
+        ? await recutEye(work, source, side, opening, full ? undefined : area)
+        : await revise(work, await featureEdits(work, source, { [side + 'Iris']: placement }));
       if (revision !== token || !dialog.open) return;
       review = reviewIrises(work.figure, next.figure).find((p) => p.id === box.id);
       if (!opening && !review) throw new SelectionProblem('虹膜分层没有变化。');
@@ -242,7 +249,7 @@ export async function chooseIris(
   whole.addEventListener(
     'click',
     () => {
-      if (!full) selectPart(true);
+      if (!grid && !full) selectPart(true);
     },
     options,
   );
