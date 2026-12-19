@@ -254,9 +254,11 @@
 #rig-trailHint { margin: 5px 0 0; color: var(--text); overflow-wrap: anywhere; }
 #rig-gazeDialog {
   width: min(1200px, 96vw);
+  max-width: none;
+  padding: clamp(12px, 2vw, 24px);
   .row { justify-content: space-between; margin-bottom: 12px; }
   #rig-gazeSheet { overflow: auto; max-height: 72vh; }
-  canvas { display:block; width:100%; min-width: 820px; }
+  canvas { display: block; width: 100%; min-width: 820px; }
 }
 #rig-irisDialog, #rig-holdDialog {
   width: min(940px,94vw);
