@@ -3,7 +3,7 @@ import { paperDistance, tolerance } from '../foreground';
 import type { Point } from '../rig';
 
 type Source = Pick<ImageData, 'width' | 'height' | 'data'>;
-export type ReferenceSelection = { region: number; polygon: number[] };
+export type ReferenceSelection = { region: number; polygon: number[]; surface?: boolean };
 
 function selectedPixels(source: Source, polygon: number[]) {
   const { width: w, height: h } = source;
@@ -116,7 +116,7 @@ export function referencePaint(
   if (!Number.isInteger(region) || region < 1 || region > 16 || !labels.includes(region))
     throw new Error('请选择当前分区中的一个部件。');
   const selected = selectedPixels(source, polygon);
-  const paper = paperDistance(source, labels);
+  const paper = !selection.surface && paperDistance(source, labels);
   const levels = Math.ceil(256 / tolerance);
   const paint = new Uint32Array(levels ** 3),
     background = new Uint32Array(paint.length);
@@ -139,25 +139,29 @@ export function referencePaint(
       continue;
     }
     if (target && alpha === 255) {
+      if (selection.surface) continue;
       paint[cell(i)]++;
       inside++;
     } else if (chosen && alpha < 255 && (target || !labels[p])) {
       selected[p] = 1;
-    } else if (!labels[p] && !alpha) {
+    } else if (!selection.surface && !labels[p] && !alpha) {
       background[cell(i)]++;
       outside++;
     }
   }
   // A single plausible fleck on a strip of backdrop cannot borrow the
   // banks on either side of that strip. Check the entire crossing.
-  for (let p = 0; p < selected.length; p++) {
-    if (!selected[p]) continue;
-    const k = cell(4 * p);
-    // Compare colour frequencies, not a hard-coded skin or paper palette.
-    // The missing pixels never supply their own positive evidence.
-    const material = outside ? paint[k] * outside > background[k] * inside : transparent && paint[k] > 0;
-    if ((paper && paper(p) <= 1) || !material) selected[p] = 0;
-  }
+  // A visually confirmed facial stroke can have the colour of the paper.
+  // The explicit surface preview still needs the same crossings and alpha.
+  if (!selection.surface)
+    for (let p = 0; p < selected.length; p++) {
+      if (!selected[p]) continue;
+      const k = cell(4 * p);
+      // Compare colour frequencies, not a hard-coded skin or paper palette.
+      // The missing pixels never supply their own positive evidence.
+      const material = outside ? paint[k] * outside > background[k] * inside : transparent && paint[k] > 0;
+      if ((paper && paper(p) <= 1) || !material) selected[p] = 0;
+    }
   const mask = crossings(source, selected, labels, ink, region);
   let x = w,
     y = h,

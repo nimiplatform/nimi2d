@@ -691,9 +691,15 @@ export function productionTools(
           'A tight simple polygon in original canvas pixels [x1,y1,x2,y2,...]. Avoid real holes and background.',
       }),
       restore: rows,
+      surface: opt(
+        bool({
+          description:
+            'Only on the uncompleted face. When visible eye or lip strokes share the backdrop colour, preview original pixels supported by the same face on crossing axes. May include a local part of excluded scenery. Never apply over an actual opening.',
+        }),
+      ),
       reason,
     }),
-    execute: ({ region, polygon, restore, reason }, api) =>
+    execute: ({ region, polygon, restore, surface, reason }, api) =>
       act(api.taskId, reason, async () => {
         inkPreview = undefined;
         const cut = facePlate(job);
@@ -703,7 +709,11 @@ export function productionTools(
           const base = await current();
           job.paintReview = undefined;
           const bytes = await mapBytes(job, cut.request);
-          const proposed = await previewCut(base, source, bytes, cut, { region, polygon });
+          const proposed = await previewCut(base, source, bytes, cut, {
+            region,
+            polygon,
+            ...(surface ? { surface } : {}),
+          });
           const layer = base.figure.parts.find((p) => p.joint.role === 'face')!.layer.id;
           const sample = new Uint8Array(await (await encodePNG(proposed.board)).arrayBuffer());
           signal.throwIfAborted();
@@ -711,11 +721,22 @@ export function productionTools(
           show?.(sample, '脸部笔触对照');
           return {
             sample,
-            text: { layer, previewId: api.taskId, changedPixels: proposed.pixels, applied: false },
+            text: {
+              layer,
+              previewId: api.taskId,
+              changedPixels: proposed.pixels,
+              applied: false,
+              ...(surface ? { fromExcludedGroups: proposed.reclaimed } : {}),
+            },
             preview:
+              (surface
+                ? 'Check every cyan area, including any pixels listed from excluded D groups. Reject real openings and scenery. '
+                : '') +
               'Compare original and cut above, restored face and footprint below. Only if faithful use keep_patch next, then mark the visible eyes and lips again.',
           };
         }
+        if (surface)
+          throw new ToolProblem('Assign the regions first. A surface review needs the assembled face.');
         const review = job.mapReview;
         const bytes = await mapBytes(job);
         if (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
@@ -1114,7 +1135,7 @@ export function productionTools(
                   ? {
                       region: job.current.cut.parts.find((p) => p.role === 'face')!.region,
                       instructions:
-                        'When the original face cut is missing visible source ink, inspect_ink on that face region in document pixels before shrinking the eye. A front occluder or an invalid aperture needs a different correction. Never fill through glasses or a true opening.',
+                        'When the original face cut is missing visible source ink, inspect_ink on that face region in document pixels before shrinking the eye. For strokes similar in colour to the background use surface=true on visible missing eye and lip ink together. Inspect the footprint. A front occluder or an invalid aperture needs a different correction. Preserve genuine openings and transparent parts of glasses.',
                     }
                   : undefined,
               irisChoices: options?.advice,

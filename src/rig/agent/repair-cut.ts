@@ -4,14 +4,15 @@ import { pixels } from '../artwork';
 import { CutIssue } from '../cut';
 import type { Active } from '../project';
 import { supportsSide } from '../rig';
-import { inspectInk, mapReview, reviewedInk } from './map-review';
-import { assemblySchema, partition, readMap, restoreRegions } from './partition';
+import { compareInk, mapReview, reviewedInk } from './map-review';
+import { assembleInk, assignInk, assemblySchema, readMap, restoreRegions } from './partition';
 import { applyReferencePaint, referencePaint, type ReferenceSelection } from './reference-paint';
 
 const region = z.int().min(1).max(16);
 const ids = z.array(region).max(16);
 const selection = z.strictObject({
   region,
+  surface: z.boolean().optional(),
   polygon: z
     .array(z.int().nonnegative())
     .min(6)
@@ -118,24 +119,44 @@ export async function previewCut(
   restoreRegions(plate, restore);
   const { original, labels, ink } = plate;
   for (const patch of patches) applyReferencePaint(original, labels, ink, patch);
+  // An explicit surface review can revisit a small part of an exclusion,
+  // but only after resolving every material owner. Once resolved, keep
+  // subsequent selections on that very same working copy.
+  let assigned: ReturnType<typeof assignInk> | undefined;
+  const resolve = () => (assigned ??= assignInk(original.width, plate, recipe.parts, recipe.sceneIds));
+  function propose(area: ReferenceSelection) {
+    if (area.surface) {
+      if (area.region !== recipe.parts[face].region) throw new CutIssue(changed);
+      resolve();
+    }
+    const target = assigned ?? plate;
+    const reserved = area.surface
+      ? plate.detached.mask.map((id, p) => (target.labels[p] ? id : 0))
+      : plate.detached.mask;
+    return referencePaint(original, target.labels, target.ink, area, reserved);
+  }
   for (const prior of recipe.patches ?? []) {
-    const patch = referencePaint(original, labels, ink, prior, plate.detached.mask);
-    applyReferencePaint(original, labels, ink, patch);
-    patches.push(patch);
+    const earlier = propose(prior);
+    const target = assigned ?? plate;
+    applyReferencePaint(original, target.labels, target.ink, earlier);
   }
   const local = selection.parse(requested);
-  const { patch, board } = inspectInk(plate, local, undefined, recipe);
-  const work = await partition(source, bytes, recipe.parts, doc.name, {
-    acceptCrop: recipe.acceptCrop,
-    sceneIds: recipe.sceneIds,
-    restore,
-    patches: [...patches, patch],
-  });
+  const patch = propose(local);
+  const candidate = resolve();
+  const { board } = compareInk(original, candidate.labels, candidate.ink, patch);
+  const reclaimed: Record<number, number> = {};
+  if (local.surface)
+    for (let p = 0; p < patch.mask.length; p++) {
+      const group = plate.detached.mask[p];
+      if (group && patch.mask[p]) reclaimed[group] = (reclaimed[group] ?? 0) + 1;
+    }
+  const work = await assembleInk(original.width, original.height, doc.name, candidate);
   checkCopy(current, work, face, patch, original);
   return {
     work,
     board,
     recipe: { ...recipe, patches: [...(recipe.patches ?? []), local] },
     pixels: patch.pixels,
+    reclaimed,
   };
 }

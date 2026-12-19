@@ -476,7 +476,16 @@ export async function partition(
   restoreRegions(plate, choice?.restore);
   for (const patch of choice?.patches ?? [])
     applyReferencePaint(plate.original, plate.labels, plate.ink, patch);
-  const { ink: matte, labels, boxes, parts, order } = assignInk(w, plate, plan, choice?.sceneIds);
+  return assembleInk(w, h, name, assignInk(w, plate, plan, choice?.sceneIds));
+}
+
+export async function assembleInk(
+  w: number,
+  h: number,
+  name: string,
+  assigned: ReturnType<typeof assignInk>,
+) {
+  const { ink: matte, labels, boxes, parts, order } = assigned;
   const composite = canvas(w, h);
   composite.getContext('2d')!.putImageData(new ImageData(matte, w, h), 0, 0);
   const layers: Piece[] = [];

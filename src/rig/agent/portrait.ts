@@ -92,12 +92,13 @@ export async function faceDetail(
   // coordinate guide stays available as a separate view for close inspection.
   const visible = original ? faceComparison(portraitCrop(work, original), image) : image;
   const [sample, frame] = await Promise.all([encode(guide), encode(visible)]);
-  const { w, h } = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const { x, y, w, h } = faceWindow(faceOf(work), work.page.w, work.page.h);
   return {
     sample,
     display: [frame, original ? '睁眼对照' : '面部特写', guide, '眼口选区'] as const,
     text: {
       faceSizePx: [w, h],
+      faceOriginXY: [x, y],
       previousBoxes: marks,
       currentIrisBounds: irisBounds(work),
       focus:

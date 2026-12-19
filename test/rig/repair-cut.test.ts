@@ -206,3 +206,38 @@ test('a different map, another part, a stale choice or an edited candidate canno
   ]);
   await assert.rejects(previewCut(edited, source, bytes, recipe, iris));
 });
+
+test('revisit a local exclusion only on the shown face, then reopen it for an independent repair', async () => {
+  const { source, bytes, recipe, work, iris, cheek, raw } = await picture(true);
+  const snapshot = pack(work);
+  const proposed = await previewCut(work, source, bytes, recipe, { ...iris, surface: true });
+  assert.deepEqual(proposed.reclaimed, { 1: 1 });
+  const p = 4 * (w * 56 + 75);
+  const tiles = (proposed.board as unknown as Sheet).tiles;
+  assert.equal(tiles[1].data[p + 3], 0);
+  assert.deepEqual(tiles[2].data.slice(p, p + 4), raw.data.slice(p, p + 4));
+  assert.deepEqual([...tiles[3].data.slice(p, p + 4)], [0, 250, 225, 255]);
+  assert.deepEqual(pack(work), snapshot);
+  const again = await prepare(await unpack(pack(proposed.work)));
+  const saved = cutRecipe.parse(JSON.parse(JSON.stringify(proposed.recipe)));
+  const further = await previewCut(again, source, bytes, saved, cheek);
+  const face = further.work.page.layers[1];
+  const q = 4 * ((56 - face.y) * face.w + 75 - face.x);
+  assert.deepEqual(pixels(face.texture).data.slice(q, q + 4), raw.data.slice(p, p + 4));
+  assert.deepEqual(further.reclaimed, {});
+  assert.deepEqual(further.recipe.sceneIds, [1]);
+  await assert.rejects(previewCut(again, source, bytes, { ...saved, patches: [iris] }, cheek));
+});
+
+test('a surface selection never takes a detached stroke already assigned to a different layer', async () => {
+  const { source, bytes, recipe, iris } = await picture(true);
+  recipe.sceneIds = undefined;
+  recipe.parts[2].detachedIds = [1];
+  const work = await partition(source, bytes, recipe.parts, 'Portrait', { restore: recipe.restore });
+  const before = pack(work);
+  const result = await previewCut(work, source, bytes, recipe, { ...iris, surface: true });
+  assert.deepEqual(result.reclaimed, {});
+  const hair = (w: typeof work) => pixels(w.page.layers[2].texture).data;
+  assert.deepEqual(hair(result.work), hair(work));
+  assert.deepEqual(pack(work), before);
+});

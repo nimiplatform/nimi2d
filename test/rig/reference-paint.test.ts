@@ -172,3 +172,20 @@ test('invalid geometry, missing targets and changed inputs fail before a single 
     assert.deepEqual([next, copy], before);
   }
 });
+
+test('an explicit surface proposal can preview paper-coloured face ink without assigning it by default', () => {
+  const { source, ink, labels, hole } = material();
+  for (let y = 15; y < 26; y++) for (let x = 20; x < 25; x++) hole(x, y, paper);
+  const untouched = hole(55, 20, paper);
+  const gap = hole(31, 19, [0, 0, 0, 0]);
+  const before = [labels.slice(), ink.slice()];
+  const pick = { ...selection, surface: true };
+  assert.throws(() => referencePaint(source, labels, ink, selection), /没有能确认/);
+  const shown = referencePaint(source, labels, ink, pick);
+  assert.equal(shown.pixels, 55);
+  assert.equal(shown.mask[untouched], 0);
+  assert.equal(shown.mask[gap], 0);
+  assert.deepEqual([labels, ink], before);
+  for (let y = 15; y < 26; y++) labels[at(25, y)] = 4;
+  assert.throws(() => referencePaint(source, labels, ink, pick), /没有能确认/);
+});

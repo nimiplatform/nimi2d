@@ -2,7 +2,7 @@ import { canvas } from '../artwork';
 import { CutIssue } from '../cut';
 import type { Detached } from './detached';
 import { inkOptions, restoreInk } from './ink-gaps';
-import { assignInk, type PartChoice, type readMap, restoreRegions } from './partition';
+import { type readMap, restoreRegions } from './partition';
 import { applyReferencePaint, referencePaint, type ReferenceSelection } from './reference-paint';
 
 // The matte also holds strokes awaiting a decision. Only labelled pixels
@@ -90,10 +90,16 @@ export function mapReview(plate: Plate) {
     // cutting any features from it. A free-form patch still needs a close-up.
     const { left: l, top: t, right: r, bottom: b } = box;
     try {
-      const extra = referencePaint(original, assigned, restored, {
-        region: item.region,
-        polygon: [l, t, r, t, r, b, l, b],
-      },detached?.mask);
+      const extra = referencePaint(
+        original,
+        assigned,
+        restored,
+        {
+          region: item.region,
+          polygon: [l, t, r, t, r, b, l, b],
+        },
+        detached?.mask,
+      );
       details.set(item.region, extra);
     } catch (error) {
       if (!(error instanceof CutIssue)) throw error;
@@ -187,20 +193,24 @@ export function inspectInk(
   plate: Awaited<ReturnType<typeof readMap>>,
   selection: ReferenceSelection,
   restore?: number[],
-  approved?: { parts: PartChoice[]; sceneIds?: number[] },
 ) {
+  if (selection.surface) throw new CutIssue('请先分好图层，再对照脸上的笔触。');
   const { original } = plate;
   const labels = plate.labels.slice(),
     ink = plate.ink.slice();
   restoreRegions({ ...plate, labels, ink }, restore);
   const patch = referencePaint(original, labels, ink, selection, plate.detached?.mask);
-  // Measure on the same unassigned map as partition(). For an assembled
-  // face, show the author's decisions about detached strokes in every tile.
-  if (approved && plate.detached.pixels) {
-    const prior = assignInk(original.width, { ...plate, labels, ink }, approved.parts, approved.sceneIds);
-    labels.set(prior.labels);
-    ink.set(prior.ink);
-  }
+  return compareInk(original, labels, ink, patch);
+}
+
+// Apply to a disposable copy. Capture the preview from exactly the same
+// layer choices and pixels the candidate will use.
+export function compareInk(
+  original: ImageData,
+  labels: Uint8Array,
+  ink: Uint8ClampedArray,
+  patch: ReturnType<typeof referencePaint>,
+) {
   const [x, y, w, h] = patch.bounds;
   const margin = Math.max(8, Math.ceil(Math.max(w, h) / 3));
   const left = Math.max(0, x - margin),
@@ -234,7 +244,9 @@ export function inspectInk(
   show(cut(), '目前提取的画面', 1, 0);
   applyReferencePaint(original, labels, ink, patch);
   show(cut(), '补回原笔触', 0, 1);
-  for (let i = 0; i < patch.mask.length; i++) if (patch.mask[i]) ink.set([0, 250, 225, 255], 4 * i);
-  show(cut(), '这次补回的位置', 1, 1);
+  const highlight = cut();
+  for (let i = 0; i < patch.mask.length; i++)
+    if (patch.mask[i]) highlight.data.set([0, 250, 225, 255], 4 * i);
+  show(highlight, '这次补回的位置', 1, 1);
   return { board, patch };
 }
