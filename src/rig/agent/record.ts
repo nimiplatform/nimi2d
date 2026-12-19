@@ -6,7 +6,7 @@ import type { referencePaint } from './reference-paint';
 import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
-import { pack, unpack } from '../document';
+import { pack, unpack, withoutReview } from '../document';
 import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
@@ -26,6 +26,7 @@ const eyePair = z.strictObject({ eyes: eyesSelection, target: digest });
 const count = z.int().nonnegative();
 const editBase = z.strictObject({
   project: z.uuid(),
+  draftId: z.uuid().optional(),
   original: z.hash('sha256'),
   number: z.int().positive(),
   digest,
@@ -312,7 +313,7 @@ export class Production {
           needsFace?: boolean;
           restoreOnly?: true;
           eyesOnly?: true;
-          feedback?: { stageReference: boolean; at: number };
+          feedback?: { stageReference: boolean; at: number; draftId?: string };
         },
   ) {
     if (
@@ -389,7 +390,12 @@ export class Production {
       let inherited: Receipt['editBase'];
       if (prior && previous) {
         if (parent.candidate?.digest === prior.digest) {
-          editing = { project: prior.project, at: prior.at, stageReference: prior.stageReference };
+          editing = {
+            project: prior.project,
+            at: prior.at,
+            stageReference: prior.stageReference,
+            draftId: prior.draftId,
+          };
         } else {
           // A new review owns both snapshots. Keep the author's project
           // identity separate from the private ID shared by these copies.
@@ -552,7 +558,7 @@ export class Production {
     }: Partial<Receipt> & {
       acceptCrop?: boolean;
       review?: Production;
-      editing?: { stageReference: boolean; project: string; at: number };
+      editing?: { stageReference: boolean; project: string; at: number; draftId?: string };
     } = {},
   ) {
     const { source, partition, lockBaseline } = this.current;
@@ -594,7 +600,7 @@ export class Production {
     const study = review?.current.opening;
     if (study && (review.current.source !== source || study.target !== review.current.candidate?.digest))
       throw new Error('睁眼补画与当前分层不符。');
-    const { number, digest } = await this.storeTake(pack({ ...work, sourceLink }));
+    const { number, digest } = await this.storeTake(pack({ ...work, doc: withoutReview(work.doc), sourceLink }));
     // A seed, replacement map or imported draft can contain the author's
     // own history. Only an edit just made in this production is reversible.
     await this.update({

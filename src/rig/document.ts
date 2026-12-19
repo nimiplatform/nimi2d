@@ -77,6 +77,7 @@ const schema = z.strictObject({
       focus: z.enum(['all', 'page', 'face', 'chest']),
       pane: z.enum(['animate', 'feedback', 'layer']),
       selection: z.array(z.string().regex(/^p\d+$/)).max(128),
+      draft: z.strictObject({ id: z.uuid(), text: z.string().min(1).max(1600) }).optional(),
       skipped: z
         .strictObject({
           digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
@@ -112,6 +113,7 @@ export function readHeading(prefix: Uint8Array, size: number) {
 }
 
 export type Document = z.infer<typeof schema>;
+export type FeedbackDraft = NonNullable<Document['view']>['draft'];
 // Local project files may retain a verified PNG in Studio storage. Only
 // immutable content and a production UUID can identify it, never a path.
 const sourceLink = z.strictObject({
@@ -184,11 +186,15 @@ export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work & { 
   return { doc, bytes, basis: saved, ...(link && { sourceLink: link }) };
 }
 
-// A file is a new local project, including when it was exported on this
-// computer. Never attach another project's drafts or private illustration.
+// Review choices and unsent words belong to one editor, never a production
+// snapshot, a copy or an exported project. Preserve the visible frame.
+export function withoutReview(doc: Document): Document {
+  if (!doc.view) return doc;
+  const { draft, skipped, ...view } = doc.view;
+  return { ...doc, view };
+}
 function detached({ doc, bytes, basis }: Work & { basis: Basis }) {
-  const { view, ...history } = doc;
-  return { doc: { ...history, ...(view && { view: { ...view, skipped: undefined } }) }, bytes, basis };
+  return { doc: withoutReview(doc), bytes, basis };
 }
 export function portable(work: Work & { basis: Basis }) {
   return pack(detached(work));

@@ -1,7 +1,8 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { choices, produce, type Choices } from './agent/run';
 import { listProductions, Production } from './agent/record';
-import { belongsTo, considered, markAccepted, pastDirections } from './agent/direction';
+import { belongsTo, considered, markAccepted, pastDirections, recentFeedback } from './agent/direction';
+import type { FeedbackDraft } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
 import { requirementSummary } from './agent/requirements';
 import { encodePNG } from './agent/eye-art';
@@ -33,7 +34,7 @@ type Proposal = {
 };
 type Quote = { work: Active; models: Choices; request: string; source?: () => Promise<Blob>; at: number };
 type Session = {
-  draft: string;
+  draft: FeedbackDraft;
   suggestion?: Proposal;
   progress: string;
   sending?: boolean;
@@ -84,12 +85,14 @@ export function feedback(root: HTMLElement, editor: Editor) {
     sheet.querySelector('img')!.src = frame;
     sheet.showModal();
   };
-  sheet.onclose = () => { if (!active) releaseFrame(); };
+  sheet.onclose = () => {
+    if (!active) releaseFrame();
+  };
   const sessions = new Map<string, Session>();
   const session = (work: Active) => {
     const key = work.doc.id + '-' + work.doc.original;
     let state = sessions.get(key);
-    if (!state) sessions.set(key, (state = { draft: '', progress: '' }));
+    if (!state) sessions.set(key, (state = { draft: work.doc.view?.draft, progress: '' }));
     return state;
   };
   let shown: Session | undefined, quoted: Quote | undefined, active: Session | undefined;
@@ -126,7 +129,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     el('pendingRequest').textContent = state?.request ?? '';
     el('composer').hidden = ready || running || !!quoted;
     el('turnQuote').hidden = !quoted;
-    button('askForChange').disabled = !state?.draft.trim() || !!active;
+    button('askForChange').disabled = !state?.draft?.text.trim() || !!active || !!state.reading;
     button('endTurn').hidden = !running;
     button('resumeChange').hidden = !state?.unfinished || running;
     button('endTurn').disabled = !!state?.pause;
@@ -203,7 +206,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const state = session(work);
     if (shown !== state) {
       shown = state;
-      input.value = state.draft;
+      input.value = state.draft?.text ?? '';
       paint.checked = false;
       quoted = undefined;
       compared = undefined;
@@ -241,48 +244,44 @@ export function feedback(root: HTMLElement, editor: Editor) {
     controls();
   }
   async function recover(work: Active, state: Session) {
-    if (state.reading || state.sending || state.suggestion) return;
-    state.reading = true;
+    const draft = state.draft;
     const s = await editor.scope();
-    // A saved task remains a candidate when the app is closed or the
-    // author changes projects during model execution. Reading costs nothing.
-    for await (const { record } of listProductions(s)) {
-      if (!isHere(state) || state.sending) {
-        return;
-      }
-      if (!record || !belongsTo(work, record)) continue;
-      const source = await Production.read(s, record.id, () => {});
-      if (!isHere(state) || state.sending || state.suggestion) return;
-      if (!editor.source(work) && !work.sourceLink && !record.editBase?.stageReference) {
-        const png = await source.source();
-        if (!isHere(state) || state.sending || state.suggestion) return;
-        editor.link(work, async () => png);
-        refresh();
-      }
-      if (considered(work, source.current)) return;
-      await receive(state, source);
-      return;
+    const here = () => !!isHere(state) && !state.sending && !state.suggestion;
+    const history = await recentFeedback(work, listProductions(s), draft?.id, here);
+    if (!history?.latest || !here()) return;
+    if (history.submitted && state.draft === draft) {
+      state.draft = undefined;
+      input.value = '';
     }
+    const source = await Production.read(s, history.latest.id, () => {});
+    if (!here()) return;
+    if (!editor.source(work) && !work.sourceLink && !source.current.editBase?.stageReference) {
+      const png = await source.source();
+      if (!here()) return;
+      editor.link(work, async () => png);
+    }
+    if (!considered(work, source.current)) await receive(state, source);
   }
   function open() {
     const work = editor.current();
     if (!work) return;
     refresh();
     const state = session(work);
+    if (state.reading || state.sending || state.suggestion) return;
+    state.reading = true;
+    controls();
     void recover(work, state)
-      .then(() => {
-        if (isHere(state)) refresh();
-      })
       .catch((error) => {
         report(state, editor.message(error), true);
       })
       .finally(() => {
         state.reading = false;
+        if (isHere(state)) refresh();
       });
   }
   input.oninput = () => {
     if (!shown) return;
-    shown.draft = input.value;
+    shown.draft = input.value ? { id: shown.draft?.id ?? crypto.randomUUID(), text: input.value } : undefined;
     controls();
   };
   button('returnToInput').onclick = () => {
@@ -294,18 +293,23 @@ export function feedback(root: HTMLElement, editor: Editor) {
   async function quote() {
     const work = editor.current(),
       state = shown;
-    if (!work || !state || active || !state.draft.trim()) return;
+    if (!work || !state || active || state.reading || !state.draft?.text.trim()) return;
     if (editor.unavailable()) {
       report(state, '请先结束当前试放或制作。', true);
       return;
     }
-    const request = state.draft.trim(),
+    const request = state.draft.text.trim(),
       source = editor.source(work),
       withPaint = !!source && paint.checked;
     button('askForChange').disabled = true;
     try {
       const models = await choices(await editor.scope(), withPaint);
-      if (!isHere(state) || work !== editor.current() || state.draft.trim() !== request || state.suggestion)
+      if (
+        !isHere(state) ||
+        work !== editor.current() ||
+        state.draft?.text.trim() !== request ||
+        state.suggestion
+      )
         return;
       if (withPaint && !models.illustrator?.mask)
         throw new Error('补画需要支持蒙版的绘图模型。也可以只调动作。');
@@ -375,7 +379,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
   async function submit() {
     const q = quoted,
       state = shown;
-    if (!state || !q || active || editor.unavailable()) return;
+    if (!state || !q || state.reading || !state.draft || active || editor.unavailable()) return;
     approve.disabled = true;
     active = state;
     state.unfinished = undefined;
@@ -405,9 +409,9 @@ export function feedback(root: HTMLElement, editor: Editor) {
         (r) => {
           if (r.status === 'working' && r.calls) report(state, '正在试做 · ' + r.calls + ' / ' + r.maxCalls);
         },
-        { take: q.work, feedback: { stageReference: !q.source, at: q.at } },
+        { take: q.work, feedback: { stageReference: !q.source, at: q.at, draftId: state.draft.id } },
       );
-      state.draft = '';
+      state.draft = undefined;
       if (isHere(state)) {
         input.value = '';
         paint.checked = false;
@@ -551,5 +555,13 @@ export function feedback(root: HTMLElement, editor: Editor) {
     releaseFrame();
     dialog.close();
   }
-  return { open, refresh, skipped, returned, close, running: () => !!active };
+  return {
+    open,
+    refresh,
+    draft: (work: Active) => session(work).draft,
+    skipped,
+    returned,
+    close,
+    running: () => !!active,
+  };
 }

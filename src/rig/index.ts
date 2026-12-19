@@ -4,7 +4,7 @@ import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { addBackdrop, hasBackdrop } from './backdrop';
-import { edit, importProject, pack, portable, start, unpack } from './document';
+import { edit, importProject, pack, portable, start, unpack, withoutReview } from './document';
 import { keepReference, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
@@ -2183,6 +2183,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       focus: focus === 'page' || focus === 'face' || focus === 'chest' ? focus : 'all',
       pane: !el('feedback').hidden ? 'feedback' : !el('layer').hidden ? 'layer' : 'animate',
       selection: [...selected],
+      draft: directions.draft(work),
       skipped: directions.skipped(work),
     };
     return { ...work, doc: { ...work.doc, view } };
@@ -2227,7 +2228,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           return;
         }
         void run(async () => {
-          const duplicate = atEditor({ ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined });
+          const duplicate = atEditor({
+            ...w,
+            doc: { ...withoutReview(w.doc), name, id: crypto.randomUUID() },
+            digest: undefined,
+          });
           const saved = await save(await scope(), duplicate);
           if (current === w) {
             current = saved;

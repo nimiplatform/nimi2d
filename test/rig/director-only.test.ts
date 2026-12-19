@@ -8,7 +8,7 @@ import { sha256 } from '../../src/glb';
 import { choices, produce } from '../../src/rig/agent/run';
 import { Production } from '../../src/rig/agent/record';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { belongsTo } from '../../src/rig/agent/direction';
+import { belongsTo, recentFeedback } from '../../src/rig/agent/direction';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
 import { edit, start } from '../../src/rig/document';
 import { prepare, revise, type Active } from '../../src/rig/project';
@@ -230,6 +230,33 @@ async function take(): Promise<Active> {
     textures: new Map(),
   };
 }
+
+test('only a matching local turn consumes a saved draft, even if a newer proposal repeats the words', async () => {
+  const { scope, state } = local();
+  const config = await choices(scope, false);
+  const base = await take();
+  const draftId = crypto.randomUUID();
+  const send = async (work: Active, id: string) => {
+    const job = await Production.start(scope, file, '保留这个眼神', config, limits, noop, {
+      take: work,
+      feedback: { stageReference: false, at: 1370, draftId: id },
+    });
+    return (await Production.read(scope, job.current.id, noop)).current;
+  };
+  const older = await send(base, draftId);
+  const newer = await send(base, crypto.randomUUID());
+  const unrelated = await send(await take(), draftId);
+  const history = async function* () {
+    for (const record of [unrelated, newer, older]) yield { record };
+  };
+  const saved = await recentFeedback(base, history(), draftId, () => true);
+  assert.equal(saved?.submitted, true);
+  assert.equal(saved?.latest?.id, newer.id);
+  const retyped = await recentFeedback(base, history(), crypto.randomUUID(), () => true);
+  assert.equal(retyped?.submitted, false);
+  assert.equal(await recentFeedback(base, history(), draftId, () => false), undefined);
+  assert.equal(state.requests, 0);
+});
 
 test('editing a saved take reads only the director and keeps the zero drawing budget across reopen', async () => {
   const { scope, reads, state } = local();

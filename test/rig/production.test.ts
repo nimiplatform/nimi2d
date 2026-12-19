@@ -1336,6 +1336,34 @@ test('restoration is a separate candidate with one masked edit, never a new rede
   assert.equal(submits.length, 0);
 });
 
+test('a saved feedback draft stays in its own editor and out of exports and production snapshots', async () => {
+  const { job } = await session();
+  const work = await candidate();
+  const draft = { id: crypto.randomUUID(), text: '转头时围裙晚一点跟上。' };
+  work.doc.view = {
+    at: 1460,
+    focus: 'chest',
+    pane: 'feedback',
+    selection: ['p0'],
+    draft,
+    skipped: { digest: 'sha256:' + 'a'.repeat(64), ids: ['motion.turn'] },
+  };
+  const saved = pack(work);
+  const opened = await unpack(saved);
+  assert.deepEqual(opened.doc.view, work.doc.view);
+  await job.checkpoint(work, true);
+  const exported = portable(work);
+  for (const file of [exported, await job.takeBytes()]) {
+    assert.equal(new TextDecoder().decode(file).includes(draft.text), false);
+    const { doc } = await unpack(file);
+    assert.deepEqual(doc.view, { at: 1460, focus: 'chest', pane: 'feedback', selection: ['p0'] });
+  }
+  const imported = await importProject(saved);
+  assert.notEqual(imported.doc.id, work.doc.id);
+  assert.equal(imported.doc.view?.draft, undefined);
+  assert.equal(work.doc.view.draft, draft);
+});
+
 test('the approved illustration follows a fitted local take, never an imported file or a rendered stage', async () => {
   const { job, files, submits } = await session();
   const work = await candidate();

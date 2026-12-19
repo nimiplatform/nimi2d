@@ -12,6 +12,25 @@ export function belongsTo(work: Active, record: Receipt) {
   return record.editBase?.project === work.doc.id && record.editBase.original === work.doc.original;
 }
 
+// The last saved draft can already belong to an earlier turn. Two
+// consecutive instructions can be word-for-word identical.
+export async function recentFeedback(
+  work: Active,
+  records: AsyncIterable<{ record?: Receipt }>,
+  draftId: string | undefined,
+  current: () => boolean,
+) {
+  let latest: Receipt | undefined;
+  for await (const { record } of records) {
+    if (!current()) return;
+    if (!record || !belongsTo(work, record)) continue;
+    latest ??= record;
+    if (!draftId) break;
+    if (record.editBase?.draftId === draftId) return { latest, submitted: true };
+  }
+  return { latest, submitted: false };
+}
+
 export function considered(work: Active, record: Receipt) {
   return (
     record.dismissed ||
