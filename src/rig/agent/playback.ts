@@ -316,10 +316,14 @@ export function firstSwingAtKeys(
   const point = new THREE.Vector3();
   let peakPx = 0,
     peakMs = 0;
+  let turnPx = 0, turnMs = 0;
   for (const time of times) {
     const ms = Math.round(time * 1000);
     if (ms > duration / 2) break;
     const pose = sample(motion, ms);
+    const withoutTurn = joint.sleeveFollow
+      ? poseMesh(mesh, layer, { ...joint, sleeveFollow: 0 }, pose, motion.leftCorrection)
+      : undefined;
     if (joint.role === 'hair') pose.hairFlow = 0;
     else pose.clothFlow = 0;
     const calm = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
@@ -329,13 +333,23 @@ export function firstSwingAtKeys(
       const x = (w + point.x * h) / 2,
         y = ((1 - point.y) * h) / 2;
       const gap = Math.hypot(x - calm[v * 2], y - calm[v * 2 + 1]);
+      if (withoutTurn) {
+        const difference = Math.hypot(x - withoutTurn[v * 2], y - withoutTurn[v * 2 + 1]);
+        if (difference > turnPx) {
+          turnPx = difference;
+          turnMs = ms;
+        }
+      }
       if (gap > peakPx) {
         peakPx = gap;
         peakMs = ms;
       }
     }
   }
-  return { delayMs: joint.swayDelayMs ?? 0, peakPx, peakMs };
+  return {
+    delayMs: joint.swayDelayMs ?? 0, peakPx, peakMs,
+    ...(joint.sleeveFollow && { sleeveTurnPx: Number(turnPx.toFixed(3)), sleeveTurnMs: turnMs }),
+  };
 }
 
 function composition(

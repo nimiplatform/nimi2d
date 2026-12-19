@@ -103,10 +103,14 @@ export const slot = z
     gain: z.number().min(0).max(1.5).optional(),
     swayDelayMs: z.int().positive().max(maxSwayDelayMs).optional(),
     attachment: value.optional(),
+    sleeveFollow: value.optional(),
   })
   .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage })
   .refine(({ role, coveredEye }) => !coveredEye || role === 'face', { message: coverMessage })
   .refine(({ role, grip }) => !grip || grip.length === gripCount(role), { message: gripMessage })
+  .refine((b) => b.sleeveFollow === undefined || (b.role === 'sleeve' && !b.follow), {
+    message: '只有独立的衣袖可随转身起伏。',
+  })
   .refine((b) => !b.swayDelayMs || supportsSway(b), {
     message: '摆动延后只能用于独立运动的发片、裙摆或衣袖。',
   });
@@ -384,12 +388,17 @@ const lift = (t: number) => windowed(t, 380, 650, 540, 900);
 
 // Only the free material lags behind. Its root, the underlying gesture
 // and the return to the original drawing stay on the author's clock.
+function turnLag(pose: Pose, delay?: number) {
+  return delay && pose.timeMs && pose.swingDrive
+    ? pose.swingDrive.turn * follow(pose.timeMs, turn, 12, delay)
+    : pose.sway;
+}
+
 function swing(pose: Pose, { role, swayDelayMs }: Binding) {
-  const sleeve = role === 'sleeve';
-  if (!swayDelayMs || !pose.timeMs || !pose.swingDrive) return sleeve ? pose.cloth : pose.sway;
-  return sleeve
+  if (role !== 'sleeve') return turnLag(pose, swayDelayMs);
+  return swayDelayMs && pose.timeMs && pose.swingDrive
     ? pose.swingDrive.lift * follow(pose.timeMs, lift, 16, swayDelayMs)
-    : pose.swingDrive.turn * follow(pose.timeMs, turn, 12, swayDelayMs);
+    : pose.cloth;
 }
 
 export function sample(m: Motion, ms: number): Pose {
@@ -787,6 +796,7 @@ export function skeleton(page: Page, structure: Structure) {
 }
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   projectedFace?: Joint;
+  sleeveSpring?: { base: Joint; weight: Float32Array };
   cheek?: (x: number, y: number, yaw: number) => number;
   held?: (pose: Pose) => Float32Array;
   gripReview?: GripReview;
@@ -1086,6 +1096,15 @@ export function poseMesh(
   pose: Pose,
   correction: number,
 ): Float32Array {
+  // Apply only the free cloth after the existing arm, grip and hem solve.
+  if (j.sleeveSpring && j.sleeveFollow && pose.timeMs) {
+    const { base, weight } = j.sleeveSpring;
+    const result = poseMesh(mesh, layer, base, pose, correction);
+    const lag = turnLag(pose, j.swayDelayMs);
+    const drift = lag * (pose.clothFlow ?? 1) * j.sleeveFollow * (j.gain ?? 1) * layer.h * 0.19;
+    for (let i = 0; i < weight.length; i++) result[2 * i] += drift * weight[i];
+    return result;
+  }
   if (j.role === 'stationary') return new Float32Array(mesh.rest);
   if (j.projectedFace) return poseMesh(mesh, layer, j.projectedFace, pose, correction);
   // Consumers transform their result into render or inspection coordinates.

@@ -9,6 +9,7 @@ import { edit, importProject, pack, portable, start, unpack, withoutReview } fro
 import { keepReference, readIllustration, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { hasIdle, idleDuration, idlePose } from './idle';
+import { canFollowTurn } from './sleeve';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
   hasSurface,
@@ -1423,6 +1424,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         settings.follow = follow.value;
         delete settings.cut;
         delete settings.swayDelayMs;
+        delete settings.sleeveFollow;
       } else delete settings.follow;
       commit({ kind: 'bind', layer: l.id, settings });
     };
@@ -1528,6 +1530,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       slider(host, '运动幅度', binding.gain ?? 1, 0, 1.5, 0.05, (n) =>
         commit({ kind: 'bind', layer: l.id, settings: { ...binding, gain: n } }),
       );
+    }
+    if (binding.sleeveFollow || canFollowTurn(current.figure, l.id)) {
+      slider(host, '转身时袖料跟随', binding.sleeveFollow ?? 0, 0, 1, 0.05, (strength) => {
+        const settings = { ...binding };
+        if (strength) settings.sleeveFollow = strength;
+        else delete settings.sleeveFollow;
+        commit({ kind: 'bind', layer: l.id, settings });
+      });
     }
     if (supportsSway(binding)) {
       slider(host, '摆动延后 (ms)', binding.swayDelayMs ?? 0, 0, maxSwayDelayMs, 1, (delay) => {

@@ -55,10 +55,12 @@ import {
 } from './frames';
 import { inspectSeams } from './seams';
 import { bottomCrop } from '../crop';
+import { canFollowTurn } from '../sleeve';
 import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
+import { previewShadow } from './shadow';
 import { previewPaint } from './paint-preview';
 import { canTiltGaze, canYaw, gazeComparison, gazeStudy } from './gaze-study';
 import { recutEye } from './recut-eye';
@@ -120,6 +122,12 @@ function canRecheckEyes(job: Production) {
     !!r.needsFace && !!r.originalEyes && !!r.candidate?.fitted && job.faceInView &&
     !r.waiting && !r.painting && !r.opening && !r.eyesOnly && !r.restoreOnly && !r.editBase && !r.partition
   );
+}
+
+function canSeparateShadow(job: Production) {
+  const r = job.current;
+  return job.canRecoverInk && !r.eyesOnly && !r.restoreOnly && !r.needsFace && !r.partition &&
+    !r.guide && !job.unbound.length && r.candidate?.fitted && job.revealed?.digest === r.candidate.digest;
 }
 
 export function available(job: Production, name: string, choice?: Choice) {
@@ -270,6 +278,7 @@ export function available(job: Production, name: string, choice?: Choice) {
     );
   if (name === 'preview_spill')
     return remaining >= 4 && !r.guide && r.candidate.fitted && job.revealed?.digest === r.candidate.digest;
+  if (name === 'preview_shadow') return remaining >= 4 && !!canSeparateShadow(job);
   if (name === 'patch_layer') return remaining >= 4;
   if (name === 'restore_backdrop') return remaining >= 4 && canRestoreScene(job);
   if (name === 'extract_prop')
@@ -395,6 +404,11 @@ export function plots(figure: Active['figure']) {
     swayDelayMs: Object.fromEntries(
       figure.parts.flatMap(({ layer, joint }) =>
         supportsSway(joint) ? [[layer.id, joint.swayDelayMs ?? 0]] : [],
+      ),
+    ),
+    sleeveFollow: Object.fromEntries(
+      figure.parts.flatMap(({ layer, joint }) =>
+        canFollowTurn(figure, layer.id) || joint.sleeveFollow ? [[layer.id, joint.sleeveFollow ?? 0]] : [],
       ),
     ),
     motion: motionValues(figure.structure.motion),
@@ -1779,7 +1793,7 @@ export function productionTools(
   const adjust = defineTool({
     name: 'adjust_parts',
     description:
-      'Edit named layer uses. Move or resize artwork, change binding or movement gain, repair draw order or darken one layer. x,y are offsets in pixels. widthScale is the local sleeve rebind control. Use only the necessary fields.',
+      'Edit named layer uses. Move or resize artwork, change binding or movement gain, repair draw order or darken one layer. x,y are offsets in pixels. widthScale is the local sleeve rebind control. Use only the necessary fields. Change role only to correct a misidentified part, never to borrow a motion.',
     parameters: obj({
       changes: arr(
         obj({
@@ -1795,12 +1809,17 @@ export function productionTools(
           scaleX: opt(num({ minimum: 0.25, maximum: 3 })),
           scaleY: opt(num({ minimum: 0.25, maximum: 3 })),
           gain: opt(num({ minimum: 0, maximum: 1.5 })),
+          sleeveFollow: opt(num({
+            minimum: 0,
+            maximum: 1,
+            description: 'On a layer listed in sleeveFollow, let free sleeve fabric trail the torso turn independently of raising an arm. Leaves the hand and seam in place. Zero removes this response. Keep its sleeve role and side.',
+          })),
           swayDelayMs: opt(
             int({
               minimum: 0,
               maximum: maxSwayDelayMs,
               description:
-                'Delay the free swing of one layer listed in swayDelayMs. Hair and hems trail the head turn, sleeves trail the arm. Absolute milliseconds, 0 restores normal timing. Keeps the driving gesture and amplitude.',
+                'Delay the free swing of one layer listed in swayDelayMs. Hair and hems trail the turn. A sleeve trails the arm, and with sleeveFollow also the turn. Absolute milliseconds, 0 restores normal timing. Keeps the driving gesture and amplitude.',
             }),
           ),
           widthScale: opt(num({ minimum: 0.7, maximum: 1.5 })),
@@ -1863,6 +1882,10 @@ export function productionTools(
             delete settings.cut;
           }
           if (c.gain !== undefined) settings.gain = c.gain;
+          if (c.sleeveFollow && (settings.role !== 'sleeve' || settings.follow || !canFollowTurn(w.figure, c.id)))
+            throw new ToolProblem('Choose an independent sleeve with loose fabric and an active torso turn. Check sleeveFollow in the current take.');
+          if (settings.role !== 'sleeve' || settings.follow || c.sleeveFollow === 0) delete settings.sleeveFollow;
+          else if (c.sleeveFollow !== undefined) settings.sleeveFollow = c.sleeveFollow;
           if (c.swayDelayMs && !supportsSway(settings))
             throw new ToolProblem(
               'Choose an independently moving hair, skirt or sleeve layer for a delayed swing.',
@@ -1886,6 +1909,7 @@ export function productionTools(
             c.side ||
             c.follow ||
             c.keepBottom !== undefined ||
+            c.sleeveFollow !== undefined ||
             c.swayDelayMs !== undefined ||
             c.gain !== undefined ||
             c.widthScale !== undefined
@@ -1896,6 +1920,8 @@ export function productionTools(
         }
         if (!edits.length) throw new ToolProblem('没有指定部件改动。');
         const next = await revise(w, edits);
+        if (changes.some((c) => c.sleeveFollow && !canFollowTurn(next.figure, c.id)))
+          throw new ToolProblem('This change leaves no free sleeve response. Keep the previous binding or choose another approach.');
         const before = armResponse(w.figure),
           after = armResponse(next.figure);
         for (const side of ['left', 'right'] as const)
@@ -2456,6 +2482,46 @@ export function productionTools(
       }),
   });
   const sampleXY = arr(int({ minimum: 0 }), { minItems: 2, maxItems: 2 });
+  const shadow = defineTool({
+    name: 'preview_shadow',
+    description:
+      'Preview a soft cast shadow baked onto a plain background across one or two original leg, arm or sleeve layers. Not for a solid support, translucent material or highlights. Use remove to clear it when requested, lift to keep shading on a separate translucent layer. Use view_motion area first for a grid. Give [x,y,width,height] enclosing the whole shadow with clear paper inside. In original canvas pixels choose paper [x,y] on empty background, shadow [x,y] inside the shadow and keep one [x,y] on visible solid foreground per layer in the same order. All samples inside the area.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      layers: arr(id, { minItems: 1, maxItems: 2 }),
+      mode: oneOf(['lift', 'remove']),
+      area: arr(int({ minimum: 0 }), { minItems: 4, maxItems: 4 }),
+      paper: sampleXY,
+      shadow: sampleXY,
+      keep: arr(sampleXY, { minItems: 1, maxItems: 2 }),
+      reason,
+    }),
+    execute: ({ take: version, layers, mode, area, paper, shadow, keep, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        job.paintReview = undefined;
+        if (!canSeparateShadow(job) || job.current.candidate?.number !== version ||
+            job.current.maxCalls - job.current.calls < 3)
+          throw new ToolProblem('Inspect the current cut first. This shadow selection is no longer available.');
+        const base = await current();
+        const [x, y, w, h] = area;
+        const { next, sample, ...details } = await previewShadow(base, source, {
+          mode, layers, area: { x, y, w, h },
+          paper: [paper[0], paper[1]],
+          shadow: [shadow[0], shadow[1]],
+          keep: keep.map(([u, v]) => [u, v]),
+        }).catch((e) => {
+          throw new ToolProblem(e instanceof Error ? e.message : '不能分离这片投影，请保留原稿。');
+        });
+        const [layer, alsoChange] = layers;
+        const previewId = offerPatch(api.taskId, layer, base, next, alsoChange);
+        show?.(sample, '投影对照');
+        return {
+          text: { ...details, mode, layer, alsoChange, take: version, previewId, applied: false },
+          sample,
+          preview: 'Check the highlighted region and both backgrounds. Preserve all foreground outlines. Only if improved use keep_patch next with layer as id, previewId and alsoChange when supplied. Otherwise leave the original intact.',
+        };
+      }),
+  });
   const spill = defineTool({
     name: 'preview_spill',
     description:
@@ -2728,6 +2794,7 @@ export function productionTools(
         flexible,
         breeze,
         spill,
+        shadow,
         refineEdges,
         undoEdit,
         restore,

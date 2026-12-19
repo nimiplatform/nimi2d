@@ -202,6 +202,30 @@ test('the moving surfaces of each shared grip stay together between baked keys',
   }
 });
 
+test('a local ripple adds sleeve keys without changing the hand, wrist, support or held object', () => {
+  for (const [history, hands] of [[base, pairs], [supported, [pairs[0]]]] as const) {
+    const clothing: Edit[] = [
+      ...history,
+      bind('p2', { role: 'sleeve' }),
+      { kind: 'motion', motion: { ...defaultMotion, arm: 0.25 } },
+    ];
+    const grip = gripBinding(build(clothing), 'p4', hands);
+    const prior = [...clothing, bind('p4', grip)];
+    const before = build(prior), after = build([...prior, bind('p2', { role: 'sleeve', sleeveFollow: 1 })]);
+    assert.equal(gripReview(before, 'p4')?.issue, undefined);
+    assert.equal(gripReview(after, 'p4')?.issue, undefined);
+    assert.deepEqual(gripKeys(after), gripKeys(before));
+    const wrist = grip.grip![0].wrist;
+    const a = samplePoint(after, 'p2', wrist), b = samplePoint(after, 'p5', wrist);
+    assert.notDeepEqual(pose(before, 'p2', 562), pose(after, 'p2', 562));
+    for (const t of [0, 562, 1120, 1450, 2240, 3200]) {
+      assert.ok(gap(a(t), b(t)) < 0.001);
+      for (const id of ['p3', 'p4', 'p5', 'p6', 'p7'])
+        assert.deepEqual(pose(after, id, t), pose(before, id, t));
+    }
+  }
+});
+
 test('a short planted forearm uses the motion of the whole limb without whipping the fingertips', () => {
   const art = {
     ...page,

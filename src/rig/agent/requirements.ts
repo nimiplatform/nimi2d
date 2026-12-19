@@ -37,6 +37,7 @@ const curves = {
   睁眼: ['openEyes'],
   发梢: ['hairFlow', 'drag'],
   衣摆: ['clothFlow', 'drag'],
+  衣袖: ['clothFlow', 'drag'],
   摆臂: ['arm', 'leftInward', 'rightInward'],
   张口: ['mouth', 'singleOpening', 'preserveLipShape', 'reduceLipOverlap'],
   待机: ['breath', 'idleBlink', 'closedAtRest', 'openEyes'],
@@ -55,7 +56,7 @@ function requirements(intent: string) {
   for (const clause of intent.normalize('NFKC').split(/[,;。!?、\n]|\.(?!\d)/)) {
     const text = clause.replace(/\s+/g, '').toLowerCase();
     if (!text) continue;
-    const lock = /^请?锁定(转头|注视|眨眼|睁眼|发梢|衣摆|摆臂|张口|待机|呼吸)(?:曲线|轨道)$/.exec(text);
+    const lock = /^请?锁定(转头|注视|眨眼|睁眼|发梢|衣摆|衣袖|摆臂|张口|待机|呼吸)(?:曲线|轨道)$/.exec(text);
     if (lock) {
       locks.add(lock[1] as Curve);
       continue;
@@ -107,13 +108,16 @@ export function requirementSummary(intent: string) {
   ];
 }
 
-// Per-layer timing belongs to the binding. Keep it in the production
-// receipt only for the curves the author locked, including zero delay.
+// Capture each layer's timing and turn response only for locked curves.
 export const lockedMotion = motion.safeExtend({
   sway: z
     .record(
       z.string().regex(/^p\d+$/),
-      z.tuple([z.enum(['hair', 'sleeve', 'skirt']), z.int().min(0).max(maxSwayDelayMs)]),
+      z.tuple([
+        z.enum(['hair', 'sleeve', 'skirt']),
+        z.int().min(0).max(maxSwayDelayMs),
+        z.number().positive().max(1).optional(),
+      ]),
     )
     .optional(),
 });
@@ -125,12 +129,14 @@ export function lockSnapshot(
 ): LockedMotion | undefined {
   const { locks } = requirements(intent);
   if (!take || !locks.size) return;
-  if (!locks.has('发梢') && !locks.has('衣摆')) return take.motion;
+  if (!locks.has('发梢') && !locks.has('衣摆') && !locks.has('衣袖')) return take.motion;
   const sway: NonNullable<LockedMotion['sway']> = {};
   for (const [id, binding] of take.bindings) {
     if (!supportsSway(binding)) continue;
     const { role } = binding;
-    if (locks.has(role === 'hair' ? '发梢' : '衣摆')) sway[id] = [role, binding.swayDelayMs ?? 0];
+    if (!locks.has(role === 'hair' ? '发梢' : '衣摆') && !(role === 'sleeve' && locks.has('衣袖'))) continue;
+    sway[id] = [role, binding.swayDelayMs ?? 0];
+    if (binding.sleeveFollow) sway[id][2] = binding.sleeveFollow;
   }
   return { ...take.motion, sway };
 }
@@ -141,15 +147,16 @@ export function changedLock(intent: string, baseline?: LockedMotion, motion?: Lo
     const a = motionValues(baseline),
       b = motionValues(motion);
     if (curves[name].some((key) => a[key] !== b[key])) return name + '曲线已锁定，请保留原有设置。';
-    if (name !== '发梢' && name !== '衣摆') continue;
+    if (name !== '发梢' && name !== '衣摆' && name !== '衣袖') continue;
     if (!baseline.sway || !motion.sway) return name + '曲线缺少图层时序记录，请手动核对。';
     for (const id of new Set([...Object.keys(baseline.sway), ...Object.keys(motion.sway)])) {
       const before = baseline.sway[id],
         after = motion.sway[id];
       const curve = (before ?? after)[0] === 'hair' ? '发梢' : '衣摆';
-      if (name !== curve) continue;
+      if (name === '衣袖' ? before?.[0] !== 'sleeve' && after?.[0] !== 'sleeve' : name !== curve) continue;
       if (before?.[0] !== after?.[0] || before?.[1] !== after?.[1])
         return name + '曲线已锁定，请保留原有的摆动时序。';
+      if (before?.[2] !== after?.[2]) return name + '曲线已锁定，请保留原有的袖料跟随。';
     }
   }
 }

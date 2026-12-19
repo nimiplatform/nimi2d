@@ -9,6 +9,7 @@ import { appendIdle, hasIdle, idlePose, idleShapes } from './idle';
 import { extendMesh } from './extend-mesh';
 import { mountFlexible } from './flexible';
 import { mountBreeze } from './breeze';
+import { sleeveWeightsForTurn } from './sleeve';
 import { mountGrips } from './grip';
 import { articulateJaw, matchLipPaint, partLips } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
@@ -368,6 +369,23 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   }
   for (const part of parts)
     if (part.joint.breeze) mountBreeze({ parts, structure, issues }, part, part.joint.breeze);
+  for (const part of parts) {
+    const { layer, mesh, joint } = part;
+    if (!joint.sleeveFollow) continue;
+    const weight = sleeveWeightsForTurn(parts, part, page.w);
+    if (!weight.some(Boolean)) {
+      issues.push('「' + layer.name + '」没有能独立起伏的布料。');
+      continue;
+    }
+    const { motion } = structure;
+    joint.sleeveSpring = { base: { ...joint }, weight };
+    if (bakePart(part, motion).some((ms) =>
+      folded(mesh, poseMesh(mesh, layer, joint, sample(motion, ms), motion.leftCorrection)),
+    )) {
+      delete joint.sleeveSpring;
+      issues.push('「' + layer.name + '」随转身起伏时会翻折，请减小跟随幅度。');
+    }
+  }
   // A lens is one surface in the delivery mesh. Clip the pupil and
   // highlights against the sclera before warping that surface.
   const merged = new Set<Part>();
@@ -789,7 +807,11 @@ export function gripKeys({ parts, structure }: Figure) {
   }
   const keys = new Map<string, number[]>();
   for (const ids of groups) {
-    const times = parts.filter((p) => ids.has(p.layer.id)).flatMap((p) => bakePart(p, structure.motion));
+    // A loose fold needs extra keys only on its own sleeve. Keep the
+    // original shared trajectory of the wrist, hand and held item.
+    const times = parts
+      .filter((p) => ids.has(p.layer.id))
+      .flatMap((p) => bakePart(p.joint.sleeveSpring ? { ...p, joint: p.joint.sleeveSpring.base } : p, structure.motion));
     const shared = [...new Set(times)].sort((a, b) => a - b);
     for (const id of ids) keys.set(id, shared);
   }
@@ -821,15 +843,18 @@ export function bakeSurface(
   part: Part,
   f: SurfaceSource,
   z: number,
-  times = bakePart(part, f.structure.motion),
+  keys?: number[],
 ) {
   const motion = f.structure.motion;
-  // Keep the approved piecewise-linear track. New wind keys must add
+  // Keep the approved piecewise-linear track. New keys must add
   // just the loose material's displacement, including at the two ends.
-  const calm = part.joint.breeze
-    ? { ...part, joint: { ...part.joint, breeze: undefined, held: undefined } }
-    : undefined;
-  const prior = calm && bakePart(calm, motion);
+  const calm = part.joint.sleeveSpring
+    ? { ...part, joint: part.joint.sleeveSpring.base }
+    : part.joint.breeze
+      ? { ...part, joint: { ...part.joint, breeze: undefined, held: undefined } }
+      : undefined;
+  const prior = calm && (keys ?? bakePart(calm, motion));
+  let times = !calm && keys ? keys : bakePart(part, motion);
   if (prior) times = [...new Set([...times, ...prior])].sort((a, b) => a - b);
   const mesh = makeMesh(part, f, z);
   const geometry = mesh.geometry;

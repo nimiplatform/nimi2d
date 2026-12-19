@@ -375,6 +375,33 @@ test('a local delay keeps the author’s tint, other timings and motion through 
   assert.deepEqual(at(cleared, 'p4'), at(author, 'p4'));
 });
 
+test('changing a bound sleeve keeps its lost side and turn response in the same author decision', async () => {
+  const garment = { role: 'sleeve', side: 'right', sleeveFollow: 0.5 } as const;
+  const base = await revise(await drawing(), [bind('p2', garment)]);
+  const reassigned = await revise(draft(base), [bind('p2', { role: 'skirt' })]);
+  const proposal = propose(base, reassigned, base);
+  assert.equal(proposal.choices.length, 1);
+  const [choice] = proposal.choices;
+  assert.equal(choice.rebind, true);
+  assert.match(choice.current, /衣袖.*右侧.*50%/);
+  assert.match(choice.proposed, /裙摆.*默认.*关闭/);
+  assert.equal(await applyChoices(base, reassigned, base, []), base);
+  const accepted = await reopen(await applyChoices(base, reassigned, base, [choice.id]));
+  assert.deepEqual(accepted.figure.structure.bindings.get('p2'), { role: 'skirt' });
+  const tuned = await revise(base, [bind('p2', { ...garment, sleeveFollow: 0.8 })]);
+  assert.equal(propose(base, reassigned, tuned).choices[0].conflict, true);
+  const changed = await revise(draft(base), [bind('p2', { ...garment, sleeveFollow: 0.7 })]);
+  const stale = propose(base, changed, accepted).choices[0];
+  assert.ok(stale.conflict && stale.blocked);
+  await assert.rejects(applyChoices(base, changed, accepted, [stale.id]), /绑定/);
+  const keepFace = await revise(base, [motion(base, { openEyes: 0.7 })]);
+  const [independent] = propose(base, changed, keepFace).choices;
+  assert.equal(independent.conflict, false);
+  const applied = await reopen(await applyChoices(base, changed, keepFace, [independent.id]));
+  assert.equal(applied.figure.structure.motion.openEyes, 0.7);
+  assert.deepEqual(applied.figure.structure.bindings.get('p2'), { ...garment, sleeveFollow: 0.7 });
+});
+
 test('a parent or role change cannot leave a delay on a layer that no longer swings', async () => {
   const base = await revise(await drawing(), [bind('p4', { role: 'skirt' })]);
   const delay = bind('p4', { role: 'skirt', swayDelayMs: 100 });

@@ -1221,6 +1221,33 @@ test('a proposed repair cannot pass off its own claims as confirmed progress', a
   assert.equal(available(job, 'patch_layer'), false);
 });
 
+test('a soft shadow requires a reviewed cut, the original image and time for the artist to inspect the result', async () => {
+  const { job, choice, submits } = await session();
+  const original = await candidate();
+  await job.checkpoint({ ...original, doc: { ...original.doc, kind: 'psd' } }, true);
+  const saved = job.current.candidate!;
+  await job.update({ calls: job.current.maxCalls - 4 });
+  assert.equal(available(job, 'preview_shadow'), false);
+  job.revealed = { digest: saved.digest, masks: new Map(), areas: [] };
+  assert.equal(available(job, 'preview_shadow'), true);
+  const request = {
+    mode: 'lift', layers: ['p1'], area: [0, 0, 40, 50],
+    paper: [1, 2], shadow: [9, 18], keep: [[23, 26]], reason: '核对软影是否和袖口相连',
+  };
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'preview_shadow'), false);
+  assert.equal((await invoke(job, choice, 1, 'preview_shadow', { ...request, take: saved.number - 1 })).isError, true);
+  await job.update({ calls: 2, restoreOnly: true });
+  assert.equal(available(job, 'preview_shadow'), false);
+  assert.equal((await invoke(job, choice, 2, 'preview_shadow', { ...request, take: saved.number })).isError, true);
+  await job.update({ restoreOnly: undefined });
+  job.canRecoverInk = false;
+  assert.equal(available(job, 'preview_shadow'), false);
+  assert.deepEqual(job.current.candidate, saved);
+  assert.equal(job.paintReview, undefined);
+  assert.deepEqual(submits, []);
+});
+
 test('a sampled edge requires the observed cut and a full preview, acceptance and review budget', async () => {
   const { job, choice, submits } = await session();
   await job.checkpoint(await candidate(), true);

@@ -92,6 +92,27 @@ test('locked timing follows the individual layer and driver, including an initia
   assert.match(changedLock(cloth, b, snapshot(cloth))!, /衣摆曲线已锁定/);
   assert.match(readyIssues(cloth, b, { motion: defaultMotion }).join(), /缺少/);
 });
+test('a cloth lock protects turn response on each sleeve without locking the face', () => {
+  const brief = '锁定衣摆曲线。';
+  const snapshot = (sleeveFollow: number) => lockSnapshot(brief, {
+    motion: defaultMotion, bindings: new Map([['p0', { role: 'sleeve', sleeveFollow }]]),
+  })!;
+  const baseline = snapshot(0.6);
+  assert.match(changedLock(brief, baseline, snapshot(0.8))!, /袖料跟随/);
+  const locked = '锁定衣袖曲线';
+  const sleeves = lockSnapshot(locked, {
+    motion: defaultMotion,
+    bindings: new Map([
+      ['p0', { role: 'sleeve', sleeveFollow: 0.6 }],
+      ['p1', { role: 'skirt' }],
+    ]),
+  })!;
+  assert.deepEqual(Object.keys(sleeves.sway!), ['p0']);
+  assert.match(changedLock(locked, sleeves, snapshot(0))!, /袖料跟随/);
+  assert.match(changedLock(brief, baseline, snapshot(0))!, /袖料跟随/);
+  assert.equal(changedLock(brief, baseline, { ...baseline, gaze: 0.2 }), undefined);
+});
+
 test('an idle blink is separate from the listening blink and honours resting-eye choices', () => {
   const a = defaultMotion;
   for (const change of [{ breath: 0.75 }, { idleBlink: true }, { openEyes: 0.85 }]) {

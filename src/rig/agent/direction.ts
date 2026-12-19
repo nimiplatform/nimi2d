@@ -81,11 +81,12 @@ export function directionContext(work: Active) {
         if (op.kind === 'bind' || op.kind === 'redraw') {
           const old = bindings.get(op.layer);
           if (old) {
-            for (const field of ['gain', 'width', 'attachment', 'follow', 'breeze', 'swayDelayMs'] as const) {
+            for (const field of ['gain', 'width', 'attachment', 'follow', 'breeze', 'swayDelayMs', 'sleeveFollow'] as const) {
               const a = old[field],
                 b = op.settings[field];
               if (JSON.stringify(a) === JSON.stringify(b)) continue;
-              const fallback = field === 'swayDelayMs' ? 0 : field === 'follow' || field === 'breeze' ? null : 1;
+              const fallback = field === 'swayDelayMs' || field === 'sleeveFollow'
+                ? 0 : field === 'follow' || field === 'breeze' ? null : 1;
               adjustments.push({ layer: op.layer, field, before: a ?? fallback, after: b ?? fallback });
             }
           }

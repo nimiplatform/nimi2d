@@ -7,6 +7,7 @@ import {
   gripFor,
   operations,
   roles,
+  supportsSide,
   supportsSway,
   type Binding,
   type Edit,
@@ -23,6 +24,7 @@ export type Choice = {
   current: string;
   proposed: string;
   conflict: boolean;
+  rebind?: true;
   blocked?: string;
 };
 
@@ -54,6 +56,7 @@ const labels: Record<string, string> = {
   breath: '待机呼吸',
   gain: '运动幅度',
   swayDelayMs: '摆动延后',
+  sleeveFollow: '转身时的袖料跟随',
   width: '宽度',
   attachment: '肩袖贴合',
   pivot: '转动中心',
@@ -92,6 +95,7 @@ function display(v: unknown, key: string): string {
 
 function bindingLabel(b: Binding, key: keyof Binding, name: (id: string) => string) {
   if (key === 'swayDelayMs' && !b.swayDelayMs) return '不延后';
+  if (key === 'sleeveFollow') return b.sleeveFollow ? Math.round(b.sleeveFollow * 100) + '%' : '关闭';
   if (key === 'breeze') {
     const wind = b.breeze;
     if (!wind) return '无';
@@ -351,6 +355,14 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     // that timing change with the binding, including a late author edit.
     if (primary && (changed.includes('swayDelayMs') || (now?.swayDelayMs && !supportsSway(target))))
       connection.push('swayDelayMs');
+    // A change of anatomy can invalidate the former side and independent
+    // cloth motion. Never offer half of that reassignment as a valid edit.
+    if (changed.includes('role')) {
+      if (changed.includes('side') || (now?.side && !supportsSide(target.role))) connection.push('side');
+      if (changed.includes('cut') || (now?.cut && !['arm', 'sleeve'].includes(target.role))) connection.push('cut');
+    }
+    if (primary && (changed.includes('sleeveFollow') || (now?.sleeveFollow && (target.role !== 'sleeve' || target.follow))))
+      connection.push('sleeveFollow');
     for (const k of changed) {
       // A switch from following one hand to several pins is one choice.
       const linked = connection.includes(k);
@@ -359,7 +371,8 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       if (now && fields.every((key) => same(now[key], target[key]))) continue;
       const differs = (u: Binding) =>
         fields.some((key) => !same(u[key], before[key])) ||
-        (k === 'swayDelayMs' && (u.role !== before.role || u.follow !== before.follow));
+        ((k === 'swayDelayMs' || k === 'sleeveFollow' || k === 'side') &&
+          (u.role !== before.role || u.follow !== before.follow));
       const refs =
         k === 'coveredEye' && target.coveredEye?.layer
           ? [target.coveredEye.layer]
@@ -380,18 +393,24 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         authored.some(
           (op) => (op.kind === 'bind' || op.kind === 'redraw') && op.layer === id && differs(op.settings),
         );
-      const retimed = linked && fields.includes('swayDelayMs');
-      const describe = (binding: Binding) =>
-        bindingLabel(binding, k, name) + (retimed ? ' · ' + bindingLabel(binding, 'swayDelayMs', name) : '');
+      const included = fields.filter(key => key !== k && ['side', 'swayDelayMs', 'cut', 'sleeveFollow'].includes(key));
+      const describe = (binding: Binding) => [k, ...included].map(key => bindingLabel(binding, key, name)).join(' · ');
       const label = k === 'grip' && target.role === 'stationary' ? '支撑' : labels[k];
       if (
         take({
           id: id + '.' + k,
-          label: name(id) + ' · ' + label + (retimed ? '与摆动延后' : ''),
+          label: name(id) + ' · ' + [label, ...included.map(key => labels[key])].join('与'),
           before: describe(before),
           current: now ? describe(now) : '图层已移除',
           proposed: describe(target),
           conflict,
+          ...(linked && now && now.role !== 'fixed' && now.role !== target.role && { rebind: true as const }),
+          ...(k === 'side' && target.side && now && !supportsSide(now.role) && {
+            blocked: '当前部位不能单独设定左右侧，请先核对绑定。',
+          }),
+          ...(k === 'sleeveFollow' && now && (now.role !== 'sleeve' || now.follow) && {
+            blocked: '当前部位已不是独立衣袖，请先核对绑定。',
+          }),
           ...(k === 'swayDelayMs' && now && !supportsSway(now) && {
             blocked: '这个图层的绑定已改变，无法单独延后摆动。',
           }),

@@ -205,7 +205,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const fields = el('changeList');
     fields.replaceChildren();
     items = propose(base, take, work).choices;
-    const conflicts = items.filter((c) => c.conflict || c.blocked).length;
+    const conflicts = items.filter((c) => c.conflict || c.blocked || c.rebind).length;
     el('changeTitle').textContent = conflicts ? conflicts + ' 处需要你决定' : '选择改动 · ' + items.length;
     panel.open = !!conflicts || !!suggestion.expanded;
     panel.ontoggle = () => {
@@ -220,12 +220,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
       check.checked =
         !c.blocked &&
         !suggestion.skipped.has(c.id) &&
-        (!c.conflict || suggestion.confirmed.get(c.id) === work.figure);
+        (!(c.conflict || c.rebind) || suggestion.confirmed.get(c.id) === work.figure);
       check.disabled = !!c.blocked;
       check.onchange = () => {
         if (check.checked) suggestion.skipped.delete(c.id);
         else suggestion.skipped.add(c.id);
-        if (check.checked && c.conflict) suggestion.confirmed.set(c.id, work.figure);
+        if (check.checked && (c.conflict || c.rebind)) suggestion.confirmed.set(c.id, work.figure);
         else suggestion.confirmed.delete(c.id);
         editor.reviewEdited();
         controls();
@@ -233,9 +233,9 @@ export function feedback(root: HTMLElement, editor: Editor) {
       const copy = document.createElement('span');
       copy.textContent = c.label;
       const detail = document.createElement('small');
-      detail.textContent =
-        c.blocked || (c.conflict ? '保留你的修改，勾选可替换。' : '') + c.current + ' → ' + c.proposed;
-      if (c.blocked || c.conflict) detail.className = 'warn';
+      const impact = c.rebind ? '会改变这个部位以后的动作。' : c.conflict ? '保留你的修改，勾选可替换。' : '';
+      detail.textContent = c.blocked || impact + c.current + ' → ' + c.proposed;
+      if (c.blocked || impact) detail.className = 'warn';
       copy.append(detail);
       row.append(check, copy);
       fields.append(row);
