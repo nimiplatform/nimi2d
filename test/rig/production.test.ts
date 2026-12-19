@@ -556,6 +556,31 @@ test('a proposed repair cannot pass off its own claims as confirmed progress', a
   assert.equal(available(job, 'patch_layer'), false);
 });
 
+test('a sampled edge requires the observed cut and a full preview, acceptance and review budget', async () => {
+  const { job, choice, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  job.unbound = [];
+  const base = job.current.candidate!;
+  assert.equal(available(job, 'preview_spill'), false);
+  job.revealed = { digest: base.digest, masks: new Map(), areas: [] };
+  await job.update({ calls: job.current.maxCalls - 4 });
+  assert.ok(available(job, 'preview_spill'));
+  const request = {
+    id: 'p1', area: [2, 3, 11, 14], keep: [3, 4], remove: [11, 10], reason: '核对袖口的底色',
+  };
+  const stale = await invoke(job, choice, 1, 'preview_spill', { ...request, take: base.number + 1 });
+  assert.ok(stale.isError);
+  await job.update({ restoreOnly: true });
+  assert.equal(available(job, 'preview_spill'), false);
+  const denied = await invoke(job, choice, 2, 'preview_spill', { ...request, take: base.number });
+  assert.ok(denied.isError);
+  await job.update({ restoreOnly: undefined, calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'preview_spill'), false);
+  assert.equal(job.paintReview, undefined);
+  assert.deepEqual(job.current.candidate, base);
+  assert.deepEqual(submits, []);
+});
+
 test('a new scene piece needs the observed cut, clearance to edit it and a chance to review it', async () => {
   const { job, choice, submits } = await session();
   await job.checkpoint(await candidate(), true);

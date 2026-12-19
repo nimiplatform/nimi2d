@@ -1,8 +1,9 @@
 import { canvas, pixels } from '../artwork';
 import { extractSubject } from '../foreground';
+import { fit, spillMarks, type Spill } from './spill';
 import { revise, type Active } from '../project';
 import { paintEdit } from '../redraw';
-import { restPose, poseMesh, type Layer, type Redraw } from '../rig';
+import { restPose, poseMesh, hasSurface, type Box, type Layer, type Redraw } from '../rig';
 import { rasterize, sleeveSeamRows } from '../seam';
 import { Stage, type Figure } from '../stage';
 
@@ -46,22 +47,6 @@ function exterior(ink: Uint8ClampedArray, w: number) {
   };
   for (let i = 0; i < n; i++) if (depth[i] === 1) around(i, second);
   return depth;
-}
-
-// Estimate signed coverage along the local paper-to-ink colour line.
-// Sharpening can push a boundary sample beyond the paper (negative alpha).
-function fit(data: Uint8ClampedArray, p: number, donor: number, paper: number[]) {
-  const i = p * 4,
-    j = donor * 4;
-  const r = data[j] - paper[0],
-    g = data[j + 1] - paper[1],
-    b = data[j + 2] - paper[2];
-  const u = data[i] - paper[0],
-    v = data[i + 1] - paper[1],
-    t = data[i + 2] - paper[2];
-  const alpha = (r * u + g * v + b * t) / (r * r + g * g + b * b);
-  const error = Math.max(Math.abs(u - alpha * r), Math.abs(v - alpha * g), Math.abs(t - alpha * b));
-  return { alpha, error };
 }
 
 function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
@@ -150,7 +135,7 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array) {
   return result;
 }
 
-function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
+function select(work: Active, source: HTMLCanvasElement, layers?: string[], spill?: Spill) {
   const {
     parts,
     page: { w, h },
@@ -189,20 +174,18 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
       1,
     );
   }
-  const subject = extractSubject(original, { regions: owner });
-  if (!subject?.paper) return { reason: '没有可确认的原画底色，已保留现有透明度。', selections: [] };
-  const { background, tolerance } = subject.paper;
-  const marks = fringe(original, subject, owner);
+  const subject = spill ? undefined : extractSubject(original, { regions: owner });
+  const sampled =
+    spill && spillMarks(original, owner, parts.findIndex((p) => p.layer.id === layers?.[0]) + 1, spill);
+  const paper = sampled?.paper ?? subject?.paper;
+  if (!paper) return { reason: '没有可确认的原画底色，已保留现有透明度。', selections: [] };
+  const { background, tolerance } = paper;
+  const marks = sampled?.marks ?? fringe(original, subject!, owner);
   const selections: Selection[] = [];
   for (const [index, part] of parts.entries()) {
     const { layer, map, joint } = part,
       { id, name } = layer;
-    if (
-      (layers && !layers.includes(id)) ||
-      part.lens ||
-      ['eye', 'white', 'iris', 'light', 'lash', 'blink', 'lips', 'mouth'].includes(joint.role)
-    )
-      continue;
+    if ((layers && !layers.includes(id)) || part.lens || !hasSurface(joint.role)) continue;
     const basis = originals.get(id);
     if (
       !basis ||
@@ -226,7 +209,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
       bottom = 0;
     // Keep the artist's raw texture and any later tint. Reusing an old
     // donor colour beside a hand-painted contour would introduce a seam.
-    const unchanged = (p: number) => {
+    const unchanged = (p: number, sample = false) => {
       const x = p % w,
         y = Math.floor(p / w);
       if (x < basis.x || y < basis.y || x >= basis.x + basis.w || y >= basis.y + basis.h) return false;
@@ -236,7 +219,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
       const i = local(layer, p) * 4,
         j = local(basis, p) * 4;
       const alpha = current[i + 3] / 255;
-      if (alpha < 0.5 || current[i + 3] !== saved[j + 3]) return false;
+      if (alpha < 0.5 || current[i + 3] !== saved[j + 3] || (sample && alpha !== 1)) return false;
       for (let c = 0; c < 3; c++) {
         const composed = current[i + c] * alpha + background(p, c) * (1 - alpha);
         if (
@@ -252,7 +235,7 @@ function select(work: Active, source: HTMLCanvasElement, layers?: string[]) {
       if (owner[p] !== index + 1 || blocked[p] || blocked[mark.donor]) continue;
       const x = p % w,
         y = Math.floor(p / w);
-      if (pinned?.has(y - layer.y) || !unchanged(p) || !unchanged(mark.donor)) continue;
+      if (pinned?.has(y - layer.y) || !unchanged(p) || !unchanged(mark.donor, !!spill)) continue;
       list.push({ pixel: p, texel: local(layer, p), ...mark });
       left = Math.min(left, x);
       right = Math.max(right, x + 1);
@@ -311,7 +294,7 @@ function detail(marks: Mark[], w: number) {
   return [best.x / best.n, best.y / best.n];
 }
 
-async function compare(before: Figure, after: Figure, selections: Selection[]) {
+async function compare(before: Figure, after: Figure, selections: Selection[], area?: Box) {
   const sheet = canvas(1152, 40 + 254 * selections.length),
     g = sheet.getContext('2d')!;
   // Reuse exactly these samples in the author's resizable comparison.
@@ -331,7 +314,10 @@ async function compare(before: Figure, after: Figure, selections: Selection[]) {
       stage.draw(restPose(figure.structure.motion));
       const { w, h } = figure.page;
       for (const [row, { marks, info }] of selections.entries()) {
-        const [x, y] = detail(marks, w);
+        const [x, y] = area ? [area.x + area.w / 2, area.y + area.h / 2] : detail(marks, w);
+        const scale = area ? Math.min(286 / area.w, 218 / area.h) : 2;
+        const dx = 143 / scale,
+          dy = 109 / scale;
         const top = 40 + row * 254;
         for (const [k, color] of ['#18212a', '#f3ece4'].entries()) {
           const left = 288 * (2 * k + index);
@@ -341,17 +327,17 @@ async function compare(before: Figure, after: Figure, selections: Selection[]) {
           g.fillRect(...destination);
           g.drawImage(
             surface,
-            ((x - 71.5) * surface.width) / w,
-            ((y - 54.5) * surface.height) / h,
-            (143 * surface.width) / w,
-            (109 * surface.height) / h,
+            ((x - dx) * surface.width) / w,
+            ((y - dy) * surface.height) / h,
+            (2 * dx * surface.width) / w,
+            (2 * dy * surface.height) / h,
             ...destination,
           );
         }
         if (!index) {
           g.fillStyle = '#f5f5f7';
           g.fillText(
-            info.id + ' · ' + info.name + '（局部） · 全层候选 ' + info.pixels + ' 像素',
+            info.name + (area ? ' · 框选内调整 ' : '（局部） · 全层候选 ') + info.pixels + ' 像素',
             576,
             top + 242,
             1110,
@@ -367,15 +353,31 @@ async function compare(before: Figure, after: Figure, selections: Selection[]) {
   return { sample: new Uint8Array(await blob.arrayBuffer()), panels };
 }
 
-export async function previewFringe(work: Active, source: HTMLCanvasElement, layers: string[]) {
+export async function previewSpill(work: Active, source: HTMLCanvasElement, id: string, request: Spill) {
+  const result = await previewFringe(work, source, [id], request);
+  return { ...result, count: result.layers[0].pixels };
+}
+
+export async function previewFringe(
+  work: Active,
+  source: HTMLCanvasElement,
+  layers: string[],
+  spill?: Spill,
+) {
+  if (spill && layers.length !== 1) throw new Error('去底色时请只选择一个图层。');
   if (!layers.length || layers.length > 4) throw new Error('一次请选择 1 至 4 个图层查看亮边对照。');
-  const { selections, original, reason } = select(work, source, layers);
+  const { selections, original, reason } = select(work, source, layers, spill);
   if (!original) throw new Error(reason);
   const edits: Redraw[] = [],
     ordered: Selection[] = [];
   for (const id of layers) {
     const selected = selections.find((s) => s.info.id === id);
-    if (!selected) throw new Error(id + ' 没有可确认且未改动的外缘亮晕，请检查选择或保留原样。');
+    if (!selected)
+      throw new Error(
+        spill
+          ? '没找到连着背景的混色。请确认前景是未改动的实色，或换一处背景取样。'
+          : id + ' 没有可确认且未改动的外缘亮晕，请检查选择或保留原样。',
+      );
     const {
       part: { layer },
       marks,
@@ -394,6 +396,10 @@ export async function previewFringe(work: Active, source: HTMLCanvasElement, lay
   }
   const next = await revise(work, edits);
   if (!sameGeometry(work.figure, next.figure)) throw new Error('这些亮边会影响网格或接缝，请改选其他图层。');
-  const { sample, panels } = await compare(work.figure, next.figure, ordered);
+  if (spill) {
+    const issue = next.figure.issues.find((note) => !work.figure.issues.includes(note));
+    if (issue) throw new Error(issue);
+  }
+  const { sample, panels } = await compare(work.figure, next.figure, ordered, spill?.area);
   return { sample, layers: ordered.map((s) => s.info), edits, panels, next };
 }

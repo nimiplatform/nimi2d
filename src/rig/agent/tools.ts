@@ -39,7 +39,7 @@ import { inspectSeams } from './seams';
 import { bottomCrop } from '../crop';
 import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
-import { inspectFringe, previewFringe } from './fringe';
+import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
 import { irisChoices } from './iris-choices';
 import { trailSites, repairTrail } from './trail';
@@ -175,6 +175,8 @@ export function available(job: Production, name: string, choice?: Choice) {
       job.revealed?.digest === r.candidate.digest &&
       !!job.revealed?.masks.size
     );
+  if (name === 'preview_spill')
+    return remaining >= 4 && !r.guide && r.candidate.fitted && job.revealed?.digest === r.candidate.digest;
   if (name === 'patch_layer') return remaining >= 4;
   if (name === 'extract_prop')
     return remaining >= 4 && r.candidate.fitted && job.canExtractProp &&
@@ -1509,6 +1511,63 @@ export function productionTools(
         return save(next);
       }),
   });
+  const sampleXY = arr(int({ minimum: 0 }), { minItems: 2, maxItems: 2 });
+  const spill = defineTool({
+    name: 'preview_spill',
+    description:
+      'Preview removing stray background color from the outer edge of ONE cut layer. Choose a small area [x,y,width,height] in original canvas pixels. Within it sample keep [x,y] on solid visible material of this layer and remove [x,y] on adjacent empty background or a trapped remnant matching that background. Include clear background inside the area. Protect highlights and pale strokes. Inspect both dark and light previews before keep_patch.',
+    parameters: obj({
+      take: int({ minimum: 1 }),
+      id,
+      area: arr(int({ minimum: 0 }), { minItems: 4, maxItems: 4 }),
+      keep: sampleXY,
+      remove: sampleXY,
+      reason,
+    }),
+    execute: ({ take: version, id, area, keep, remove, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        job.paintReview = undefined;
+        const r = job.current;
+        if (
+          !r.candidate?.fitted ||
+          r.candidate.number !== version ||
+          r.restoreOnly ||
+          r.eyesOnly ||
+          r.needsFace ||
+          job.revealed?.digest !== r.candidate.digest
+        )
+          throw new ToolProblem('Inspect the current cut and motion before selecting edge paint.');
+        const base = await current();
+        const [x, y, w, h] = area;
+        const { next, sample, count } = await previewSpill(base, source, id, {
+          area: { x, y, w, h },
+          keep: [keep[0], keep[1]],
+          remove: [remove[0], remove[1]],
+        }).catch((error) => {
+          throw new ToolProblem(error instanceof Error ? error.message : '请重选边缘和底色。');
+        });
+        const previewId = offerPatch(api.taskId, id, base, next);
+        show?.(sample, '去底色对照');
+        return {
+          text: {
+            take: version,
+            layer: id,
+            previewId,
+            applied: false,
+            area,
+            keep,
+            remove,
+            pixels: count,
+            columns: ['dark current', 'dark proposed', 'light current', 'light proposed'],
+          },
+          sample,
+          preview:
+            previewId === undefined
+              ? 'No steps left to accept and recheck. The existing take is unchanged.'
+              : 'Use keep_patch with this layer and previewId next only if both backgrounds improve without lost strands or glints. Otherwise discard this cut.',
+        };
+      }),
+  });
   const refineEdges = defineTool({
     name: 'refine_edges',
     description:
@@ -1716,6 +1775,7 @@ export function productionTools(
         recover,
         keep,
         hold,
+        spill,
         refineEdges,
         undoEdit,
         restore,
