@@ -33,6 +33,7 @@ import {
   decide,
   remaining,
   preview,
+  proposedBlink,
   conflict,
   blinkIssue,
   projectSchema,
@@ -199,7 +200,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
-  let compared: Suggestion | undefined;
+  let compared: { item: Suggestion; split: boolean } | undefined;
   let gazeTrial: { base: Project['current']; motion: Motion; split: boolean } | undefined;
   let previewTitle = '';
   let selectedExpression = '';
@@ -816,12 +817,19 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       };
     };
   }
-  function show(m?: Motion, title = '') {
+  function show(m?: Motion, title = '', suggestion?: Suggestion) {
     if (!session) return;
-    if (!m || viewed !== m) compared = undefined;
+    if (compared && (!m || viewed !== m) && compared.item !== suggestion) {
+      input('split').checked = compared.split;
+      compared = undefined;
+    }
     if (gazeTrial && gazeTrial.motion !== m) {
       input('split').checked = gazeTrial.split;
       gazeTrial = undefined;
+    }
+    if (suggestion && !compared) {
+      compared = { item: suggestion, split: input('split').checked };
+      input('split').checked = true;
     }
     useGaze.hidden = !gazeTrial;
     // Exploring a candidate or an old revision must not change where the
@@ -1249,10 +1257,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             // recalculated against the current motion on every reopen.
             if (check.checked) skipped.delete(i);
             else skipped.add(i);
-            if (viewed && compared !== c) show();
+            if (viewed && compared?.item !== c) show();
             checkEffects();
             // Keep both faces at the frame the author is comparing.
-            if (compared === c) compareSelected();
+            if (compared?.item === c) {
+              if (choices().length) compareSelected();
+              else show();
+            }
             remember();
           };
           label.append(check, description);
@@ -1278,20 +1289,25 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           });
           previous = warnings;
           controls();
-          if (compared === c && choices().length !== checked.length) {
+          if (compared?.item === c && choices().length !== checked.length) {
             show();
             notice('勾选内容已变，请重新对照。');
           }
           return warnings;
         }
+        const available = () => boxes.flatMap((box, i) => box && !box.check.disabled ? [i] : []);
         function compareSelected() {
           const selected = choices();
-          if (!selected.length) return show();
+          const ids = selected.length ? selected : available();
+          const starting = compared?.item !== c;
           try {
-            const candidate = preview(p, c, selected);
+            const candidate = preview(p, c, ids);
             select('compare').selectedIndex = -1;
-            show(candidate, '伙伴候选');
-            compared = c;
+            show(candidate, selected.length ? '伙伴候选' : '仅试看，未勾选', c);
+            if (starting && (time === 0 || time === candidate.duration)) {
+              const blink = ids.map((i) => proposedBlink(current(), c.changes[i])).find(Boolean);
+              seek(blink ? blinkPreviewTime(blink, current()) : posturePreviewTime(candidate));
+            }
           } catch (e) {
             show();
             report(e);
@@ -1324,8 +1340,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               }),
             );
         function controls() {
-          const disabled = !!draft || !choices().length;
-          for (const b of selectedActions) b.disabled = disabled;
+          const [compare, accept] = selectedActions;
+          const empty = !choices().length;
+          compare.textContent = empty ? '先看效果' : '对照';
+          compare.disabled = !!draft || !available().length;
+          accept.disabled = !!draft || empty;
           if (dismiss) dismiss.disabled = !!draft;
         }
         checkEffects();
