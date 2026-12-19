@@ -1,6 +1,7 @@
 import { readPsd, type Layer as PsdLayer } from 'ag-psd';
+import Delaunator from 'delaunator';
 import type { Basis } from './document';
-import { classify, restU, triangulate, type Layer, type Page, type Stain } from './rig';
+import { classify, gridStep, restU, triangulate, type Layer, type Page, type Stain } from './rig';
 import { paintedTriangles, rasterize } from './seam';
 
 export function canvas(w: number, h: number) {
@@ -159,11 +160,11 @@ export async function decodeCanvas(blob: Blob) {
 }
 
 const solidAlpha = 100;
-type SvgLayer = Basis['layers'][number];
+type SavedLayer = Basis['layers'][number];
 type Raster = Pick<ImageData, 'width' | 'height' | 'data'>;
 
 // Every rest vertex must still point to its authored position in the crop.
-function aligned({ mesh: { rest, uv }, bounds: [x, y, w, h], binding }: SvgLayer) {
+function aligned({ mesh: { rest, uv }, bounds: [x, y, w, h], binding }: SavedLayer) {
   for (let i = 0; i < uv.length; i += 2) {
     const u = restU(uv[i], uv[i + 1], binding.width ?? 1);
     if (rest[i] !== x + w * u || rest[i + 1] !== y + h * uv[i + 1]) return false;
@@ -171,7 +172,7 @@ function aligned({ mesh: { rest, uv }, bounds: [x, y, w, h], binding }: SvgLayer
   return true;
 }
 
-function includesFaces(all: number[], required: number[]) {
+function includesFaces(all: ArrayLike<number>, required: number[]) {
   let next = 0;
   for (let i = 0; i < all.length && next < required.length; i += 3)
     if (all[i] === required[next] && all[i + 1] === required[next + 1] && all[i + 2] === required[next + 2])
@@ -179,10 +180,93 @@ function includesFaces(all: number[], required: number[]) {
   return next === required.length;
 }
 
+// The saved points define the triangulation. Rebuilding them from a new
+// rasterization would move thin contours and invalidate seam weights.
+export function savedGrid(saved: SavedLayer, { width, height, data }: Raster) {
+  const { mesh } = saved;
+  const bad = () => new Error('存档网格与原稿笔触不匹配 · ' + saved.name);
+  if (!aligned(saved)) throw bad();
+  const step = gridStep(width, height, saved.binding.width ?? 1);
+  function hasInk(x: number, y: number, right: number, bottom: number, minimum: number) {
+    let alpha = 0;
+    for (let row = y; row < bottom; row++)
+      for (let col = x; col < right; col++) {
+        alpha += data[(row * width + col) * 4 + 3];
+        if (alpha >= minimum) return true;
+      }
+    return false;
+  }
+  if (!hasInk(0, 0, width, height, 1)) throw new Error('网格未覆盖可见图层 · ' + saved.name);
+  // A vertex comes from an adjacent painted cell. Allow one texel of
+  // antialiasing around those cells, including a shorter last cell.
+  const prior = (end: number) => Math.max(0, Math.floor((end - 1) / step) * step - 1);
+  const xy = new Float32Array(mesh.uv.length);
+  const seen = new Set<number>();
+  for (let i = 0; i < xy.length; i++) {
+    const extent = i % 2 ? height : width;
+    const value = Math.round(mesh.uv[i] * extent);
+    if (value / extent !== mesh.uv[i] || (value !== extent && value % step)) throw bad();
+    xy[i] = value;
+    if (i % 2 === 0) continue;
+    const x = xy[i - 1], y = value;
+    const key = y * (width + 1) + x;
+    if (seen.has(key)) throw bad();
+    seen.add(key);
+    if (!hasInk(prior(x), prior(y), Math.min(width, x + step + 1), Math.min(height, y + step + 1), 1))
+      throw bad();
+  }
+  // A coarse replacement hull can still cover the entire resting pose.
+  // Motion needs all four controls of every filled cell. A newly visible
+  // subpixel tip can occupy a previously empty cell along the boundary.
+  for (let y = 0; y < height; y += step) {
+    const bottom = Math.min(y + step, height);
+    for (let x = 0; x < width; x += step) {
+      const right = Math.min(x + step, width);
+      const a = y * (width + 1);
+      const b = bottom * (width + 1);
+      if (seen.has(a + x) && seen.has(a + right) && seen.has(b + x) && seen.has(b + right)) continue;
+      if (hasInk(x, y, right, bottom, 255)) throw bad();
+    }
+  }
+  const faces = new Delaunator(mesh.uv).triangles;
+  if (!includesFaces(faces, mesh.triangles)) throw bad();
+  return { xy, full: faces.length === mesh.triangles.length };
+}
+
+// Rounding an antialiased silhouette can move a fraction of one pixel.
+// Each uncovered fragment must touch both retained ink and transparency.
+export function coversInk({ width, height, data }: Raster, covered: Uint8Array) {
+  for (let i = 0; i < covered.length; i++) {
+    if (covered[i] || !data[4 * i + 3]) continue;
+    const pending = [i];
+    covered[i] = 2;
+    let alpha = 0, ink = false, edge = false;
+    while (pending.length) {
+      const p = pending.pop()!;
+      alpha += data[p * 4 + 3];
+      if (alpha >= 255) return false;
+      const x = p % width, y = Math.floor(p / width);
+      for (let v = Math.max(0, y - 1); v <= Math.min(height - 1, y + 1); v++) {
+        for (let u = Math.max(0, x - 1); u <= Math.min(width - 1, x + 1); u++) {
+          const q = v * width + u;
+          if (!data[q * 4 + 3]) edge = true;
+          else if (covered[q] === 1) ink = true;
+          else if (!covered[q]) {
+            covered[q] = 2;
+            pending.push(q);
+          }
+        }
+      }
+    }
+    if (!ink || !edge) return false;
+  }
+  return true;
+}
+
 // A subpixel tip can extend along a diagonal by several texels. Require
 // a path back to the retained ink within the source pixel neighbourhood.
 // This runs only when the entire fringe is below one solid sample.
-function supportedTip(image: Raster, scale: number, saved: SvgLayer, fringe: Set<number>) {
+function supportedTip(image: Raster, scale: number, saved: SavedLayer, fringe: Set<number>) {
   const { data, width, height } = image;
   while (fringe.size) {
     const before = fringe.size;
@@ -232,7 +316,7 @@ function supportedTip(image: Raster, scale: number, saved: SvgLayer, fringe: Set
 // The immutable SVG and stored mesh share a crop. Rasterizers can disagree on
 // subpixel antialiasing at its edges. Preserve the original pixel origin and UVs,
 // but never crop out solid artwork or accept a shifted or invalid rectangle.
-export function svgLayerBounds(image: Raster, scale: number, saved?: SvgLayer) {
+export function svgLayerBounds(image: Raster, scale: number, saved?: SavedLayer) {
   const { width, height, data } = image;
   const crop = saved?.bounds.map((value) => value * scale);
   if (

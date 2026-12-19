@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { edit, matchBasis, pack, start, unpack, type Basis } from '../../src/rig/document';
 import { buildRevision } from '../../src/rig/project';
-import { defaultMotion, neutral, poseMesh, slot, structure, type Layer, type Page, type Redraw } from '../../src/rig/rig';
+import { defaultMotion, neutral, poseMesh, slot, structure, triangulate, type Layer, type Page, type Redraw } from '../../src/rig/rig';
 import { paintedTriangles } from '../../src/rig/seam';
+import { folded } from '../../src/rig/crop';
 import { buildFigure } from '../../src/rig/stage';
 
-function drawing(edge: boolean, cutoff = 14, colour = 45) {
-  const width = 16, height = 16;
+function drawing(edge: boolean, cutoff = 14, colour = 45, size = 16) {
+  const width = size, height = size;
   const data = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
@@ -19,7 +20,7 @@ function drawing(edge: boolean, cutoff = 14, colour = 45) {
     height,
     getContext: () => ({ getImageData: () => ({ width, height, data: data.slice() }) }),
   } as unknown as HTMLCanvasElement;
-  const layer: Layer = { id: 'p0', name: 'mark', x: 10, y: 10, w: 8, h: 8, texture };
+  const layer: Layer = { id: 'p0', name: 'mark', x: 10, y: 10, w: width / 2, h: height / 2, texture };
   const page: Page = {
     layers: [layer, { ...layer, id: 'p1', name: 'cloth', x: 30 }],
     w: 60, h: 50, warnings: [],
@@ -31,6 +32,67 @@ const initial = drawing(true).page;
 const saved = buildFigure(initial, structure(initial, [])).basis;
 const restore = (page: Page, basis: Basis) =>
   buildFigure(page, structure(page, [], matchBasis(page, basis)), basis);
+
+test('a full hull retains the authored grid while only painted triangles move and render', async () => {
+  const { page, image } = drawing(false, 9, 45, 10);
+  const current = buildFigure(page, structure(page, []));
+  const source = structuredClone(current.basis);
+  const grid = triangulate(page.layers[0], image.data, image.width, image.height);
+  assert.ok(folded(grid, new Float32Array(grid.rest)));
+  source.layers[0].mesh = grid;
+  const file = await start(Uint8Array.of(2, 4), 'diagonal.svg', 'svg');
+  const { basis, doc } = await unpack(pack({ ...file, basis: source }));
+  const loaded = restore(page, basis);
+  assert.deepEqual(loaded.parts[0].mesh, current.parts[0].mesh);
+  assert.equal(loaded.parts[0].mesh.rest, basis.layers[0].mesh.rest);
+  assert.equal(loaded.parts[0].mesh.uv, basis.layers[0].mesh.uv);
+  const moved = edit(doc, { kind: 'motion', motion: { ...defaultMotion, turn: 0.3 } });
+  const changed = buildRevision(loaded, moved.past, new Map());
+  assert.equal(changed.structure.motion.turn, 0.3);
+  assert.deepEqual(changed.parts[0].mesh, current.parts[0].mesh);
+  const reopened = await unpack(pack({ ...file, doc: edit(moved, 'undo'), basis: changed.basis }));
+  assert.deepEqual(reopened.basis, source);
+  assert.deepEqual(restore(page, reopened.basis).parts[0].mesh, current.parts[0].mesh);
+  const shifted = drawing(false, 4, 45, 10);
+  assert.throws(() => restore(shifted.page, reopened.basis), /存档网格/);
+});
+
+test('a saved subset must cover the ink with unique ordered grid triangles', () => {
+  const { page } = drawing(false, 32);
+  const basis = buildFigure(page, structure(page, [])).basis;
+  for (const damage of ['single', 'hole', 'duplicate', 'flipped', 'wrong point', 'shifted', 'coarse']) {
+    const copy = structuredClone(basis);
+    const { triangles: t, rest, uv } = copy.layers[0].mesh;
+    if (damage === 'single') t.length = 3;
+    if (damage === 'hole') t.splice(Math.floor(t.length / 6) * 3, 3);
+    if (damage === 'duplicate') t.push(t[0], t[1], t[2]);
+    if (damage === 'flipped') [t[1], t[2]] = [t[2], t[1]];
+    if (damage === 'wrong point') {
+      uv[0] += 1 / 16;
+      rest[0] += 0.5;
+    }
+    if (damage === 'shifted') rest[0] += 0.125;
+    if (damage === 'coarse') copy.layers[0].mesh = {
+      uv: [0, 0, 1, 0, 0, 1, 1, 1],
+      rest: [10, 10, 18, 10, 10, 18, 18, 18],
+      triangles: [0, 2, 1, 2, 3, 1],
+    };
+    assert.throws(() => restore(page, copy), /存档网格/, damage);
+  }
+});
+
+test('a new soft fringe must touch a covered edge and amount to less than one opaque texel', () => {
+  const base = drawing(false).page;
+  const basis = buildFigure(base, structure(base, [])).basis;
+  const reopen = (samples: number[][]) => {
+    const { page, image } = drawing(false);
+    for (const [x, y, alpha] of samples) image.data[4 * (y * image.width + x) + 3] = alpha;
+    return restore(page, basis);
+  };
+  assert.deepEqual(reopen([[8, 8, 128], [9, 8, 64]]).parts[0].mesh, basis.layers[0].mesh);
+  assert.throws(() => reopen([[8, 8, 128], [9, 8, 128]]), /存档网格/);
+  assert.throws(() => reopen([[14, 14, 1]]), /存档网格/);
+});
 
 test('an antialiased boundary moving by one texel preserves the saved triangles across motion edits', async () => {
   const { page, image } = drawing(false);
@@ -141,6 +203,25 @@ test('the authored seam survives a rasterizer crossing the 128 alpha boundary an
   const measured = restore(page, without);
   assert.deepEqual(measured.parts[2].joint.seam, imported.parts[2].joint.seam);
   assert.equal(measured.basis.layers[2].seam, undefined);
+});
+
+test('pruning transparent faces leaves the sleeve seam on the authored vertices', () => {
+  const page = coat(128);
+  const sleeve = page.layers[2];
+  const image = sleeve.texture.getContext('2d')!.getImageData(0, 0, sleeve.w, sleeve.h);
+  for (let y = 30; y < 67; y++) {
+    for (let x = 20; x < image.width; x++) image.data[(y * image.width + x) * 4 + 3] = 0;
+  }
+  Object.assign(sleeve.texture, { getContext: () => ({ getImageData: () => image }) });
+  const { basis } = buildFigure(page, structure(page, []));
+  const raw = triangulate(sleeve, image.data, image.width, image.height);
+  const source = structuredClone(basis);
+  source.layers[2].mesh = raw;
+  const prior = source.layers[2].seam!;
+  prior.fill(0.35);
+  const loaded = restore(page, source);
+  assert.ok(loaded.parts[2].mesh.triangles.length < raw.triangles.length);
+  assert.deepEqual(loaded.parts[2].joint.seam, Float32Array.from(prior));
 });
 
 test('the selected arm keeps its side across the centreline, recuts, save and undo', async () => {

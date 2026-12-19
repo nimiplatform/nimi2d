@@ -2,7 +2,7 @@ import type { Basis } from './document';
 import { parseGLB } from '../glb';
 import * as THREE from 'three';
 import { eyelidOffsets, neckGap, sleeveWeights, paintedTriangles, rasterize, type SeamLayer } from './seam';
-import { canvas, pixels, tint } from './artwork';
+import { canvas, coversInk, pixels, savedGrid, tint } from './artwork';
 import { bottomContact, folded } from './crop';
 import { cropBakedSurface } from './frame-clip';
 import { appendIdle, hasIdle, idlePose, idleShapes } from './idle';
@@ -54,7 +54,7 @@ export type Figure = {
   missedMasks: Map<string, number>;
 };
 
-const drawable = new WeakMap<Mesh, Mesh>();
+const drawable = new WeakMap<Mesh, { texture: HTMLCanvasElement; mesh: Mesh }>();
 const topology = new WeakMap<Layer, { width: number; mesh: Mesh }>();
 
 // An extracted pair shares its painted smile. Both surfaces fold onto
@@ -122,7 +122,6 @@ function foldMouth(parts: Part[], structure: Structure) {
   return !!matched;
 }
 
-// A saved index buffer has already been clipped to the original paint.
 // SVG antialiasing can move an edge by one texel when the file is reopened.
 // Test that footprint without changing the texture or the archived indices.
 function touchesInk(mesh: Mesh, image: ImageData) {
@@ -154,33 +153,47 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     const joint: Joint = bind(frame);
     const { texture } = layer;
     const width = joint.width ?? 1;
+    const entry = source?.layers[i];
     const saved =
-      source && !structure.additions.has(layer.id) && width === 1 && !frame.sourceBounds
-        ? source.layers[i].mesh
+      entry && !structure.additions.has(layer.id) && width === (entry.binding.width ?? 1) && !frame.sourceBounds
+        ? entry
         : undefined;
-    let shape = saved ? { width, mesh: saved } : topology.get(frame);
+    let shape = saved ? { width, mesh: saved.mesh } : topology.get(frame);
     if (shape?.width !== width) {
       const image = pixels(frame.texture);
       shape = { width, mesh: triangulate(frame, image.data, image.width, image.height, width) };
       topology.set(frame, shape);
     }
-    let mesh = drawable.get(shape.mesh);
+    const cached = drawable.get(shape.mesh);
+    let mesh = cached?.texture === frame.texture ? cached.mesh : undefined;
     if (!mesh) {
       const image = pixels(frame.texture);
+      const grid = saved && savedGrid(saved, image);
       const triangles = paintedTriangles(shape.mesh, image);
       if (!triangles.length) throw new Error('网格未覆盖可见图层 · ' + layer.name);
-      if (saved) {
-        if (
-          folded(saved, new Float32Array(saved.rest)) ||
-          (triangles.length !== saved.triangles.length && !touchesInk(saved, image))
-        )
+      mesh = { ...shape.mesh, triangles };
+      if (grid) {
+        // A full hull can include transparent bridges and collinear faces.
+        // Only prune its drawing indices. Preserve the original basis.
+        if (triangles.length === shape.mesh.triangles.length || touchesInk(shape.mesh, image)) mesh = shape.mesh;
+        else if (!grid.full)
           throw new Error('存档网格与原稿笔触不匹配 · ' + layer.name);
-        mesh = saved;
-      } else {
-        mesh = { ...shape.mesh, triangles };
+        const { width, height } = image;
+        const covered = new Uint8Array(width * height);
+        rasterize(
+          { mesh, xy: grid.xy, image },
+          { x: 0, y: 0, w: width, h: height },
+          width,
+          height,
+          (at) => { covered[at] = 1; },
+          1,
+        );
+        if (folded(mesh, new Float32Array(mesh.rest)) || !coversInk(image, covered))
+          throw new Error('存档网格与原稿笔触不匹配 · ' + layer.name);
       }
-      drawable.set(shape.mesh, mesh);
-      drawable.set(mesh, mesh);
+      const draw = { texture: frame.texture, mesh };
+      drawable.set(shape.mesh, draw);
+      drawable.set(mesh, draw);
     }
     if (layer.paintBase) {
       const expanded = extendMesh(frame, mesh, layer, width);
@@ -244,7 +257,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       const extra = extensions.get(layer);
       const retained =
         !contactsChanged &&
-        saved?.mesh === (extra?.base ?? mesh) &&
+        saved?.mesh.rest === (extra?.base ?? mesh).rest &&
         saved.binding.side === joint.side &&
         saved.seam;
       if (retained && !extra) joint.seam = Float32Array.from(retained);
