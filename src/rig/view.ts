@@ -52,6 +52,7 @@ export const layout = `
       <button id="still" aria-pressed="false">原画</button>
       <button id="motionView" aria-pressed="false" hidden>动作</button>
       <button id="frames" aria-pressed="true">试放画面</button>
+      <button id="reviewGaze" hidden aria-haspopup="dialog">眼神</button>
       <button id="zoomParts" aria-pressed="false" hidden>局部对照</button>
     </div>
     <div class="frame" id="frame" hidden></div>
@@ -82,6 +83,7 @@ export const layout = `
       <h2>头部与眼口</h2>
       <label id="restEyes" hidden><input type="checkbox" id="closedAtRest" /> 闭眼开始，睁眼后眨一次，再闭眼</label>
       <div id="motion"></div>
+      <button id="eyeStudy" hidden aria-haspopup="dialog">对照眼神</button>
       <details><summary>动作信息</summary><p id="info"></p><p>发梢与袖摆随转头和摆臂变化。左眼补偿只影响转头时的半闭眼。</p></details>
     </div>
     <section class="block" id="layer" hidden>
@@ -271,6 +273,12 @@ export const layout = `
       <button value="cancel" autofocus>取消</button>
       <button value="apply" class="primary" id="pieceApply" disabled>保留静物</button>
     </div>
+  </form>
+</dialog>
+<dialog id="gazeDialog" aria-labelledby="rig-gazeTitle">
+  <form method="dialog">
+    <div class="row"><h2 id="gazeTitle">眼神对照</h2><button autofocus>关闭</button></div>
+    <div id="gazeSheet" tabindex="0"></div>
   </form>
 </dialog>
 <dialog id="irisDialog" aria-labelledby="rig-irisTitle">

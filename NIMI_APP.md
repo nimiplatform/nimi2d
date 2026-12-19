@@ -57,7 +57,9 @@ If the first partition is rejected for exceeding the input limit, the assistant 
 
 The assistant reopens the project and plays the exported animation. It compares the result with the original and your request. You can review observations about glints, collars, cropping and occlusion. A damaged project, a missing binding or failed playback blocks completion. Uncertain results stay as candidates. Automatic local saving requires your permission for a first creation and stops if you take over. Only you can change your companion’s adopted work.
 
-From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Select a blink, mouth or shoulder thumbnail to see that moment up close. Reviewing a saved take runs locally.
+From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Select a blink, mouth or shoulder thumbnail to see that moment up close. Choose **眼神** to compare the source, iris selection, turn and return for each eye. With the project open, choose **对照眼神**. The distance shows how far the iris strokes travel inside the eye. Check the image to judge eye contact. Reviews on this screen run locally.
+
+In **动作**, use **张口节奏** for one gentle opening or two speaking beats. This changes the listening clip. The player still controls live lip sync.
 
 Continuing a take keeps its original instructions. Choose **改要求，另做一版** to start from the same PNG with a different request. The earlier take stays in **制作记录**. Review the model and cost again before starting.
 

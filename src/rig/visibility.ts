@@ -24,7 +24,7 @@ function contact(part: Part) {
 
 // The iris and glints are composited into the sclera before deformation.
 // Track which child supplies each covered texel through that same warp.
-function lensSource(part: Part, ink: Ink) {
+export function lensSource(part: Part, ink: Ink) {
   if (!part.lens) return;
   const layer = part.layer;
   const marks = new Uint8Array(ink.width * ink.height);

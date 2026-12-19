@@ -88,6 +88,7 @@ export const motion = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
   mouth: value,
+  singleOpening: z.boolean().optional(),
   reduceLipOverlap: z.boolean().optional(),
   blink: value,
   closedAtRest: z.literal(true).optional(),
@@ -156,10 +157,11 @@ export const defaultMotion: Motion = {
   drag: 0.5,
   blink: 1,
   mouth: 0.72,
+  singleOpening: true,
   blinkMs: 120,
   leftCorrection: 0,
 };
-export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection' | 'closedAtRest'> & {
+export type Pose = Omit<Motion, 'drag' | 'blinkMs' | 'leftCorrection' | 'closedAtRest' | 'singleOpening'> & {
   sway: number;
   cloth: number;
 };
@@ -207,6 +209,10 @@ function windowed(t: number, start: number, rise: number, hold: number, fall: nu
   return ease((t - start) / rise) - ease((t - start - rise - hold) / fall);
 }
 function aperture(m: Motion, ms: number) {
+  // A single response eases from the first peak into the smaller second
+  // peak. Both phrases share the exact opening and return curves.
+  if (m.singleOpening && ms >= 910 && ms <= 1380)
+    return m.mouth * (1 - 0.36 * ease((ms - 910) / 470));
   return m.mouth * (windowed(ms, 565, 210, 135, 200) + 0.64 * windowed(ms, 1140, 240, 120, 290));
 }
 export function mouthReviewTime(m: Motion) {
@@ -586,7 +592,14 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;
-  eyeSurface?: { left: number; right: number; texel: number; travel: number; gain: number };
+  eyeSurface?: {
+    left: number;
+    right: number;
+    texel: number;
+    travel: number;
+    gain: number;
+    lashY?: (x: number, gaze: number) => number;
+  };
   lipLine?: Float32Array;
   jaw?: { rest: number[]; travel: number[] };
   mount?: { rest: Float32Array; frame: ReturnType<typeof surfaceFrame> };
@@ -936,10 +949,17 @@ export function poseMesh(
       y = lid + (y - lid) * scale;
       aperture = scale;
       if (role === 'blink' && stroke && opening) {
-        // Bring in the line at the upper lash instead of drawing a
-        // second stroke through the centers of the narrowing irises.
-        const u = clamp((x - eye.x) / eye.w);
-        y -= 0.45 * eye.h * opening * Math.sin(Math.PI * u) * ease((blink - 0.68) / 0.06);
+        // During overlap, both painted lines share the upper lash's path
+        // and head tilt. A single-piece eye has only its aperture as a guide.
+        const upper = j.eyeSurface?.lashY?.(x, pose.gaze);
+        const amount = opening * ease((blink - 0.68) / 0.06);
+        if (upper !== undefined) {
+          y += (upper - lid) * amount;
+          aperture += amount;
+        } else {
+          const u = clamp((x - eye.x) / eye.w);
+          y -= 0.45 * eye.h * Math.sin(Math.PI * u) * amount;
+        }
       } else if (j.closed && j.eyelid && stroke) {
         // A lash can extend beyond the ends of the closed ink. Tuck the
         // tips under that line while keeping the iris width unchanged.

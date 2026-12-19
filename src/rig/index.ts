@@ -51,6 +51,7 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
+import { gazeStudy } from './agent/gaze-study';
 import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
 import { canCut, cutPart } from './cut';
@@ -195,6 +196,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const spillDialog = el<HTMLDialogElement>('spillDialog');
   const spill = button('spill');
   const holdDialog = el<HTMLDialogElement>('holdDialog');
+  const gazeDialog = el<HTMLDialogElement>('gazeDialog');
   const irisDialog = el<HTMLDialogElement>('irisDialog');
   const checkFringe = button('checkFringe');
   const findPaint = button('findPaint');
@@ -221,6 +223,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (playing) seek(timeline.valueAsNumber);
     reviewing = undefined;
     el('moments').replaceChildren();
+    button('reviewGaze').hidden = true;
     withScene = undefined;
     pieceDialog.close('cancel');
     piece = undefined;
@@ -1425,8 +1428,31 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     showList('review', review);
     return findings;
   }
+  function hasIris(work: Active) {
+    return (
+      artwork.has(work.original) &&
+      work.figure.parts.some((p) => p.lens?.some((c) => c.joint.role === 'iris'))
+    );
+  }
+  button('reviewGaze').onclick = button('eyeStudy').onclick = () =>
+    void run(async () => {
+      const work = current ?? selectedTake();
+      const source = work && artwork.get(work.original);
+      if (!work || !source) return;
+      if (playing) seek(timeline.valueAsNumber);
+      const place = epoch;
+      const original = await decodeCanvas(await source());
+      if (place !== epoch || (current ?? selectedTake()) !== work || root.hidden || lifetime.signal.aborted)
+        return;
+      const { sheet } = gazeStudy(work, original);
+      const target = el('gazeSheet');
+      target.replaceChildren(sheet);
+      gazeDialog.addEventListener('close', () => target.replaceChildren(), { once: true });
+      gazeDialog.showModal();
+    });
   function refresh() {
     if (!current) return;
+    button('eyeStudy').hidden = !hasIris(current);
     refreshTitle();
     const { motion } = current.figure.structure;
     showChecks(current);
@@ -1506,6 +1532,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       );
       if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
       if (key === 'mouth') {
+        let cadence = panel.querySelector<HTMLSelectElement>('[aria-label="张口节奏"]');
+        if (!cadence) {
+          cadence = document.createElement('select');
+          cadence.setAttribute('aria-label', '张口节奏');
+          cadence.add(new Option('轻轻张口一次', 'once'));
+          cadence.add(new Option('分两次开合', 'twice'));
+          panel.append(cadence);
+        }
+        cadence.value = motion.singleOpening ? 'once' : 'twice';
+        cadence.disabled = motion.mouth === 0;
+        cadence.onchange = () => {
+          commit({ kind: 'motion', motion: { ...motion, singleOpening: cadence.value === 'once' } });
+          offerFrame('开合过渡', 1110);
+        };
         let check = panel.querySelector<HTMLInputElement>('input[type="checkbox"]');
         if (!check) {
           const option = document.createElement('label');
@@ -1821,6 +1861,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       pieceDialog.close('cancel');
       trailDialog.close('cancel');
       holdDialog.close('cancel');
+      gazeDialog.close();
       irisDialog.close('cancel');
     }
     epoch++;
@@ -2416,6 +2457,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       button('frames').hidden = !sheet;
       if (button('frames').textContent === '试放画面') button('frames').textContent = '关键帧';
       el('filmViews').hidden = button('motionView').hidden = false;
+      button('reviewGaze').hidden = !hasIris(work);
       showFrames('motionView');
     }
   }
@@ -3018,6 +3060,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       pieceDialog.close('cancel');
       trailDialog.close('cancel');
       holdDialog.close('cancel');
+      gazeDialog.close();
       irisDialog.close('cancel');
       el<HTMLDialogElement>('unsaved').close();
       resize.disconnect();

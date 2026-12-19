@@ -41,6 +41,7 @@ import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
+import { gazeStudy } from './gaze-study';
 import { irisChoices } from './iris-choices';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
@@ -151,6 +152,7 @@ export function available(job: Production, name: string, choice?: Choice) {
     );
   }
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
+  if (name === 'inspect_gaze') return !!r.candidate?.fitted && remaining >= 3;
   if (name === 'mark_features') return job.faceInView && !job.closedAtRest;
   if (name === 'inspect_portrait')
     return !job.closedAtRest && !!r.candidate?.fitted && !r.guide && !job.faceInView;
@@ -724,6 +726,30 @@ export function productionTools(
         return portrait();
       }),
   });
+  const gaze = defineTool({
+    name: 'inspect_gaze',
+    replay: 'safe',
+    description:
+      'Compare the source eyes, selected iris ink, gaze during the turn, and return. Check whether real pupils move toward the intended target. Use inspect_portrait for normalized coordinates before marking either eye again.',
+    parameters: obj({ reason }),
+    execute: ({ reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const work = await current();
+        const { sheet, measurements } = gazeStudy(work, source);
+        const sample = new Uint8Array(await (await encodePNG(sheet)).arrayBuffer());
+        job.faceInView = false;
+        show?.(sample, '眼神对照');
+        return {
+          sample,
+          text: {
+            take: job.current.candidate!.number,
+            ...measurements,
+            units:
+              'Iris ink delta from the open reference relative to the eye aperture, in illustration pixels. Right and down are positive. No shared visible pigment means unknown. Travel alone does not prove eye contact.',
+          },
+        };
+      }),
+  });
   const inspectFace = defineTool({
     name: 'inspect_portrait',
     replay: 'safe',
@@ -1015,6 +1041,12 @@ export function productionTools(
       gaze: opt(signed),
       blink: opt(unit),
       mouth: opt(unit),
+      singleOpening: opt(
+        bool({
+          description:
+            'True for one gentle opening, false for two speaking beats. This affects the listening motion only.',
+        }),
+      ),
       blinkMs: opt(int({ minimum: 40, maximum: 420 })),
       arm: opt(unit),
       leftInward: opt(unit),
@@ -1754,6 +1786,7 @@ export function productionTools(
         create,
         align,
         inspectFace,
+        gaze,
         drawEyes,
         extract,
         inspect,
