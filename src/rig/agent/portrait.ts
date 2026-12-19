@@ -386,6 +386,20 @@ export function eyeOpeningMask(work: Active, source: HTMLCanvasElement, boxes: C
   return mask;
 }
 
+// For a new, source-separated portrait, the mouth must be between the
+// two real apertures. A profile, a hidden eye or an existing pair of
+// replacement frames is not a basis for inferring a moving jaw.
+function closedJaw(work: Active, face: Layer, parts: Piece[], lip: Box) {
+  if (!work.doc.generated || work.doc.kind !== 'psd') return;
+  const left = parts.find((p) => p.name === 'eye_R_sclera');
+  const right = parts.find((p) => p.name === 'eye_L_sclera');
+  const [x] = center(lip);
+  if (!left || !right || x < left.x + left.w || x > right.x) return;
+  for (const p of work.figure.parts)
+    if ((p.joint.role === 'mouth' || p.joint.role === 'lips') && !p.joint.jaw) return;
+  return { face };
+}
+
 export async function openEyeEdits(
   work: Active,
   source: HTMLCanvasElement,
@@ -441,7 +455,8 @@ export async function openEyeEdits(
     const recover = (area: Box, points: Point[]) =>
       (repaired = restoreLipInk(work, source, original, area, points));
     const gap = marks.mouthGap && gapPoint(crop, marks.mouthGap);
-    parts.push(...mouthLayers(plate, lip, gap ? { point: gap, face: original, recover } : undefined));
+    const jaw = gap ? { point: gap, face: original, recover } : closedJaw(work, original, parts, lip);
+    parts.push(...mouthLayers(plate, lip, jaw));
   } else if (!lips.some((b) => b.role === 'mouth') || !lips.some((b) => b.role === 'lips')) {
     throw new SelectionProblem('已有口部图层不完整，请先核对原手稿。');
   }
@@ -857,7 +872,8 @@ export async function featureEdits(
         repaired = restoreLipInk(work, source, original, area, points);
         return repaired;
       };
-      parts.push(...mouthLayers(plate, lip, gap ? { point: gap, face: original, recover } : undefined));
+      const jaw = gap ? { point: gap, face: original, recover } : closedJaw(work, original, parts, lip);
+      parts.push(...mouthLayers(plate, lip, jaw));
     } catch (error) {
       if (!(error instanceof Error && /^无法找到/.test(error.message))) throw error;
       missing.push('mouth ' + error.message);
@@ -921,7 +937,8 @@ async function appendFeatures(
     );
     const baseline = extracted.get(piece.id);
     if (p.jaw) patch.jaw = true;
-    if (p.jaw && found && !baseline) throw new SelectionProblem('口部包含独立手稿，请保留原稿或由作者确认。');
+    if ((role === 'lips' || role === 'mouth') && found && !baseline)
+      throw new SelectionProblem('口部包含独立手稿，请保留原稿或由作者确认。');
     if (baseline) {
       const same = (p: Redraw) =>
         p.jaw === baseline.jaw &&

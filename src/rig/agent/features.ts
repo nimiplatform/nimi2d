@@ -621,11 +621,12 @@ export function openedEyeLayers(
   throw new Error('没有看到区别于原闭眼线的新瞳孔，请检查补绘结果。');
 }
 
-function smileEdge(c: Region, x: number, bottom: number) {
+function smileEdge(c: Region, x: number, limit: number) {
   const seam = c.path[x];
+  const step = limit < seam ? -1 : 1;
   let peak = 0,
     colourSpread = 0;
-  for (let y = seam + 1; y <= bottom; y++) {
+  for (let y = seam + step; y !== limit + step; y += step) {
     const i = (y * c.w + x) * 4;
     if (c.data[i + 3] < 128) break;
     // Look for an enclosed light band in every colour channel. A red
@@ -635,7 +636,7 @@ function smileEdge(c: Region, x: number, bottom: number) {
       peak = light;
       colourSpread = Math.max(c.data[i], c.data[i + 1], c.data[i + 2]) - light;
     }
-    if (peak - Math.max(c.at(x, seam), c.at(x, y)) > Math.max(colourSpread, c.range / 2)) return y - 1;
+    if (peak - Math.max(c.at(x, seam), c.at(x, y)) > Math.max(colourSpread, c.range / 2)) return y - step;
   }
   return seam;
 }
@@ -708,17 +709,52 @@ function smilePath(c: Region, point: Point, gap: number) {
   return { path, bounds };
 }
 
-type Smile = {
-  point: Point;
+type Jaw = {
+  point?: Point;
   face: Layer;
   recover?: (area: Box, missing: Point[]) => Layer;
 };
 
-function smileLayers(c: Region, smile: Smile, gap: number): Piece[] {
-  const { path, bounds } = smilePath(c, smile.point, gap);
+// A pen line on bare skin can supply a perfectly good seam, but has no
+// lower lip to carry. Look for thickness distinct from both the seam and
+// the skin below, on both sides of the centre. Keep ambiguous smiles out.
+function closedLip(c: Region, bounds: ReturnType<typeof lipColumns>, ends: number[], skin: ImageData) {
+  const contrast = c.range * 0.15;
+  let left = 0,
+    right = 0;
+  for (const [i, { x, seam, top, bottom }] of bounds.entries()) {
+    if (smileEdge(c, x, bottom) !== seam || smileEdge(c, x, top) !== seam) return false;
+    if (seam - top < 2 || bottom - seam < 2) continue;
+    const mark = c.at(x, seam);
+    // A wide dark opening may have a sharp edge on just one side.
+    const rim = (d: number) => Math.max(c.at(x, seam + d), c.at(x, seam + 2 * d)) > mark + contrast;
+    if (!rim(-1) || !rim(1)) continue;
+    const shadeAt = (row: number) => luminance(skin.data, 4 * (i + row * skin.width));
+    const below = Math.min(shadeAt(bottom + 1), shadeAt(ends[i] - c.y - 1));
+    let band = 0;
+    for (let v = seam + 1; v <= bottom; v++) {
+      const shade = c.at(x, v);
+      band = shade > mark + contrast && shade < below - contrast ? band + 1 : 0;
+      if (band < 2) continue;
+      if (2 * i < bounds.length) left++;
+      else right++;
+      break;
+    }
+  }
+  // As in read(), require at least a quarter of the width, split across both sides.
+  return Math.min(left, right) >= bounds.length / 8;
+}
+
+function jawLayers(c: Region, source: HTMLCanvasElement, jaw: Jaw, gap: number): Piece[] | undefined {
+  const { path, bounds } = jaw.point
+    ? smilePath(c, jaw.point, gap)
+    : { path: c.path.slice(c.start, c.end + 1), bounds: lipColumns(c) };
+  // Keep the dark seam beneath visible teeth. On closed lips carry it
+  // with the lower lip, so filtering sees ink along the opening edge.
+  const offset = jaw.point ? 1 : 0;
   const x = c.x + c.start,
     w = path.length,
-    y = c.y + Math.min(...path) + 1;
+    y = c.y + Math.min(...path) + offset;
   // Keep the original upper outline as well as the moving edge. The two
   // may be separated by just one or two pixels of visible enamel.
   const starts = bounds.map(({ top }) => c.y + top);
@@ -726,17 +762,27 @@ function smileLayers(c: Region, smile: Smile, gap: number): Piece[] {
   // Each strip needs its own lower lip, travel and non-folding taper.
   const ends = bounds.map(({ bottom }, i) => {
     const { reach, taper } = jawColumn(i, w, gap);
-    return c.y + 1 + Math.max(path[i] + gap, bottom + reach + taper);
+    return c.y + Math.max(path[i] + offset + gap, bottom + 1 + reach + taper);
   });
   const end = Math.max(...ends);
-  let face = smile.face;
+  let face = jaw.face;
+  if (
+    !jaw.point &&
+    (w < 6 ||
+      ![face.x, face.y].every(Number.isInteger) ||
+      face.texture.width !== face.w ||
+      face.texture.height !== face.h)
+  )
+    return;
   let support = mouthSupport(face);
-  if (smile.recover) {
+  const skin = jaw.point ? undefined : source.getContext('2d')!.getImageData(x, c.y, w, end - c.y);
+  if (skin && !closedLip(c, bounds, ends, skin)) return;
+  if (jaw.point && jaw.recover) {
     const missing: Point[] = [];
     for (const [i, start] of starts.entries())
       for (let row = start; row < ends[i]; row++) if (!support.owns(x + i, row)) missing.push([x + i, row]);
     if (missing.length) {
-      face = smile.recover({ x: c.x, y: c.y, w: c.w, h: end - c.y }, missing);
+      face = jaw.recover({ x: c.x, y: c.y, w: c.w, h: end - c.y }, missing);
       support = mouthSupport(face);
     }
   }
@@ -758,14 +804,22 @@ function smileLayers(c: Region, smile: Smile, gap: number): Piece[] {
     };
   }
   const lower = piece('mouth_closed', end - y);
-  const inside = piece('mouth_open', c.y + Math.max(...path) + 1 + gap - y);
+  const inside = piece('mouth_open', c.y + Math.max(...path) + offset + gap - y);
   for (const [i, v] of path.entries()) {
-    const top = c.y + v + 1;
+    const top = c.y + v + offset;
     for (let row = starts[i]; row < ends[i]; row++) {
-      if (!owns(x + i, row)) throw new Error(missingSupport);
+      if (!owns(x + i, row)) {
+        if (skin) return;
+        throw new Error(missingSupport);
+      }
+      // A covered corner or redrawn patch cannot support an inferred jaw.
+      const from = 4 * (x + i - face.x + (row - face.y) * base.width);
+      if (skin) {
+        const at = 4 * (i + (row - c.y) * w);
+        for (let k = 0; k < 4; k++) if (base.data[from + k] !== skin.data[at + k]) return;
+      }
       if (row < top) continue;
-      const from = 4 * (x + i - face.x + (row - face.y) * base.width),
-        to = 4 * (i + (row - y) * w);
+      const to = 4 * (i + (row - y) * w);
       lower.data.set(base.data.subarray(from, from + 4), to);
       if (row < top + gap) {
         const edge = 4 * (v * c.w + c.start + i);
@@ -778,11 +832,14 @@ function smileLayers(c: Region, smile: Smile, gap: number): Piece[] {
   return [lower.finish(), inside.finish()];
 }
 
-export function mouthLayers(source: HTMLCanvasElement, box: Box, smile?: Smile): Piece[] {
+export function mouthLayers(source: HTMLCanvasElement, box: Box, jaw?: Jaw): Piece[] {
   const c = read(source, box, false);
   const { w, path, start, end, at, range, low, data } = c;
   const gap = jawDepth(end - start + 1);
-  if (smile) return smileLayers(c, smile, gap);
+  if (jaw) {
+    const pieces = jawLayers(c, source, jaw, gap);
+    if (pieces) return pieces;
+  }
   const line = path
     .map((y, x) => y * w + x)
     .slice(start, end + 1)

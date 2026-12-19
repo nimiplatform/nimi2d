@@ -444,9 +444,7 @@ function smilingFace(visible = true, gap = false): Layer {
   return { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture };
 }
 
-test('a marked smile keeps both rows of teeth, moves the jaw, and exports one synchronized control', () => {
-  const face = smilingFace();
-  const pieces = mouthLayers(face.texture, smile, { point: [40, 23], face });
+function movingJaw(face: Layer, pieces: ReturnType<typeof mouthLayers>) {
   const layers = [face, ...pieces.map((p, i) => ({ ...p, id: 'p' + (i + 1) }))];
   const page = { w: 96, h: 86, layers, warnings: [] };
   const edits = layers.slice(1).map(
@@ -481,6 +479,71 @@ test('a marked smile keeps both rows of teeth, moves the jaw, and exports one sy
     return output;
   };
   assert.deepEqual(at(0), read(face.texture).data);
+  return { at, mobile, fig, edits, page, saved, layers };
+}
+
+function closedFace(line = false): Layer {
+  const texture = raster(96, 86, (x, y) => {
+    const v = y + Math.round(((x - 40) / 14) ** 2);
+    if (v === 21) return [38, 12, 21, 255];
+    if (!line && v >= 17 && v < 21) return [138, 51, 55, 255];
+    if (!line && v > 21 && v <= 26) return [171, 78, 71, 255];
+    return [205, 130 + y, 125, 255];
+  });
+  return { id: 'p0', x: 0, y: 0, w: 96, h: 86, name: 'face', texture };
+}
+
+test('a closed painted lip keeps its original thickness and corners through a partial opening', () => {
+  const face = closedFace();
+  const pieces = mouthLayers(face.texture, smile, { face });
+  const { at } = movingJaw(face, pieces);
+  const read = (mouth: number) => {
+    const data = at(mouth);
+    return (x: number, y: number) => data[4 * (y * 96 + x)];
+  };
+  for (const amount of [0.12, 0.4, 0.7, 1]) {
+    const red = read(amount);
+    const band = Array.from({ length: 86 }, (_, i) => i).filter((y) => red(40, y) === 171);
+    assert.deepEqual(
+      band,
+      [22, 23, 24, 25, 26].map((y) => y + Math.round(8 * amount)),
+    );
+    assert.equal(red(40, 20), 138);
+    assert.equal(red(40, 21), 38);
+    assert.equal(red(4, 14), 38);
+    assert.equal(red(75, 15), 38);
+  }
+  scan(pieces[1], (_x, _y, rgba) => assert.deepEqual(rgba, [38, 12, 21, 255]));
+});
+
+test('a pen line, unmarked teeth or an incomplete or foreign support strip keep the estimated opening', () => {
+  const estimate = (face: Layer, source = face.texture) => {
+    const pieces = mouthLayers(source, smile, { face });
+    assert.ok(pieces.every((p) => !p.jaw));
+    assert.ok(pieces[1].h > pieces[0].h);
+  };
+  estimate(closedFace(true));
+  estimate(smilingFace());
+  estimate(smilingFace(false));
+  const face = closedFace();
+  const ctx = face.texture.getContext('2d')!;
+  for (const changed of [
+    [0, 0, 0, 0],
+    [205, 177, 125, 254],
+    [21, 42, 55, 255],
+  ]) {
+    const texture = raster(96, 86, (x, y) =>
+      x === 40 && y === 47 ? changed : [...ctx.getImageData(x, y, 1, 1).data],
+    );
+    estimate({ ...face, texture }, face.texture);
+  }
+  assert.throws(() => mouthLayers(face.texture, smile, { point: [40, 21], face }), /口腔/);
+});
+
+test('a marked smile keeps both rows of teeth, moves the jaw, and exports one synchronized control', () => {
+  const face = smilingFace();
+  const pieces = mouthLayers(face.texture, smile, { point: [40, 23], face });
+  const { at, mobile, fig, edits, page, saved, layers } = movingJaw(face, pieces);
   for (const amount of [0.05, 0.28, 0.72, 1]) {
     const data = at(amount);
     const red = (y: number) => data[4 * (y * 96 + 40)];
