@@ -1,4 +1,5 @@
 import { importArtwork } from './artwork';
+import { contactLoss } from './contact-loss';
 import { edit, matchBasis, start, type Basis, type Work } from './document';
 import { readRedraws, redrawPage, type Textures } from './redraw';
 import { structure, type Edit, type Operation, type Page } from './rig';
@@ -28,7 +29,7 @@ export function paintedEye(work: Active, layer: string) {
 }
 
 export function sourceReview(work: Active) {
-  const notes = [...(work.doc.referenceReview ?? [])];
+  const notes = [...(work.doc.referenceReview ?? []), ...contactLoss(work)];
   if (work.figure.parts.some(({ joint, layer }) => joint.role === 'white' && paintedEye(work, layer.id)))
     notes.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
   return notes;
