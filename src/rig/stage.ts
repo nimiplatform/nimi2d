@@ -295,12 +295,15 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
         })),
         pose,
       );
-      if (gap.rows > 1) {
+      if (gap.rows <= 1) continue;
+      if (gap.confirmed || !neck || gap.rows > neck.gap.rows)
         neck = { ms, gap, layers: contact.map((p) => p.layer.id) };
-        const label = ms ? name + ' · ' + ms + ' ms' : name;
-        issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
-        break;
-      }
+      // A profile can leave the side of the test strip open. Keep the
+      // measurement for inspection and check the rest of the motion.
+      if (!gap.confirmed) continue;
+      const label = ms ? name + ' · ' + ms + ' ms' : name;
+      issues.push(label + '时下颌与躯干间有空隙，请检查颈部搭接');
+      break;
     }
   }
   const basis: Basis = source ?? {

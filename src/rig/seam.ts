@@ -52,6 +52,46 @@ export function rasterize(
   }
 }
 
+// A projecting chin can look down onto the scenery beside a sloping shoulder.
+// Require a hole inside the strip or a gap running across both sides.
+function confirmedOpening(
+  gaps: { start: number; rows: number }[],
+  face: Uint8Array,
+  torso: Uint8Array,
+  w: number,
+) {
+  if (!gaps.length) return 0;
+  const seen = new Uint8Array(face.length);
+  // Measure the largest proven gap even when the same strip includes a
+  // longer run off the silhouette. Visit each connected opening once.
+  for (const { start, rows } of gaps.sort((a, b) => b.rows - a.rows)) {
+    if (seen[start]) continue;
+    const queue = [start];
+    seen[start] = 1;
+    let left = false,
+      right = false,
+      clipped = false;
+    const add = (p: number) => {
+      if (seen[p] || face[p] || torso[p]) return;
+      seen[p] = 1;
+      queue.push(p);
+    };
+    for (const p of queue) {
+      if (p % w === 0) left = true;
+      else add(p - 1);
+      if (p % w === w - 1) right = true;
+      else add(p + 1);
+      if (p < w) clipped = true;
+      else add(p - w);
+      if (p >= face.length - w) clipped = true;
+      else add(p + w);
+    }
+    const enclosed = !left && !right;
+    if (!clipped && (enclosed || (left && right))) return rows;
+  }
+  return 0;
+}
+
 // Check the actual deformed contact strip. Keep hair and decorative shadows
 // out of this raster; they can conceal a hole in the neck in a full render.
 export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral) {
@@ -69,18 +109,23 @@ export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral) {
     });
   }
   let widest = 0;
+  const gaps: { start: number; rows: number }[] = [];
   for (let x = 0; x < w; x++) {
     let chin = h - 1;
     while (chin >= 0 && !face[chin * w + x]) chin--;
     if (chin < 0) continue;
     let next = chin + 1;
     while (next < h && !torso[next * w + x]) next++;
-    widest = Math.max(widest, next - chin - 1);
+    const rows = next - chin - 1;
+    widest = Math.max(widest, rows);
+    if (rows > 1 && next < h) gaps.push({ start: (chin + 1) * w + x, rows });
   }
   // Decisions use the same sampled strip at every resolution. Show its
   // height in artwork pixels, with room to see both sides of the joint.
   const bounds: [number, number, number, number] = [head.x, head.y + 0.68 * head.h, head.w, head.h * 0.54];
-  return { rows: widest, pixels: (widest * bounds[3]) / h, bounds };
+  const confirmed = confirmedOpening(gaps, face, torso, w);
+  const rows = confirmed || widest;
+  return { rows, pixels: (rows * bounds[3]) / h, bounds, confirmed: confirmed > 0 };
 }
 
 type Surface = { layer: Box; image: SeamLayer['image'] };
