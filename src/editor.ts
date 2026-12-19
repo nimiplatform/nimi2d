@@ -111,7 +111,33 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
-type RequestForm = { draft?: { text: string; workId?: string }; message: string; failed?: string };
+export class RequestForm {
+  draft?: { text: string; workId?: string };
+  message = '';
+  failed?: string;
+  partner?: Partner;
+  archiveCheck?: 'reading' | 'failed';
+
+  // Recover the same session handle and binding even after a list reorder.
+  recipient(available: readonly Partner[]) {
+    const selected = this.partner;
+    if (!selected) return;
+    return available.find(
+      (p) => p.agentHandle === selected.agentHandle && p.agentBinding === selected.agentBinding,
+    );
+  }
+
+  async readPending(archive: Pick<Archive, 'outstanding'>, project: Project) {
+    this.archiveCheck = 'reading';
+    try {
+      const pending = await archive.outstanding(project);
+      this.archiveCheck = undefined;
+      return pending;
+    } catch {
+      this.archiveCheck = 'failed';
+    }
+  }
+}
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: RequestForm };
 
 export function motionQueue(signal: AbortSignal, opened: () => number) {
@@ -165,7 +191,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
-  let archiveCheck: 'reading' | 'failed' | undefined;
   const serve = createSuggestionReceiver(scope);
   let sharing: { controller: AbortController; ready: boolean } | undefined;
   let partners: readonly Partner[] = [];
@@ -324,7 +349,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function open(file: string) {
     load(async (ticket) => {
-      if (session && file === 'motion/projects/' + session.project.id + '.json') return enter();
+      if (session && file === 'motion/projects/' + session.project.id + '.json') {
+        enter();
+        if (session.form.archiveCheck === 'failed') await checkPending();
+        return;
+      }
       const saved = await archive.open(file);
       if (ticket !== opening) return;
       await mount(saved.project, await archive.body(saved.project.bodySha256), ticket, saved.digest);
@@ -420,10 +449,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     draft = undefined;
     selected = project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
-    const form: RequestForm = forms.get(project.id) ?? { message: '' };
+    const form = forms.get(project.id) ?? new RequestForm();
     forms.set(project.id, form);
     promptField.value = form.draft?.text ?? '';
     session = { project, digest, body, model, support, form };
+    restorePartner();
     selectedExpression = '';
     for (const preset of ['happy', 'aa'] as const) {
       input(preset).disabled = !support[preset];
@@ -433,7 +463,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('protect').disabled = !support.happy;
     button('addHappy').disabled = !support.happy;
     button('addAa').disabled = !support.aa;
-    archiveCheck = 'reading';
     input('auto').checked = false;
     viewed = undefined;
     enter();
@@ -452,16 +481,20 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       : body.warnings.join(' ');
     refresh();
     if (!get('motion').hidden) notice('已保存到本机');
-    try {
-      for (const receipt of await archive.outstanding(project)) receipts.set(receipt.workId, receipt);
-      archiveCheck = undefined;
-    } catch {
-      archiveCheck = 'failed';
-    }
+    await checkPending();
+  }
+  async function checkPending() {
+    if (!session) return;
+    const { project, form } = session;
+    const reading = form.readPending(archive, project);
+    workControls();
+    const found = await reading;
     scope.signal.throwIfAborted();
+    if (session?.form !== form) return;
+    if (found) for (const receipt of found) receipts.set(receipt.workId, receipt);
     workControls();
     const pending = pendingWork();
-    if (!task && !archiveCheck && pending.length === 1) void ask(pending[0]).catch(report);
+    if (!task && !form.archiveCheck && pending.length === 1) void ask(pending[0]).catch(report);
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
@@ -1200,23 +1233,43 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     return message;
   }
+  function restorePartner() {
+    if (!partners.length || !session) return;
+    const target = select('partner');
+    const match = session.form.recipient(partners);
+    target.options[0].text = session.form.partner && !match ? '原伙伴不可用，请重新选择' : '选择一位伙伴';
+    target.selectedIndex = match ? partners.indexOf(match) + 1 : 0;
+  }
+  function selectedPartner() {
+    const visible = partners[select('partner').selectedIndex - 1];
+    return visible === session?.form.recipient(partners) ? visible : undefined;
+  }
   function updateSubmit(pending = pendingWork()) {
+    if (!session) return;
     button('submit').disabled =
-      !!viewed || !!task || !!archiveCheck || pending.length > 0 || !promptField.value.trim();
+      !!viewed ||
+      !!task ||
+      !!session.form.archiveCheck ||
+      pending.length > 0 ||
+      !selectedPartner() ||
+      !promptField.value.trim();
   }
   function workControls() {
     if (!session) return;
     const pending = pendingWork();
     const here = task?.form === session.form;
+    const { archiveCheck } = session.form;
     get('workState').textContent =
       archiveCheck === 'failed'
-        ? '无法读取伙伴任务记录。请重开工程核对后再提交。'
-        : task && !here
-          ? '正在处理另一个工程的请求。'
-          : session.form.message;
+        ? '无法读取伙伴任务记录。请重试后再提交。'
+        : archiveCheck === 'reading'
+          ? '正在核对伙伴任务…'
+          : task && !here
+            ? '正在处理另一个工程的请求。'
+            : session.form.message;
     get('pending').textContent = here
       ? '处理中'
-      : pending.length
+      : pending.length || archiveCheck === 'failed'
         ? '待核对'
         : session.project.candidates.length
           ? String(session.project.candidates.length)
@@ -1224,7 +1277,15 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('cancel').hidden = !here || !task?.controller || task.controller.signal.aborted;
     updateSubmit(pending);
     tracking.replaceChildren();
-    if (task) return;
+    if (archiveCheck === 'failed')
+      tracking.append(
+        action('重新读取任务', () =>
+          run(async () => {
+            if (session?.form.archiveCheck === 'failed') await checkPending();
+          }),
+        ),
+      );
+    if (archiveCheck || task) return;
     if (session.form.failed && !pending.length)
       tracking.append(requestHeading('上次请求', session.form.failed));
     for (const receipt of pending) {
@@ -1257,13 +1318,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
   }
   async function ask(previous?: PartnerReceipt, cancel = false) {
-    if (!session || task || (!previous && (viewed || archiveCheck || pendingWork().length))) return;
+    if (!session || task || session.form.archiveCheck || (!previous && (viewed || pendingWork().length))) return;
     const { project: base, form } = session;
     const before = position;
     const auto = !previous && input('auto').checked;
     const prompt = previous?.request ?? promptField.value.trim();
-    const agent = partners[select('partner').selectedIndex - 1];
-    if (!previous && !agent) throw new Error('请先在 Nimi 中选择可用伙伴。');
+    const agent = selectedPartner();
+    if (!previous && !agent) throw new Error('请先选择可用伙伴。');
     if (!prompt) throw new Error('请先输入希望伙伴修改的内容。');
     // Keep the submitted revision separate from later typing, even if the
     // author retypes the same words before a slow receipt arrives.
@@ -1283,7 +1344,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     try {
       const candidate = previous
         ? await recoverPartner(scope, base, previous, cancel)
-        : await askPartner(scope, agent, base, prompt, controller.signal, async (r) => {
+        : await askPartner(scope, agent!, base, prompt, controller.signal, async (r) => {
             receipt = r;
             submitted.workId = r.workId;
             receipts.set(r.workId, r);
@@ -1559,6 +1620,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       if (session) session.form.draft = { text: promptField.value };
       updateSubmit();
     };
+    select('partner').onchange = () => {
+      if (session) session.form.partner = partners[select('partner').selectedIndex - 1];
+      restorePartner();
+      updateSubmit();
+    };
     get('ask').onsubmit = (e) => {
       e.preventDefault();
       void ask().catch(report);
@@ -1578,6 +1644,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     refresh.disabled = true;
     target.replaceChildren(new Option('正在读取伙伴…', ''));
     partners = [];
+    updateSubmit();
     try {
       const all = await scope.client.agentWork.listReferences();
       if (scope.signal.aborted) return;
@@ -1586,6 +1653,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         new Option(all.length ? '选择一位伙伴' : '暂无可用伙伴', ''),
         ...all.map((p, i) => new Option(p.displayName, String(i))),
       );
+      restorePartner();
+      updateSubmit();
     } catch (e) {
       if (!scope.signal.aborted) {
         target.replaceChildren(new Option('伙伴列表不可用', ''));
