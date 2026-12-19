@@ -2301,6 +2301,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
     el('clarify').hidden = true;
+    artistAnswer.value = '';
+    el('artistQuestion').textContent = '';
     el('job').textContent = text;
     el('jobFindings').replaceChildren();
     const details = el<HTMLDetailsElement>('jobDetails');
@@ -2903,7 +2905,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       summary.append(p);
     };
     if (seed && prior?.waiting) note('上次云端结果未确认，仍可能计费。新任务会另计费用。', true);
-    if (answer) note('看图模型将收到这段问答。下面的补充要求会保存在本次制作里。\n' + answer.answer);
+    if (answer) note('看图模型将收到这段问答，补充要求会保存在本次制作里。\n' + answer.answer);
     if (seed === 'eyes') note('只为闭眼的原稿补画睁眼特写。另存候选，眼形和瞳色由你确认。');
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
     else if (typeof seed === 'object')

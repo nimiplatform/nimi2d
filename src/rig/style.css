@@ -1057,7 +1057,7 @@
   .models { order: 1; }
   &:has(#rig-send[hidden]) #rig-choice { display: none; }
   &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-moments, #rig-job, #rig-adopt, #rig-sceneNote, #rig-useRegions, #rig-resume, #rig-underpaint, #rig-jobDetails, #rig-usage, #rig-clarify) { order: -1; }
-  &:has(#rig-clarify:not([hidden])) {
+  &:has(#rig-making[hidden]):has(#rig-send[hidden]):has(#rig-clarify:not([hidden])) {
     #rig-adopt, #rig-sceneNote, #rig-underpaint, #rig-useRegions { order: 0; }
     #rig-resume { background: var(--accent); color: #122421; }
     #rig-adopt { background: transparent; color: var(--text); border-color: var(--border); }
