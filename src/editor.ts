@@ -144,6 +144,15 @@ export class RequestForm {
 type LocalForm = RequestForm & { view: MotionView; revisit?: boolean };
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: LocalForm };
 
+// A shelf selection rechecks both files even if the editor is still mounted.
+// An unresolved initial write can also reopen as a candidate at the same digest.
+export async function readMotionForOpen(archive: Archive, file: string, active?: OpenProject) {
+  const saved = await archive.open(file);
+  const data = await archive.body(saved.project.bodySha256);
+  if (active?.digest === saved.digest && active.project.current.id === saved.project.current.id) return;
+  return { ...saved, data };
+}
+
 export function motionQueue(signal: AbortSignal, opened: () => number) {
   let updating = Promise.resolve();
   function enqueue<T>(work: () => Promise<T>) {
@@ -357,14 +366,14 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function open(file: string) {
     load(async (ticket) => {
-      if (session && file === 'motion/projects/' + session.project.id + '.json') {
+      const saved = await readMotionForOpen(archive, file, session);
+      if (ticket !== opening) return;
+      if (!saved) {
         enter();
-        if (session.form.archiveCheck === 'failed') await checkPending();
+        if (session?.form.archiveCheck === 'failed') await checkPending();
         return;
       }
-      const saved = await archive.open(file);
-      if (ticket !== opening) return;
-      await mount(saved.project, await archive.body(saved.project.bodySha256), ticket, saved.digest);
+      await mount(saved.project, saved.data, ticket, saved.digest);
     });
   }
   function pick(transfer?: Project) {

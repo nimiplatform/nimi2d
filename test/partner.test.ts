@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createNimiError } from '@nimiplatform/sdk/types';
+import { readMotionForOpen } from '../src/editor';
 import { sha256 } from '../src/glb';
 import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from '../src/partner';
 import { conflict, createProject, decide, edit, offer, travel, type PartnerReceipt } from '../src/project';
@@ -145,6 +146,54 @@ function archiveFixture() {
   };
   return { open: () => new Archive(assets as unknown as ConstructorParameters<typeof Archive>[0]), files };
 }
+
+test('reselecting an active project recovers a newer edit and pending work after a stale undo', async () => {
+  const storage = archiveFixture(),
+    archive = storage.open(),
+    f = workFixture();
+  const body = new Uint8Array([1, 2, 3]);
+  f.project.bodySha256 = await sha256(body);
+  const model = 'motion/models/' + f.project.bodySha256 + '.vrm';
+  const path = 'motion/projects/' + f.project.id + '.json';
+  storage.files.set(model, body);
+  const motion = f.project.current.motion;
+  const opened = await archive.save(edit(f.project, { ...motion, lean: 5 }, 'first edit'));
+  assert.equal(await readMotionForOpen(archive, path, opened), undefined);
+  const pending = offer(opened.project, await f.ask((r) => archive.track(r)));
+  const latest = await archive.save(edit(pending, { ...motion, lean: 7 }, 'later edit'), opened);
+  await assert.rejects(archive.save(travel(opened.project, 'past'), opened), /revision conflict/);
+  const fresh = await readMotionForOpen(archive, path, opened);
+  assert.deepEqual(fresh, { ...latest, data: body });
+  assert.equal(fresh.project.candidates.length, 1);
+  const [candidate] = fresh.project.candidates;
+  assert.ok(conflict(fresh.project.current.motion, candidate, candidate.changes[0]));
+  storage.files.set(model, new Uint8Array([3, 2, 1]));
+  await assert.rejects(readMotionForOpen(archive, path, fresh), /模型已改变/);
+  storage.files.delete(model);
+  await assert.rejects(readMotionForOpen(archive, path, fresh), /missing/);
+  assert.deepEqual(storage.files.get(path), encode(latest.project));
+});
+
+test('a shelf reopen still projects an unconfirmed initial write to review at the same digest', async () => {
+  const storage = archiveFixture(),
+    archive = storage.open(),
+    f = workFixture();
+  const body = new Uint8Array([1, 2, 3]);
+  f.project.bodySha256 = await sha256(body);
+  storage.files.set('motion/models/' + f.project.bodySha256 + '.vrm', body);
+  const origin = await archive.save(f.project);
+  const suggestion = await f.ask((r) => archive.track(r));
+  const pending = offer(f.project, suggestion);
+  const adopted = offer(f.project, suggestion, { initialRevision: 1, untouched: true, validated: true });
+  const written = await archive.saveInitial(origin, adopted, pending, () => true);
+  const file = 'motion/projects/' + f.project.id + '.json';
+  const reopened = await readMotionForOpen(archive, file, written);
+  assert.ok(reopened);
+  assert.equal(reopened.digest, written.digest);
+  assert.deepEqual(reopened.project.current, f.project.current);
+  assert.deepEqual(reopened.project.candidates, pending.candidates);
+  assert.equal(await readMotionForOpen(archive, file, reopened), undefined);
+});
 
 test('subscription and close failures still read the original successful execution once', async () => {
   const f = workFixture();
