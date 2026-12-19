@@ -52,6 +52,7 @@ import {
   expressionReview,
 } from './stage';
 import { Archive, encode, type OpenProject } from './storage';
+import { MotionView, type MotionCursor, type MotionDraft } from './motion-view';
 import { createSuggestionReceiver, receiveSuggestion } from './integration';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -112,7 +113,7 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
   setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
 export class RequestForm {
-  draft?: { text: string; workId?: string };
+  draft?: MotionDraft;
   message = '';
   failed?: string;
   partner?: Partner;
@@ -138,7 +139,8 @@ export class RequestForm {
     }
   }
 }
-type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: RequestForm };
+type LocalForm = RequestForm & { view: MotionView };
+type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: LocalForm };
 
 export function motionQueue(signal: AbortSignal, opened: () => number) {
   let updating = Promise.resolve();
@@ -182,12 +184,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     position = 0,
     opened = 0;
   const promptField = get<HTMLTextAreaElement>('prompt');
-  const forms = new Map<string, RequestForm>();
+  const forms = new Map<string, LocalForm>();
   let task: { form: RequestForm; controller?: AbortController } | undefined;
   const candidateChecks: (() => void)[] = [];
-  // Changes are immutable within a proposal. Keep the author's exclusions
-  // when another clip is selected or an unrelated revision is committed.
-  const excluded = new Map<string, Set<number>>();
+  const viewWarning = document.createElement('p');
+  viewWarning.setAttribute('role', 'alert');
+  viewWarning.hidden = true;
+  document.querySelector('.propertyBody')!.prepend(viewWarning);
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
@@ -250,6 +253,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
   }
   function pause() {
+    if (playing) remember();
     playing = false;
     cancelAnimationFrame(frame);
     button('play').ariaLabel = button('play').textContent = '播放';
@@ -300,16 +304,18 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         Math.abs(f.error).toFixed(2) +
         '°';
   }
-  function seek(ms: number) {
+  function seek(ms: number, scrubbing = false) {
     timelineChoice++;
     pause();
     time = ms;
     draw();
+    remember(scrubbing);
   }
   function previewPosture(m: Motion) {
     pause();
     if (!timelineChoice) time = posturePreviewTime(m);
     draw(m);
+    remember(true);
   }
   function play(until?: number) {
     if (playing) {
@@ -389,12 +395,48 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       await mount(project, bytes, ticket);
     });
   }
-  type Track = 'body' | 'eye' | 'face';
+  type Track = MotionCursor['track'];
   let track: Track = 'body';
-  let editPosition:
-    | { time: number; timelineChoice: number; track: Track; selected: string; selectedExpression: string }
-    | undefined;
-  function panel(view: string) {
+  let activePanel: MotionCursor['panel'] = 'inspect';
+  let editPosition: (MotionCursor & { timelineChoice: number }) | undefined;
+  let delayed: number | undefined;
+  function showViewWarning(form: LocalForm) {
+    if (scope.signal.aborted || session?.form !== form) return;
+    viewWarning.textContent = form.view.warning;
+    viewWarning.hidden = !form.view.warning;
+  }
+  function saveView(form: LocalForm) {
+    void form.view.save(form.draft).then(() => showViewWarning(form));
+  }
+  function remember(defer = false) {
+    if (!session) return;
+    const { form } = session;
+    const place = editPosition ?? { time, panel: activePanel, track, selected, selectedExpression };
+    form.view.cursor = {
+      time: Math.round(place.time),
+      panel: place.panel,
+      track: place.track,
+      selected: place.selected,
+      selectedExpression: place.selectedExpression,
+    };
+    clearTimeout(delayed);
+    delayed = undefined;
+    if (defer) delayed = window.setTimeout(flushView, 180);
+    else saveView(form);
+  }
+  function flushView() {
+    if (session && delayed !== undefined) {
+      clearTimeout(delayed);
+      delayed = undefined;
+      saveView(session.form);
+    }
+  }
+  function leaveView() {
+    if (playing) remember();
+    else flushView();
+  }
+  function panel(view: MotionCursor['panel']) {
+    activePanel = view;
     for (const b of document.querySelectorAll<HTMLButtonElement>('#properties [data-view]')) {
       const show = b.dataset.view === view;
       b.setAttribute('aria-pressed', String(show));
@@ -421,11 +463,17 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     if ((await sha256(data)) !== project.bodySha256)
       throw new Error('身体与工程摘要不匹配，请选择原始 VRM。');
     const model = await loadModel(data);
+    let form = forms.get(project.id);
     try {
       scope.signal.throwIfAborted();
       if (!digest) {
         await archive.storeBody(data);
         digest = (await archive.save(project)).digest;
+      }
+      if (!form) {
+        const view = new MotionView(archive, project);
+        form = Object.assign(new RequestForm(), { view });
+        form.draft = await view.restore(project);
       }
       scope.signal.throwIfAborted();
       // Loading the model can outlive a newer choice on the project shelf.
@@ -441,20 +489,22 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     stopSharing();
     pause();
+    flushView();
     position++;
     opened++;
-    time = 0;
-    timelineChoice = 0;
+    const cursor = form.view.cursor;
+    time = Math.min(cursor?.time ?? 0, project.current.motion.duration);
+    timelineChoice = cursor ? 1 : 0;
     editPosition = undefined;
     draft = undefined;
-    selected = project.current.motion.blinks.at(-1)!.id;
+    selected = cursor?.selected ?? project.current.motion.blinks.at(-1)!.id;
     const support = expressionSupport(model);
-    const form = forms.get(project.id) ?? new RequestForm();
     forms.set(project.id, form);
     promptField.value = form.draft?.text ?? '';
     session = { project, digest, body, model, support, form };
+    showViewWarning(form);
     restorePartner();
-    selectedExpression = '';
+    selectedExpression = cursor?.selectedExpression ?? '';
     for (const preset of ['happy', 'aa'] as const) {
       input(preset).disabled = !support[preset];
       input(preset).value = '0';
@@ -466,7 +516,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     input('auto').checked = false;
     viewed = undefined;
     enter();
-    inspect('body');
+    inspect(cursor?.track ?? 'body', false);
+    panel(cursor?.panel ?? 'inspect');
     button('motionName').textContent = projectTitle(project.name);
 
     get('identity').textContent = body.meta.name + ' · ' + body.meta.authors.join(', ');
@@ -516,6 +567,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       if (!submitted) viewed = undefined;
       pause();
       refresh();
+      remember();
     } else {
       candidates(true);
       input('auto').disabled = true;
@@ -720,7 +772,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     useGaze.hidden = !gazeTrial;
     // Exploring a candidate or an old revision must not change where the
     // author was working, including when the compared clip is shorter.
-    if (m) editPosition ??= { time, timelineChoice, track, selected, selectedExpression };
+    if (m) editPosition ??= { time, timelineChoice, panel: activePanel, track, selected, selectedExpression };
     else if (editPosition) {
       ({ time, timelineChoice, selected, selectedExpression } = editPosition);
       inspect(editPosition.track, false);
@@ -1107,6 +1159,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function candidates(append = false) {
     const p = session!.project;
+    const { excluded } = session!.form.view;
     const panel = get('candidates');
     get('pending').textContent = p.candidates.length ? String(p.candidates.length) : '';
     // A late suggestion must not rebuild the checkboxes under the author's cursor.
@@ -1116,7 +1169,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     panel.append(
       ...p.candidates.slice(panel.childElementCount).map((c) => {
-        const key = p.id + '/' + c.id;
+        const key = c.id;
         const skipped = excluded.get(key) ?? new Set<number>();
         excluded.set(key, skipped);
         const article = document.createElement('article');
@@ -1128,8 +1181,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           check.type = 'checkbox';
           check.checked = !skipped.has(i) && (op.kind === 'insert' || !conflict(current(), c, op));
           check.onchange = () => {
+            // Only the author's own exclusions persist. A warning is
+            // recalculated against the current motion on every reopen.
+            if (check.checked) skipped.delete(i);
+            else skipped.add(i);
             if (viewed) show();
             checkEffects();
+            remember();
           };
           label.append(check, description);
           article.append(label);
@@ -1151,8 +1209,6 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             check.disabled = !!issue;
             if (issue) check.checked = false;
             const warning = issue ?? warnings[i];
-            if (check.checked) skipped.delete(i);
-            else skipped.add(i);
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
           });
           previous = warnings;
@@ -1188,6 +1244,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
               await commit(decide(session.project, c.id, ids, true));
               excluded.delete(key);
+              remember();
             }),
           ),
           action('放弃', () =>
@@ -1195,6 +1252,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               if (session?.project.current === p.current) {
                 await commit(decide(session.project, c.id, [], false));
                 excluded.delete(key);
+                remember();
               }
             }),
           ),
@@ -1349,6 +1407,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             submitted.workId = r.workId;
             receipts.set(r.workId, r);
             scope.signal.throwIfAborted();
+            if (submitted === form.draft) saveView(form);
             if (!controller.signal.aborted) form.message = '伙伴正在处理。你可以继续手动编辑。';
             workControls();
             try {
@@ -1395,6 +1454,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         if (form.draft?.workId === candidate.id) {
           form.draft = undefined;
           if (visible) promptField.value = '';
+          saveView(form);
         }
         if (visible && !get('motion').hidden && (initial || warning))
           notice(warning || '已自动采用到本地', !!warning);
@@ -1422,17 +1482,25 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
   }
   function bind() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) leaveView();
+    }, { signal: scope.signal });
+    window.addEventListener('pagehide', leaveView, { signal: scope.signal });
     for (const event of ['pointerdown', 'keydown', 'input', 'change', 'click', 'wheel']) {
       get('motion').addEventListener(event, () => {
         position++;
       });
     }
     for (const b of document.querySelectorAll<HTMLButtonElement>('#properties [data-view]'))
-      b.onclick = () => panel(b.dataset.view!);
+      b.onclick = () => {
+        panel(b.dataset.view as MotionCursor['panel']);
+        remember();
+      };
     for (const b of document.querySelectorAll<HTMLButtonElement>('#inspect [data-track]'))
       b.onclick = () => {
         inspect(b.dataset.track as Track);
         show(viewed, previewTitle);
+        remember();
       };
     button('blinkTrack').onclick = () => {
       const blink = (viewed ?? displayed()).blinks.find((b) => b.id === selected);
@@ -1453,6 +1521,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         Math.round(
           Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) * (viewed ?? displayed()).duration,
         ),
+        true,
       );
     };
     timeline.onpointerdown = (event) => {
@@ -1463,6 +1532,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     timeline.onpointermove = (event) => {
       if (timeline.hasPointerCapture(event.pointerId)) seekAt(event);
     };
+    timeline.onlostpointercapture = flushView;
     button('posture').onclick = button('bodyTrack').onclick = () => {
       inspect('body');
       show(viewed, previewTitle);
@@ -1556,7 +1626,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('reset').onclick = () => stage?.reset();
     button('play').onclick = () => play();
     button('stop').onclick = () => seek(0);
-    input('scrub').oninput = () => seek(+input('scrub').value);
+    input('scrub').oninput = () => seek(+input('scrub').value, true);
+    input('scrub').onchange = flushView;
     input('split').oninput = () => draw();
     for (const key of ['happy', 'aa', 'protect'])
       input(key).oninput = () => {
@@ -1618,8 +1689,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       });
     promptField.oninput = () => {
       if (session) session.form.draft = { text: promptField.value };
+      remember(true);
       updateSubmit();
     };
+    promptField.onchange = flushView;
     select('partner').onchange = () => {
       if (session) session.form.partner = partners[select('partner').selectedIndex - 1];
       restorePartner();
@@ -1671,6 +1744,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     importFiles,
     away() {
       pause();
+      flushView();
       position++;
     },
     close() {
@@ -1679,6 +1753,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       button('motionTab').disabled = get('motion').inert = false;
       stopSharing();
       pause();
+      flushView();
       task?.controller?.abort();
       trackSize.disconnect();
       stage?.close();

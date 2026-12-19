@@ -1,0 +1,94 @@
+import { z } from 'zod';
+import { hasSuggestion, type Project } from './project';
+import type { Archive } from './storage';
+
+const cursor = z.strictObject({
+  time: z.int().min(0).max(60_000),
+  panel: z.enum(['inspect', 'mix', 'suggest']),
+  track: z.enum(['body', 'eye', 'face']),
+  selected: z.uuid(),
+  selectedExpression: z.union([z.uuid(), z.literal('')]),
+});
+const local = z.strictObject({
+  projectId: z.uuid(),
+  bodySha256: z.hash('sha256'),
+  cursor,
+  draft: z.strictObject({ text: z.string().max(1600), workId: z.uuid().optional() }).optional(),
+  excluded: z.record(z.uuid(), z.array(z.int().min(0).max(11)).max(12)),
+});
+export type MotionCursor = z.infer<typeof cursor>;
+export type MotionDraft = z.infer<typeof local>['draft'];
+
+// Each open project owns its own conditional writes. A lost or competing
+// view update must never change the project's revision or storage digest.
+export class MotionView {
+  cursor?: MotionCursor;
+  readonly excluded = new Map<string, Set<number>>();
+  warning = '';
+  private digest?: string;
+  private readable = true;
+  private saved?: string;
+  private latest?: string;
+  private writes = Promise.resolve();
+  private readonly path: string;
+  private readonly projectId: string;
+  private readonly bodySha256: string;
+
+  constructor(
+    private archive: Archive,
+    project: Project,
+  ) {
+    this.projectId = project.id;
+    this.bodySha256 = project.bodySha256;
+    this.path = 'motion/view/' + project.id + '.json';
+  }
+
+  async restore(project: Project): Promise<MotionDraft> {
+    try {
+      if (!(await this.archive.list(this.path)).some((a) => a.relativePath === this.path)) return;
+      const { bytes, digest } = await this.archive.read(this.path);
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      const data = local.parse(JSON.parse(text));
+      if (data.projectId !== this.projectId || data.bodySha256 !== this.bodySha256)
+        throw new Error('编辑位置与当前工程不符。');
+      this.digest = digest;
+      this.saved = text;
+      this.cursor = data.cursor;
+      for (const c of project.candidates) {
+        const skip = data.excluded[c.id]?.filter((i) => i < c.changes.length);
+        if (skip?.length) this.excluded.set(c.id, new Set(skip));
+      }
+      // Only the exact submitted draft may be cleared by its result.
+      if (data.draft?.workId && hasSuggestion(project, data.draft.workId)) return;
+      return data.draft;
+    } catch {
+      this.readable = false;
+      this.warning = '无法读取本机编辑位置和草稿，本次不会覆盖它们。动作仍可正常保存。';
+    }
+  }
+
+  save(draft: MotionDraft) {
+    if (!this.readable || !this.cursor) return this.writes;
+    const text = JSON.stringify({
+      projectId: this.projectId,
+      bodySha256: this.bodySha256,
+      cursor: this.cursor,
+      draft: draft && { text: draft.text, workId: draft.workId },
+      excluded: Object.fromEntries(
+        [...this.excluded].filter(([, s]) => s.size).map(([id, s]) => [id, [...s]]),
+      ),
+    });
+    this.latest = text;
+    this.writes = this.writes.then(async () => {
+      if (text !== this.latest || text === this.saved) return;
+      try {
+        this.digest = await this.archive.write(this.path, new TextEncoder().encode(text), this.digest);
+        this.saved = text;
+        this.warning = '';
+      } catch {
+        this.warning = '编辑位置和草稿未保存。请检查本机存储或其他窗口中的修改。';
+      }
+    });
+    return this.writes;
+  }
+}
