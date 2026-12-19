@@ -83,10 +83,14 @@ test('restores only the local cursor, draft and remaining exclusions by suggesti
   assert.deepEqual(await reopened.restore(p), { text: 'Draft' });
   assert.deepEqual(reopened.cursor, cursor);
   assert.deepEqual(reopened.excluded.get(suggestion.id), new Set([1]));
-  const decided = decide(p, suggestion.id, [], false);
+  const decided = decide(p, suggestion.id, [0], false);
   const later = new MotionView(archive, decided);
   await later.restore(decided);
-  assert.equal(later.excluded.size, 0);
+  assert.deepEqual(later.excluded.get(suggestion.id), new Set([1]));
+  const done = decide(decided, decided.decisions[0], [1], false);
+  const reopenedAgain = new MotionView(archive, done);
+  await reopenedAgain.restore(done);
+  assert.equal(reopenedAgain.excluded.size, 0);
 });
 
 test('receipts clear only the submitted copy, even when the author retypes exactly the same words', async () => {

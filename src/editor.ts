@@ -31,6 +31,7 @@ import {
   offer,
   hasSuggestion,
   decide,
+  remaining,
   preview,
   conflict,
   blinkIssue,
@@ -41,6 +42,7 @@ import {
   type Patch,
   type PartnerReceipt,
   type Suggestion,
+  type Decision,
 } from './project';
 import {
   Stage,
@@ -139,7 +141,7 @@ export class RequestForm {
     }
   }
 }
-type LocalForm = RequestForm & { view: MotionView };
+type LocalForm = RequestForm & { view: MotionView; revisit?: boolean };
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: LocalForm };
 
 export function motionQueue(signal: AbortSignal, opened: () => number) {
@@ -1169,23 +1171,22 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     return details;
   }
   function candidates(append = false) {
-    const p = session!.project;
-    const { excluded } = session!.form.view;
+    const { project: p, form } = session!;
+    const { excluded } = form.view;
     const panel = get('candidates');
     get('pending').textContent = p.candidates.length ? String(p.candidates.length) : '';
-    // A late suggestion must not rebuild the checkboxes under the author's cursor.
-    if (!append) {
-      panel.replaceChildren();
-      candidateChecks.length = 0;
-    }
-    panel.append(
-      ...p.candidates.slice(panel.childElementCount).map((c) => {
+    const cards = (items: (Suggestion | Decision)[]) =>
+      items.map((item) => {
+        const prior = 'candidate' in item ? item : undefined;
+        const c = 'candidate' in item ? item.candidate : item;
+        const indices = prior && remaining(prior);
         const key = c.id;
         const skipped = excluded.get(key) ?? new Set<number>();
         excluded.set(key, skipped);
         const article = document.createElement('article');
         article.append(requestHeading(c.source, c.request));
         const boxes = c.changes.map((op, i) => {
+          if (indices && !indices.includes(i)) return;
           const label = document.createElement('label'),
             description = document.createTextNode(''),
             check = document.createElement('input');
@@ -1204,18 +1205,20 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           article.append(label);
           return { check, description };
         });
-        const choices = () => boxes.flatMap(({ check }, i) => (check.checked ? [i] : []));
+        const choices = () => boxes.flatMap((box, i) => (box?.check.checked ? [i] : []));
         let previous: (string | null | undefined)[] = [];
         function checkEffects() {
           const checked = choices();
           const warnings = review(c, checked);
-          boxes.forEach(({ check }, i) => {
-            if (warnings[i] && warnings[i] !== previous[i]) check.checked = false;
+          boxes.forEach((box, i) => {
+            if (box && warnings[i] && warnings[i] !== previous[i]) box.check.checked = false;
           });
           // Recheck after excluding new warnings. A shorter hold may have
           // been the only thing making room for a selected insertion.
           const kept = choices().map((i) => c.changes[i]);
-          boxes.forEach(({ check, description }, i) => {
+          boxes.forEach((box, i) => {
+            if (!box) return;
+            const { check, description } = box;
             const issue = blinkIssue(current(), c.changes[i], kept);
             check.disabled = !!issue;
             if (issue) check.checked = false;
@@ -1250,28 +1253,52 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               const effects = checkEffects();
               const ids = choices();
               if (!ids.length) throw new Error('请勾选要采用的修改。');
-              const warnings = ids.filter((i) => effects[i]).map((i) => boxes[i].description.data);
+              const warnings = ids.filter((i) => effects[i]).map((i) => boxes[i]!.description.data);
               if (warnings.length && !(await confirm('确认冲突项', warnings.join('\n')))) return;
               if (session?.project.current !== p.current) throw new Error('工程已改变，请重新检查。');
-              await commit(decide(session.project, c.id, ids, true));
-              excluded.delete(key);
-              remember();
-            }),
-          ),
-          action('放弃', () =>
-            run(async () => {
-              if (session?.project.current === p.current) {
-                await commit(decide(session.project, c.id, [], false));
-                excluded.delete(key);
-                remember();
-              }
+              const next = decide(session.project, prior ?? key, ids, true);
+              await commit(next);
+              if (next.current === p.current && !get('motion').hidden) notice('已采用，动作与当前版本一致。');
             }),
           ),
         );
+        if (!prior)
+          row.append(
+            action('暂不采用', () =>
+              run(async () => {
+                if (session?.project.current === p.current) await commit(decide(session.project, key, [], false));
+              }),
+            ),
+          );
         article.append(row);
         return article;
-      }),
-    );
+      });
+    // Keep earlier suggestions collapsed until requested. A late arrival
+    // must not rebuild either set of checkboxes under the author's cursor.
+    if (!append) {
+      panel.replaceChildren();
+      candidateChecks.length = 0;
+      const history = p.decisions.filter((d) => remaining(d).length).reverse();
+      if (history.length) {
+        const past = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '再看未采用的建议';
+        past.append(summary);
+        panel.append(past);
+        past.ontoggle = () => {
+          if (past.parentElement !== panel) return;
+          form.revisit = past.open;
+          if (past.open && !past.querySelector('article')) {
+            past.append(...cards(history));
+            motionActions();
+          }
+        };
+        past.open = !!form.revisit;
+      } else form.revisit = false;
+    }
+    const past = panel.querySelector(':scope > details');
+    const shown = panel.querySelectorAll(':scope > article').length;
+    for (const article of cards(p.candidates.slice(shown))) panel.insertBefore(article, past);
     motionActions();
   }
   function pendingWork() {

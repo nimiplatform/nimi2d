@@ -19,6 +19,7 @@ import {
   pose,
   preview,
   projectSchema,
+  remaining,
   travel,
 } from '../src/project';
 import { importBlinks } from '../src/import-blinks';
@@ -148,6 +149,84 @@ test('a late blink insertion and hold may become exclusive without blocking the 
     assert.deepEqual(undone.current, moved.current);
     assert.deepEqual(travel(undone, 'future').current.motion, next);
   }
+});
+
+test('revisit only the unused parts of a late suggestion using the original blink identities', () => {
+  const p = start();
+  const [first, last] = p.current.motion.blinks;
+  const extra = makeBlink(930);
+  const c = makeSuggestion(p, 'Partner', 'A gentler lean and a slower first blink', [
+    { kind: 'lean', value: 5 },
+    { kind: 'hold', id: first.id, value: 140 },
+    { kind: 'insert', blink: extra },
+  ]);
+  const moved = edit(p, { ...p.current.motion, blinks: [{ ...first, start: 600 }, last] }, 'move');
+  const partial = reopened(decide(offer(moved, c), c.id, [0], false));
+  const [prior] = partial.decisions;
+  assert.deepEqual(prior.candidate, c);
+  assert.deepEqual(remaining(prior), [1, 2]);
+  assert.equal(offer(partial, c), partial);
+  assert.throws(() => decide(partial, prior, [0], true), /已处理/);
+  assert.throws(() => decide(partial, prior, [1, 2], true), /重叠/);
+  const changed = edit(partial, { ...partial.current.motion, lean: 7 }, 'author');
+  const continued = reopened(decide(changed, prior, [1], false));
+  assert.equal(continued.current.motion.lean, 7);
+  assert.deepEqual(continued.current.motion.blinks, [{ ...first, start: 600, hold: 140 }, last]);
+  assert.deepEqual(continued.decisions.map(remaining), [[2]]);
+  assert.deepEqual(continued.decisions[0].accepted, c.changes.slice(0, 2));
+  assert.deepEqual(continued.decisions[0].candidate, c);
+  assert.deepEqual(continued.candidates, []);
+  assert.throws(() => decide(continued, prior, [2], true), /已处理/);
+  assert.throws(() => decide(continued, continued.decisions[0], [2], false), /冲突/);
+  const undone = reopened(travel(continued, 'past'));
+  assert.deepEqual(undone.current, changed.current);
+  assert.deepEqual(travel(undone, 'future').current, continued.current);
+  const alternative = reopened(decide(undone, undone.decisions[0], [2], false));
+  assert.deepEqual(alternative.current.motion.blinks, [{ ...first, start: 600 }, extra, last]);
+  assert.deepEqual(remaining(alternative.decisions[0]), []);
+  assert.throws(() => decide(alternative, alternative.decisions[0], [2], true), /已处理/);
+});
+
+test('revisiting a declined suggestion rechecks later edits and preserves unrelated choices', () => {
+  const p = start();
+  const c = makeSuggestion(p, 'Partner', 'Lean less', [{ kind: 'lean', value: 5 }]);
+  const other = makeSuggestion(p, 'Partner', 'Nod', [{ kind: 'nod', value: 1 }]);
+  const declined = reopened(decide(offer(offer(p, c), other), c.id, [], false));
+  assert.deepEqual(declined.current, p.current);
+  assert.deepEqual(declined.past, []);
+  const edited = reopened(edit(declined, { ...p.current.motion, lean: 8 }, 'manual'));
+  const [prior] = edited.decisions;
+  assert.deepEqual(remaining(prior), [0]);
+  assert.throws(() => decide(edited, prior, [0], false), /冲突/);
+  const expected = preview(edited, prior.candidate, [0]);
+  const result = reopened(decide(edited, prior, [0], true));
+  assert.deepEqual(result.current.motion, expected);
+  assert.equal(result.current.motion.lean, 5);
+  assert.deepEqual(result.candidates, [other]);
+  assert.deepEqual(travel(result, 'past').current, edited.current);
+});
+
+test('accepting the existing pose and blink values records only the decision and preserves redo', () => {
+  const p = start();
+  const [first, last] = p.current.motion.blinks;
+  const c = makeSuggestion(p, 'Partner', 'Reduce lean', [
+    { kind: 'lean', value: 5 },
+    { kind: 'nod', value: 0 },
+    { kind: 'hold', id: first.id, value: 60 },
+  ]);
+  const a = edit(p, { ...p.current.motion, lean: 5 }, 'lean');
+  const b = edit(a, { ...a.current.motion, blinks: [first, { ...last, hold: 140 }] }, 'blink');
+  const offered = offer(travel(b, 'past'), c);
+  const partial = decide(offered, c.id, [0], false);
+  const done = decide(partial, partial.decisions[0], [1, 2], false);
+  for (const after of [partial, done]) {
+    assert.equal(after.current, offered.current);
+    assert.equal(after.past, offered.past);
+    assert.equal(after.future, offered.future);
+    assert.deepEqual(travel(reopened(after), 'future').current, b.current);
+  }
+  assert.equal(done.revision, offered.revision + 2);
+  assert.deepEqual(reopened(done).decisions[0].accepted, c.changes);
 });
 
 test('an insertion can depend on a shorter hold, even if listed before it', () => {
@@ -416,6 +495,11 @@ test('scoped cross-app receipt survives review and rejects a different consumer,
   assert.equal(saved.project.current.id, p.current.id);
   const reviewed = reopened(decide(saved.project, saved.project.candidates[0].id, [0], false));
   const receipt = { ...call, operation: 'motion.receipt', inputJson: JSON.stringify(key) };
+  const declined = reopened(decide(saved.project, saved.project.candidates[0].id, [], false));
+  const continued = reopened(decide(declined, declined.decisions[0], [0], false));
+  assert.deepEqual((await receiveSuggestion(continued, receipt)).result, saved.result);
+  assert.equal((await receiveSuggestion(continued, call)).project, continued);
+  assert.deepEqual(continued.decisions[0].candidate, saved.project.candidates[0]);
   assert.deepEqual((await receiveSuggestion(reviewed, receipt)).result, saved.result);
   assert.equal((await receiveSuggestion(reviewed, call)).project, reviewed);
   await assert.rejects(receiveSuggestion(reviewed, { ...receipt, consumerRef: 'two' }));

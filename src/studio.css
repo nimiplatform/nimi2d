@@ -752,6 +752,14 @@ input[type='checkbox'] {
   border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+#motion #candidates > details {
+  margin: 0 0 18px;
+  padding: 0;
+  border: 0;
+}
+#candidates > details > article {
+  margin-top: 14px;
+}
 #suggest .request {
   margin: 0;
   padding: 0;

@@ -97,15 +97,14 @@ const patch = z.discriminatedUnion('kind', [
 ]);
 export const advice = z.strictObject({ changes: z.array(patch).min(1).max(12) });
 export type Patch = z.infer<typeof patch>;
+const target = (op: Patch) => (op.kind === 'hold' ? op.id : op.kind === 'insert' ? op.blink.id : op.kind);
 const suggestion = z.strictObject({
   id,
   source: z.string().min(1).max(200),
   base: version,
   request: z.string().max(2000),
   changes: advice.shape.changes.refine((changes) => {
-    const targets = changes.map((op) =>
-      op.kind === 'hold' ? op.id : op.kind === 'insert' ? op.blink.id : op.kind,
-    );
+    const targets = changes.map(target);
     return new Set(targets).size === targets.length;
   }, '候选重复修改了同一项。'),
   time: z.int().nonnegative(),
@@ -144,6 +143,13 @@ export const projectSchema = z
     return new Set(ids).size === ids.length;
   }, '工程中的建议身份重复，请核对原文件。');
 export type Project = z.infer<typeof projectSchema>;
+export type Decision = Project['decisions'][number];
+
+// Keep original indices for both review and the author's local checkboxes.
+export function remaining({ candidate, accepted }: Decision) {
+  const used = new Set(accepted.map(target));
+  return candidate.changes.flatMap((op, i) => (used.has(target(op)) ? [] : [i]));
+}
 const uuid = () => crypto.randomUUID();
 export function makeBlink(start: number): Blink {
   return { id: uuid(), start, close: 90, hold: 60, open: 125, weight: 1 };
@@ -225,10 +231,13 @@ function apply(m: Motion, op: Patch): Motion {
   switch (op.kind) {
     case 'lean':
     case 'nod':
-      return { ...m, [op.kind]: op.value };
-    case 'hold':
-      if (!m.blinks.some((b) => b.id === op.id)) throw new Error('所选眨眼已被移除。');
+      return m[op.kind] === op.value ? m : { ...m, [op.kind]: op.value };
+    case 'hold': {
+      const blink = m.blinks.find((b) => b.id === op.id);
+      if (!blink) throw new Error('所选眨眼已被移除。');
+      if (blink.hold === op.value) return m;
       return { ...m, blinks: m.blinks.map((b) => (b.id === op.id ? { ...b, hold: op.value } : b)) };
+    }
     case 'insert':
       return { ...m, blinks: [...m.blinks, op.blink].sort((a, b) => a.start - b.start) };
   }
@@ -337,18 +346,34 @@ export function offer(
     );
   return next;
 }
-export function decide(p: Project, candidateId: string, selected: number[], allowConflict: boolean): Project {
-  const c = p.candidates.find((c) => c.id === candidateId);
+export function decide(
+  p: Project,
+  choice: string | Decision,
+  selected: number[],
+  allowConflict: boolean,
+): Project {
+  const prior = typeof choice === 'string' ? undefined : choice;
+  const c = prior?.candidate ?? p.candidates.find((c) => c.id === choice);
   if (!c) throw new Error('找不到待审的候选。');
+  if (prior) {
+    const available = remaining(prior);
+    if (!p.decisions.includes(prior) || !selected.length || selected.some((i) => !available.includes(i)))
+      throw new Error('建议已处理，请重新检查。');
+  }
   const accepted = c.changes.filter((_, i) => selected.includes(i));
   if (!allowConflict && accepted.some((op) => conflict(p.current.motion, c, op, accepted)))
     throw new Error('请确认冲突项。');
-  const next = accepted.length
-    ? edit(p, preview(p, c, selected), '采用建议 · ' + c.source)
-    : { ...p, revision: p.revision + 1 };
+  // A late proposal may match a manual edit. Record the choice without
+  // creating an identical motion frame or clearing the author's redo stack.
+  const m = accepted.reduce(apply, p.current.motion);
+  const next =
+    m === p.current.motion ? { ...p, revision: p.revision + 1 } : edit(p, m, '采用建议 · ' + c.source);
   return {
     ...next,
     candidates: p.candidates.filter((v) => v.id !== c.id),
-    decisions: [...p.decisions, { candidate: c, accepted, time: Date.now() }],
+    decisions: [
+      ...p.decisions.filter((d) => d !== prior),
+      { candidate: c, accepted: [...(prior?.accepted ?? []), ...accepted], time: Date.now() },
+    ],
   };
 }

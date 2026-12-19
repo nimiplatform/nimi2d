@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hasSuggestion, type Project } from './project';
+import { hasSuggestion, remaining, type Project } from './project';
 import type { Archive } from './storage';
 
 const cursor = z.strictObject({
@@ -57,6 +57,12 @@ export class MotionView {
       for (const c of project.candidates) {
         const skip = data.excluded[c.id]?.filter((i) => i < c.changes.length);
         if (skip?.length) this.excluded.set(c.id, new Set(skip));
+      }
+      for (const d of project.decisions) {
+        const skip = data.excluded[d.candidate.id];
+        if (!skip?.length) continue;
+        const rest = remaining(d).filter((i) => skip.includes(i));
+        if (rest.length) this.excluded.set(d.candidate.id, new Set(rest));
       }
       // Only the exact submitted draft may be cleared by its result.
       if (data.draft?.workId && hasSuggestion(project, data.draft.workId)) return;
