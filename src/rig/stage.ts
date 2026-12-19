@@ -554,6 +554,12 @@ export class Stage {
       selection ? Math.max(0, Math.min(1 - span, c - span / 2)) : (1 - span) / 2;
     const x = origin(selection ? (selection.x + selection.w / 2) / page.w : 0.5);
     const y = origin(selection ? (selection.y + selection.h / 2) / page.h : 0.5);
+    this.frame({ x, y, span });
+  }
+
+  frame({ x, y, span }: Stage['view']) {
+    if (!this.figure) return;
+    const { page } = this.figure;
     this.view = { x, y, span };
     this.camera.position.set(((2 * x + span - 1) * page.w) / page.h, 1 - 2 * y - span, 2);
     this.camera.zoom = 1 / span;

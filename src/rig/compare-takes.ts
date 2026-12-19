@@ -17,8 +17,10 @@ export async function compareTakes(
   const play = dialog.querySelector<HTMLButtonElement>('#rig-duetPlay')!;
   const slider = dialog.querySelector<HTMLInputElement>('#rig-duetTime')!;
   const clock = dialog.querySelector<HTMLElement>('#rig-duetClock')!;
+  const swap = dialog.querySelector<HTMLButtonElement>('#rig-duetSwap')!;
   const focus = dialog.querySelectorAll<HTMLButtonElement>('[data-focus]');
   const stages: Stage[] = [];
+  let prior: Stage['view'][] | undefined;
   const pair = [current.figure, proposed.figure];
   const changes = dialog.querySelector<HTMLButtonElement>('[data-focus=changes]')!;
   let generation = 0;
@@ -56,8 +58,30 @@ export async function compareTakes(
   }
   function view(key: string) {
     cancelLocation();
+    zoomState(undefined);
     for (const button of focus) button.setAttribute('aria-pressed', String(button.dataset.focus === key));
     stages.forEach((stage) => stage.focus(key));
+    draw(slider.valueAsNumber);
+  }
+  function zoomState(views: Stage['view'][] | undefined) {
+    prior = views;
+    for (const surface of container.querySelectorAll('canvas')) {
+      surface.setAttribute('aria-pressed', String(!!prior));
+      surface.title = prior ? '还原两边的视角' : '点击放大两边的同一处';
+    }
+  }
+  function magnify(stage: Stage, u: number, v: number) {
+    cancelLocation();
+    if (prior) {
+      stages.forEach((s, i) => s.frame(prior![i]));
+      zoomState(undefined);
+    } else {
+      zoomState(stages.map((s) => s.view));
+      const { x, y, span } = stage.view;
+      const size = span / 3;
+      for (const s of stages)
+        s.frame({ x: x + u * span - size / 2, y: y + v * span - size / 2, span: size });
+    }
     draw(slider.valueAsNumber);
   }
   async function locate() {
@@ -74,6 +98,7 @@ export async function compareTakes(
       }
       const { x, y, width: w, height: h } = detail.boxPx;
       pause();
+      zoomState(undefined);
       for (const button of focus) button.setAttribute('aria-pressed', String(button === changes));
       stages.forEach((s) => s.focus({ x, y, w, h }));
       draw(detail.ms);
@@ -98,6 +123,17 @@ export async function compareTakes(
       const stage = new Stage(surface);
       stages.push(stage);
       stage.load(work);
+      surface.tabIndex = 0;
+      surface.setAttribute('role', 'button');
+      surface.onclick = (event) => {
+        const box = surface.getBoundingClientRect();
+        magnify(stage, (event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+      };
+      surface.onkeydown = (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (!event.repeat) magnify(stage, 0.5, 0.5);
+      };
     }
     dialog.returnValue = '';
     slider.max = String(duration);
@@ -110,6 +146,7 @@ export async function compareTakes(
     for (const button of focus) button.onclick = () => view(button.dataset.focus!);
     changes.onclick = locate;
     play.onclick = toggle;
+    swap.onclick = () => container.append(container.firstElementChild!);
     view(closeUp ? 'face' : 'all');
     dialog.showModal();
     toggle();
@@ -120,7 +157,7 @@ export async function compareTakes(
     pause();
     for (const s of stages) s.dispose();
     container.replaceChildren();
-    play.onclick = slider.oninput = null;
+    play.onclick = swap.onclick = slider.oninput = null;
     for (const button of focus) button.onclick = null;
   }
 }

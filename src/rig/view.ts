@@ -338,6 +338,7 @@ export const layout = `
     <div id="duetFrames"></div>
     <div class="row">
       <button type="button" id="duetPlay">暂停</button>
+      <button type="button" id="duetSwap" title="盯住同一处，来回看两版">左右互换</button>
       <input id="duetTime" aria-label="对照时间" type="range" min="0" step="1" />
       <time id="duetClock"></time>
       <button class="primary" value="keep">采用修改</button>
