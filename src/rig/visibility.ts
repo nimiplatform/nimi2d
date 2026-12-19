@@ -176,7 +176,7 @@ function inspectFigure(
     if (dir === obscured) continue;
     const lens = parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir);
     if (!lens?.lens?.some((child) => child.joint.role === 'light'))
-      warn('light' + dir, name(dir) + '眼缺少独立高光，请对照原稿');
+      warn('light' + dir, name(dir) + '眼高光未单独分层，请对照原稿');
   }
 
   const rest = new Map<number, number>();

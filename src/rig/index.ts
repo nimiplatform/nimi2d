@@ -50,6 +50,7 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
+import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, type Active } from './project';
 import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
@@ -184,6 +185,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     rgb: NonNullable<Stain['sample']>['rgb'] | undefined,
     picking = false;
   let reference: string | undefined;
+  let selectedPNG: File | undefined;
   // The comparison image can belong to a different, still-running take.
   // Keep the actual source with the immutable artwork used to build it.
   const artwork = new WeakMap<Figure, () => Promise<Blob>>();
@@ -214,6 +216,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!reviewing) return;
     if (playing) seek(timeline.valueAsNumber);
     reviewing = undefined;
+    el('moments').replaceChildren();
     withScene = undefined;
     pieceDialog.close('cancel');
     piece = undefined;
@@ -370,6 +373,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (!figure || !stage || (!current && viewport.hidden)) return;
     if (loaded !== figure) {
       stage.load(figure);
+      if (!current && reviewing) {
+        reviewMoments(el('moments'), stage, viewport, figure, (ms, focus) => {
+          if (reviewing !== figure || current || jobAbort) return;
+          showFrames('motionView');
+          select('focus').value = focus;
+          stage!.focus(focus);
+          seek(ms);
+        });
+      }
       stage.focus(select('focus').value);
       loaded = figure;
       showRange();
@@ -1751,7 +1763,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       invalidate();
       if (reference) URL.revokeObjectURL(reference);
       reference = undefined;
-      input('reference').value = '';
+      selectedPNG = undefined;
+      button('newTake').hidden = true;
       input('compare').disabled = true;
       input('compare').parentElement!.hidden = true;
       button('choosePNG').textContent = '选择 PNG 参考图';
@@ -2043,9 +2056,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       completedFor,
     );
     const auto = input('auto');
-    const restored = !!production && !input('reference').files?.length;
-    el('paired').hidden = !reference || !!current || !!jobAbort || restored;
-    el('autoChoice').hidden = !mode.initial || restored;
+    el('paired').hidden = !selectedPNG || !!current || !!jobAbort || !!production;
+    el('autoChoice').hidden = !mode.initial || !!production;
     auto.disabled = !mode.initial || !!jobAbort;
     if (!mode.initial) auto.checked = false;
     el('generationMode').hidden = !mode.notice;
@@ -2057,7 +2069,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     choice = undefined;
     reviewSource = undefined;
     button('send').hidden = true;
-    button('verify').hidden = !!production && !input('reference').files?.length;
+    button('verify').hidden = !!production;
     el('choice').textContent = disclosure;
     button('send').disabled = true;
   };
@@ -2090,14 +2102,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     fresh = false;
   };
   input('reference').onchange = () => {
-    invalidate();
     const file = input('reference').files?.[0];
-    if (!file) return;
+    input('reference').value = '';
+    if (!file || jobAbort) return;
     if (file.type !== 'image/png' || file.size > 32 * 1024 * 1024) {
-      input('reference').value = '';
+      fresh = false;
       status('请选择 32 MiB 以内的 PNG 原画。', true);
       return;
     }
+    startBrief(file);
+  };
+  function startBrief(file: File) {
+    selectedPNG = file;
     if (fresh && current) {
       clearTrial();
       seek(0);
@@ -2113,6 +2129,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearFilm();
     previousRun = '';
     production = undefined;
+    invalidate();
+    button('newTake').hidden = true;
     el('makingTitle').textContent = '让原画动起来';
     el('allowance').hidden = false;
     el<HTMLTextAreaElement>('intent').readOnly = false;
@@ -2142,11 +2160,21 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('choosePNG').textContent = '更换 PNG 参考图';
     input('compare').parentElement!.hidden = false;
     input('compare').disabled = false;
+  }
+  button('newTake').onclick = () => {
+    const record = production?.current;
+    if (!record || record.id !== runs.value || jobAbort || !selectedPNG || record.waiting || record.painting)
+      return;
+    fresh = false;
+    startBrief(selectedPNG);
+    const intent = el<HTMLTextAreaElement>('intent');
+    intent.focus();
+    intent.select();
   };
   button('chooseGuide').onclick = () => input('guide').click();
   input('guide').onchange = () => {
     const file = input('guide').files?.[0];
-    const png = input('reference').files?.[0];
+    const png = selectedPNG;
     input('guide').value = '';
     if (!file || !png || current || jobAbort) return;
     const place = epoch;
@@ -2159,7 +2187,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         const [bytes, source] = await Promise.all([file.arrayBuffer(), decodeCanvas(png)]);
         const guide = await prepare(await start(new Uint8Array(bytes), name, 'svg'));
         const { work, review } = await matchArtwork(guide, source);
-        if (current || jobAbort || lifetime.signal.aborted || input('reference').files?.[0] !== png) return;
+        if (current || jobAbort || lifetime.signal.aborted || selectedPNG !== png) return;
         if (epoch !== place) {
           job('你已切换工作位置。需要继续时，请重新选择分层稿。');
           return;
@@ -2173,7 +2201,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         display(work, true);
         job('已按分层稿提取原画。请检查转头、眼口和袖口后保存。', work.doc.id);
       } catch (error) {
-        if (!current && !jobAbort && !lifetime.signal.aborted && input('reference').files?.[0] === png)
+        if (!current && !jobAbort && !lifetime.signal.aborted && selectedPNG === png)
           job('未能提取原画。' + message(error));
       } finally {
         button('chooseGuide').disabled = false;
@@ -2318,6 +2346,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('resume').hidden = true;
     updateGenerationMode();
   };
+  // Continuing a paid task always uses its saved intent. A new brief is
+  // an explicit, separate choice even when the original PNG is still here.
+  function showBrief(r: Receipt) {
+    el('makingTitle').textContent = r.name;
+    el<HTMLTextAreaElement>('intent').value = r.intent;
+    el<HTMLTextAreaElement>('intent').readOnly = true;
+    el('allowance').hidden = el('autoChoice').hidden = button('verify').hidden = true;
+    input('auto').checked = false;
+    button('choosePNG').textContent = '换原画，另开制作';
+    button('newTake').hidden = !selectedPNG || r.waiting || !!r.painting;
+    resumeOption(r);
+  }
   function resumeOption(r: Receipt) {
     const needsDrawing = canRequestEyes(r);
     button('underpaint').textContent = r.needsFace ? '另建睁眼候选' : '检查并补画遮挡处';
@@ -2379,9 +2419,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     invalidate();
     clearFilm();
     production = record;
-    button('choosePNG').textContent = '换原画，另开制作';
     previousRun = record.current.id;
-    input('reference').value = '';
+    selectedPNG = new File([source], record.current.name + '.png', { type: 'image/png' });
     if (reference) URL.revokeObjectURL(reference);
     reference = URL.createObjectURL(source);
     for (const k of ['comparison', 'preview']) el<HTMLImageElement>(k).src = reference;
@@ -2394,19 +2433,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     input('compare').disabled = false;
     input('compare').parentElement!.hidden = false;
     const r = record.current;
-    el<HTMLTextAreaElement>('intent').value = r.intent;
-    el<HTMLTextAreaElement>('intent').readOnly = true;
-    el('allowance').hidden = true;
     showReceipt(r);
     offer(work, record, source);
     raw = undefined;
     button('raw').hidden = true;
     el('paired').hidden = true;
-    button('verify').hidden = true;
-    input('auto').checked = false;
-    el('autoChoice').hidden = true;
-    resumeOption(r);
-    el('makingTitle').textContent = r.name;
+    showBrief(r);
     outcome(r);
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
       // Opening a saved result is local. Never require another model call
@@ -2435,6 +2467,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('underpaint').hidden =
       button('resume').hidden =
       button('newReview').hidden =
+      button('newTake').hidden =
       button('useRegions').hidden =
         true;
     invalidate();
@@ -2447,13 +2480,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   el('intent').oninput = invalidate;
   async function verify(continuing: boolean, seed?: ReviewSource) {
     invalidate();
-    const file = input('reference').files?.[0];
+    const file = selectedPNG;
     const prior = continuing ? production?.current : undefined;
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
     const verified = await choices(await scope());
     if (
-      file !== input('reference').files?.[0] ||
+      file !== selectedPNG ||
       lifetime.signal.aborted ||
       jobAbort ||
       (prior && (prior !== production?.current || prior.id !== runs.value))
@@ -2601,7 +2634,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       !!prior && !seed && !!el('choice').querySelector<HTMLInputElement>('#rig-smallMap:checked');
     if (previousRun && (previousRun !== prior?.current.id || runs.value !== previousRun)) return;
     if (!prior) production = undefined;
-    const file = input('reference').files?.[0];
+    const file = selectedPNG;
     if (!prior && !file) return;
     const auto = !prior && !current && input('auto').checked;
     const place = epoch;
@@ -2684,7 +2717,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       invalidate();
       if (production) {
         const r = production.current;
-        resumeOption(r);
+        showBrief(r);
         void listHistory().catch(() => {});
       }
     }

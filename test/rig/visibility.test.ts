@@ -287,5 +287,5 @@ test('the local check cannot reveal covered ink, relocate a glint or accept miss
   assert.match(smallEye('front'), /右眼高光/);
   assert.match(smallEye('none', 301), /右眼高光/);
   assert.match(smallEye('none', 308, 32), /右眼高光/);
-  assert.match(smallEye('none', 308, -1), /右眼缺少独立高光/);
+  assert.match(smallEye('none', 308, -1), /右眼高光未单独分层/);
 });

@@ -183,6 +183,7 @@ export const layout = `
       <div><span>制作中</span><time id="elapsed"></time></div>
       <p id="brief"></p>
     </div>
+    <button id="newTake" hidden>改要求，另做一版</button>
     <button id="choosePNG">选择 PNG 参考图</button>
     <input id="reference" hidden type="file" accept="image/png" aria-label="PNG 参考图" />
     <img id="preview" class="reference" hidden alt="待提交参考图" />
@@ -198,6 +199,7 @@ export const layout = `
     <button id="verify">核对模型与费用</button>
     <button id="send" class="primary" hidden>同意并开始制作</button>
     <button id="cancelQuote">暂不制作</button>
+    <div id="moments" role="group" aria-label="查看动作细节"></div>
     <p id="job" role="status"></p>
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>

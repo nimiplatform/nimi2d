@@ -94,7 +94,7 @@ test('one real eye can blink on either side of an independently covered socket, 
     assert.deepEqual(f.issues, []);
     const notes = reviewFigure(f).join();
     assert.match(notes, mirror ? /左眼.*遮挡/ : /右眼.*遮挡/);
-    assert.doesNotMatch(notes, mirror ? /左眼缺少独立高光|左眼虹膜/ : /右眼缺少独立高光|右眼虹膜/);
+    assert.doesNotMatch(notes, mirror ? /左眼高光未单独分层|左眼虹膜/ : /右眼高光未单独分层|右眼虹膜/);
     assert.match(notes, /未识别角色.臂/);
     const part = f.parts.find((q) => q.layer === p.white)!;
     const opening = (t: number) => poseMesh(part.mesh, part.layer, part.joint, sample(defaultMotion, t), 0);

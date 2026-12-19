@@ -51,7 +51,9 @@ In **分区和原画对照**, compare the original, the cut, and the restored st
 
 If the first partition is rejected for exceeding the input limit, the assistant may use a smaller reference for another drawing within the approved budget. Fine details may be harder to separate. Studio still takes the paint from the original at full resolution. A new drawing can incur another charge.
 
-From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Reviewing a saved take runs locally.
+From **工程**, open **制作记录** and choose a layered take with its eyes and mouth separated. In **动作**, play or scrub the motion and check the face or shoulders up close. Switching to the original, key frames or detail comparison pauses playback. Return to **动作** to continue or choose **打开候选工程** to edit at the same time and zoom. Select a blink, mouth or shoulder thumbnail to see that moment up close. Reviewing a saved take runs locally.
+
+Continuing a take keeps its original instructions. Choose **改要求，另做一版** to start from the same PNG with a different request. The earlier take stays in **制作记录**. Review the model and cost again before starting.
 
 If a pose depends on a piece of furniture or a prop, check the cut on its own. The assistant can bring back a missing support. You can also choose **圈选静物** under **动作** to trace just the part you want behind the character. Check the overlaps and openings before keeping the new layer. To remove stray background paint later, select the added layer and choose **修整静物**. Check the marks in red before erasing them.
 
