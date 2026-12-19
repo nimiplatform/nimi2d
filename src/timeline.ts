@@ -1,4 +1,4 @@
-import { withExpression, type Motion, type Blink, type Expression } from './project';
+import { pose, withExpression, type Motion, type Blink, type Expression, type Pose } from './project';
 
 export type Clip = Blink | Expression;
 
@@ -6,6 +6,21 @@ export function insertClip(m: Motion, clip: Clip): Motion {
   return 'preset' in clip
     ? withExpression(m, clip)
     : { ...m, blinks: [...m.blinks, clip].sort((a, b) => a.start - b.start) };
+}
+
+export function eyeLockChange(displayed: Motion, checked: boolean) {
+  const curve = displayed.locked ?? pose(displayed);
+  return (m: Motion): Motion => {
+    // A failed save or an undo can replace the curve while the click is queued.
+    const current = m.locked ?? m;
+    if (
+      !!m.locked === checked ||
+      m.duration !== displayed.duration ||
+      (Object.keys(curve) as (keyof Pose)[]).some((key) => curve[key] !== current[key])
+    )
+      throw new Error('未保存 · 眼球曲线或锁定状态已改变，请核对后再操作。');
+    return { ...m, locked: checked ? curve : null };
+  };
 }
 
 // Resolve against the frame at execution time. Capture the intended object

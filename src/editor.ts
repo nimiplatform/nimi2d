@@ -11,7 +11,7 @@ import {
   unavailableExpression,
   type ExpressionSupport,
 } from './motion';
-import { blinkChange, expressionChange, insertClip, type Clip } from './timeline';
+import { blinkChange, expressionChange, eyeLockChange, insertClip, type Clip } from './timeline';
 import { projectTitle } from './library';
 import { importBlinks } from './import-blinks';
 import { askPartner, PartnerBusy, recoverPartner, WorkEnded, type Partner } from './partner';
@@ -19,7 +19,6 @@ import {
   createProject,
   edit,
   travel,
-  pose,
   makeBlink,
   endOf,
   expressionEnd,
@@ -530,6 +529,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     if (
       added ||
+      !!submitted.locked !== !!before.locked ||
       submitted.blinks.length < before.blinks.length ||
       (submitted.expressions?.length ?? 0) < (before.expressions?.length ?? 0)
     )
@@ -1503,7 +1503,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         candidateChecks.forEach((update) => update());
       };
     input('lock').onchange = () =>
-      update((m) => ({ ...m, locked: m.locked ? null : pose(m) }), '切换眼球锁定');
+      update(eyeLockChange(displayed(), input('lock').checked), '切换眼球锁定');
     select('selectBlink').onchange = () => {
       selected = select('selectBlink').value;
       refresh();

@@ -193,6 +193,10 @@ export function createProject(name: string, bodySha256: string, m = initialMotio
 }
 
 export function edit(p: Project, m: Motion, reason: string): Project {
+  // The locked curve's return is anchored to the end of the clip.
+  const before = p.current.motion;
+  if (before.locked && m.locked && m.duration !== before.duration)
+    throw new Error('未保存 · 请先解锁眼球曲线，再调整片段长度。');
   return { ...p, revision: p.revision + 1, current: frame(m, reason), past: [...p.past, p.current], future: [] };
 }
 export function travel(p: Project, direction: 'past' | 'future'): Project {
