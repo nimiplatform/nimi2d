@@ -685,6 +685,24 @@ export function gripKeys({ parts, structure }: Figure) {
   return keys;
 }
 
+// A far eyelid can border the silhouette. An independently simplified
+// track can leave that edge while the cheek follows an intermediate key.
+// Sample the bound face's keys on each eye, never the reverse.
+export function surfaceKeys(figure: Figure) {
+  const keys = gripKeys(figure);
+  const { motion } = figure.structure;
+  for (const eye of figure.parts) {
+    if (!eye.joint.eyeSurface) continue;
+    const face = figure.parts.find((p) => p.layer === eye.joint.head);
+    if (!face) throw new Error('眼部缺少对应的脸部图层，请检查绑定。');
+    const times = keys.get(face.layer.id) ?? bakePart(face, motion);
+    keys.set(face.layer.id, times);
+    const combined = new Set([...bakePart(eye, motion), ...times]);
+    keys.set(eye.layer.id, [...combined].sort((a, b) => a - b));
+  }
+  return keys;
+}
+
 // Keep the named speech shape independent of the authored performance.
 // Closed lips are present at rest, so their reference geometry is the
 // flattened surface and the default mouthClose weight must be one.
@@ -798,7 +816,7 @@ export async function exportGLB(f: Figure, { cropToPage = false } = {}) {
   const surfaces: Surface[] = [];
   let remaining = glbLimit;
   try {
-    const keys = gripKeys(f);
+    const keys = surfaceKeys(f);
     const tracks = f.parts.map((part, i) => {
       const { mesh, track } = bakeSurface(part, f, depth(i, f.parts.length), keys.get(part.layer.id));
       surfaces.push(mesh);
