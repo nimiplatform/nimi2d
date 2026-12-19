@@ -62,7 +62,7 @@ import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { eyeEvidence } from './eye-evidence';
 import { previewCut, type CutRecipe } from './repair-cut';
-import { NoRecoverableInk } from './reference-paint';
+import { NoRecoverableInk, type ReferenceSelection } from './reference-paint';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
 import { dimensions, recommendPlacement } from './registration';
@@ -746,6 +746,32 @@ export function productionTools(
         restore?: number[];
       }
     | undefined;
+  async function facePreview(task: number, cut: CutRecipe, area: ReferenceSelection) {
+    const base = await current();
+    job.paintReview = undefined;
+    const bytes = await mapBytes(job, cut.request);
+    const proposed = await previewCut(base, source, bytes, cut, area);
+    const layer = base.figure.parts.find((p) => p.joint.role === 'face')!.layer.id;
+    const sample = new Uint8Array(await (await encodePNG(proposed.board)).arrayBuffer());
+    signal.throwIfAborted();
+    job.paintReview = { layer, task, base, proposed: proposed.work, cut: proposed.recipe };
+    show?.(sample, '脸部笔触对照');
+    return {
+      sample,
+      text: {
+        layer,
+        previewId: task,
+        changedPixels: proposed.pixels,
+        applied: false,
+        ...(area.surface && { fromExcludedGroups: proposed.reclaimed }),
+      },
+      preview:
+        (area.surface
+          ? 'Check every cyan area, including any pixels listed from excluded D groups. Reject real openings and scenery. '
+          : '') +
+        'Compare original and cut above, restored face and footprint below. Only if faithful use keep_patch next with this layer and previewId.',
+    };
+  }
   const inspectCut = defineTool({
     name: 'inspect_ink',
     replay: 'safe',
@@ -775,34 +801,11 @@ export function productionTools(
         if (!job.current.partition) {
           if (!cut || restore || job.current.maxCalls - job.current.calls < 4)
             throw new ToolProblem('This candidate cannot change the original face cut.');
-          const base = await current();
-          job.paintReview = undefined;
-          const bytes = await mapBytes(job, cut.request);
-          const proposed = await previewCut(base, source, bytes, cut, {
+          return facePreview(api.taskId, cut, {
             region,
             polygon,
             ...(surface ? { surface } : {}),
           });
-          const layer = base.figure.parts.find((p) => p.joint.role === 'face')!.layer.id;
-          const sample = new Uint8Array(await (await encodePNG(proposed.board)).arrayBuffer());
-          signal.throwIfAborted();
-          job.paintReview = { layer, task: api.taskId, base, proposed: proposed.work, cut: proposed.recipe };
-          show?.(sample, '脸部笔触对照');
-          return {
-            sample,
-            text: {
-              layer,
-              previewId: api.taskId,
-              changedPixels: proposed.pixels,
-              applied: false,
-              ...(surface ? { fromExcludedGroups: proposed.reclaimed } : {}),
-            },
-            preview:
-              (surface
-                ? 'Check every cyan area, including any pixels listed from excluded D groups. Reject real openings and scenery. '
-                : '') +
-              'Compare original and cut above, restored face and footprint below. Only if faithful use keep_patch next, then mark the visible eyes and lips again.',
-          };
         }
         if (surface)
           throw new ToolProblem('Assign the regions first. A surface review needs the assembled face.');
@@ -1086,7 +1089,7 @@ export function productionTools(
     name: 'paint_open_eyes',
     replay: 'safe',
     description:
-      'One paid masked drawing only if every visible eye is closed. Select closed lids including room for their natural open shapes, excluding brows. If one eye is fully occluded set covered and select its expected location. That eye receives no paint. Never use to replace a visible iris. New colours need author review. Start and end on the original closed pose.',
+      'One paid masked drawing only if every visible eye is closed. Select closed lids including room for their natural open shapes, excluding brows. If one eye is fully occluded set covered and select its expected location. That eye receives no paint. Never use to replace a visible iris. New colours need author review. Start and end on the original closed pose. If the cut has a hole in a lid, inspect the returned ink preview before deciding whether to keep_patch. A preview does not use a drawing.',
     parameters: job.current.eyesOnly ? obj(eyeFields) : obj({ ...eyeFields, covered }),
     execute: (eyes, api) =>
       act(api.taskId, '补画睁眼时的样子', async () => {
@@ -1099,25 +1102,54 @@ export function productionTools(
         } catch (error) {
           if (!(error instanceof SelectionProblem) || job.current.painting) throw error;
           const smaller = suggestLidBounds(await current(), source, eyes);
+          const evidence = error.lidEvidence;
+          const missing = evidence?.spots.some((spot) => spot.kind === 'missing');
+          const cut = facePlate(job);
+          const faceRegion = cut?.parts.find((p) => p.role === 'face')?.region;
+          // Offer only a preview inside the director's own selection. The
+          // next decision must explicitly accept it, before any paid study.
+          let refusal: string | undefined;
+          if (!smaller && missing && evidence && cut && faceRegion && available(job, 'inspect_ink')) {
+            const [x, y, w, h] = evidence.boxXYWH;
+            try {
+              const fix = await facePreview(api.taskId, cut, {
+                region: faceRegion,
+                surface: true,
+                polygon: [x, y, x + w, y, x + w, y + h, x, y + h],
+              });
+              return {
+                ...fix,
+                text: { ...fix.text, lidEvidence: evidence, rejectedBoxes: eyes, drawingSubmitted: false },
+                step: '闭眼线有缺口，已对照原画。尚未提交绘图。',
+                preview:
+                  'No drawing was submitted. This is an ink preview within the rejected eye box. ' +
+                  fix.preview,
+              };
+            } catch (issue) {
+              if (!(issue instanceof CutIssue)) throw issue;
+              refusal = issue.message;
+            }
+          }
           const view = await portrait(smaller ?? eyes);
-          const missing = error.lidEvidence?.spots.some((spot) => spot.kind === 'missing');
           return {
             ...view,
             error: true,
-            step: smaller ? '眼框碰到边缘，已标出较小选区。尚未提交绘图。' : '眼框未通过检查，尚未提交绘图。',
+            step:
+              refusal ??
+              (smaller ? '眼框碰到边缘，已标出较小选区。尚未提交绘图。' : '眼框未通过检查，尚未提交绘图。'),
             text: {
               ...view.text,
               message: error.message,
-              lidEvidence: error.lidEvidence,
-              ...(missing && available(job, 'inspect_ink') && {
-                faceRegion: job.current.cut?.parts.find((p) => p.role === 'face')?.region,
-              }),
+              lidEvidence: evidence,
+              recoveryRefused: refusal,
               ...(smaller ? { rejectedBoxes: eyes, suggestedBoxes: smaller } : {}),
               correction: smaller
                 ? 'No drawing was submitted. The highlighted boxes are a tighter proposal inside your selection. Inspect both lids. If both fit, use those exact suggestedBoxes in paint_open_eyes. Otherwise reselect or finish for review.'
-                : missing
-                  ? 'No drawing submitted. Inspect the missing original face pixels at sampleXY before deciding if local repair is warranted.'
-                  : 'No drawing submitted. This result does not show lost face paint. Check the failed lid box and occlusion on the face crop. Do not repeat an ink recovery without evidence of missing ink.',
+                : refusal
+                  ? 'The selected area was already checked against the source. No repair or drawing was applied. Do not repeat the same recovery.'
+                  : missing
+                    ? 'No drawing submitted. Inspect the missing original face pixels at sampleXY before deciding if local repair is warranted.'
+                    : 'No drawing submitted. This result does not show lost face paint. Check the failed lid box and occlusion on the face crop. Do not repeat an ink recovery without evidence of missing ink.',
             },
           };
         }

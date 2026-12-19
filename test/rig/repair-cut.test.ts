@@ -229,6 +229,28 @@ test('revisit a local exclusion only on the shown face, then reopen it for an in
   await assert.rejects(previewCut(again, source, bytes, { ...saved, patches: [iris] }, cheek));
 });
 
+test('repairing the visible face does not grow a hidden layer into its new coverage', async () => {
+  const { source, bytes, recipe, iris, cheek, raw } = await picture();
+  const [body, face, hair] = recipe.parts;
+  const behind = { ...recipe, parts: [{ ...hair, overlap: 100 }, body, face] };
+  const first = await partition(source, bytes, behind.parts, 'Portrait', { acceptCrop: recipe.acceptCrop });
+  const layer = (work: typeof first, i: number) => pixels(work.page.layers[i].texture).data;
+  const before = pack(first);
+  const repaired = await previewCut(first, source, bytes, behind, { ...iris, surface: true });
+  const opened = await prepare(await unpack(pack(repaired.work)));
+  const second = await previewCut(opened, source, bytes, cutRecipe.parse(repaired.recipe), cheek);
+  for (const i of [0, 1]) {
+    assert.deepEqual(layer(opened, i), layer(first, i));
+    assert.deepEqual(layer(second.work, i), layer(first, i));
+  }
+  const target = opened.page.layers[2];
+  const j = 4 * ((56 - target.y) * target.w + 75 - target.x);
+  const k = 4 * (w * 56 + 75);
+  assert.equal(layer(first, 2)[j + 3], 0);
+  assert.deepEqual(layer(opened, 2).slice(j, j + 4), raw.data.slice(k, k + 4));
+  assert.deepEqual(pack(first), before);
+});
+
 test('a surface selection never takes a detached stroke already assigned to a different layer', async () => {
   const { source, bytes, recipe, iris } = await picture(true);
   recipe.sceneIds = undefined;

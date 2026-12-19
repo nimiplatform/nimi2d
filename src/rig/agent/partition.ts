@@ -484,8 +484,10 @@ export async function assembleInk(
   h: number,
   name: string,
   assigned: ReturnType<typeof assignInk>,
+  repair?: { region: number; before: ReturnType<typeof assignInk> },
 ) {
   const { ink: matte, labels, boxes, parts, order } = assigned;
+  const base = repair?.before ?? assigned;
   const composite = canvas(w, h);
   composite.getContext('2d')!.putImageData(new ImageData(matte, w, h), 0, 0);
   const layers: Piece[] = [];
@@ -500,7 +502,28 @@ export async function assembleInk(
       height = Math.min(h, box.bottom + pad) - top;
     used += width * height;
     if (used > 36e6) throw new Error('分区结果过大，请减少图层。');
-    const texture = regionTexture(w, matte, labels, id, order, { x: left, y: top, w: width, h: height }, pad);
+    const texture = regionTexture(
+      w,
+      base.ink,
+      base.labels,
+      id,
+      order,
+      { x: left, y: top, w: width, h: height },
+      pad,
+    );
+    // Regrowing the layers behind a repaired face alters their padding
+    // and can move an unrelated silhouette. Copy just the approved ink.
+    if (repair?.region === id) {
+      const ctx = texture.getContext('2d')!;
+      const image = ctx.getImageData(0, 0, width, height);
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++) {
+          const p = (y + top) * w + x + left;
+          if (labels[p] === id && (base.labels[p] !== id || base.ink[p * 4 + 3] !== matte[p * 4 + 3]))
+            image.data.set(matte.subarray(4 * p, 4 * p + 4), 4 * (y * width + x));
+        }
+      ctx.putImageData(image, 0, 0);
+    }
     layers.push({ name: item.label, x: left, y: top, w: width, h: height, texture });
   }
   const work = await start(toPsd(w, h, layers, composite), name, 'psd', true);

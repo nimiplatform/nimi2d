@@ -46,6 +46,9 @@ export const cutRecipe = z.strictObject({
   restore: ids.optional(),
   restoreDetails: ids.optional(),
   patches: z.array(selection).optional(),
+  // Earlier strokes helped define the layers. Later ones repair visible
+  // ink on top of that binding without regenerating hidden material.
+  firstLayerRepair: z.int().nonnegative().optional(),
   acceptCrop: z.boolean().optional(),
 });
 export type CutRecipe = z.infer<typeof cutRecipe>;
@@ -119,30 +122,31 @@ export async function previewCut(
   restoreRegions(plate, restore);
   const { original, labels, ink } = plate;
   for (const patch of patches) applyReferencePaint(original, labels, ink, patch);
-  // An explicit surface review can revisit a small part of an exclusion,
-  // but only after resolving every material owner. Once resolved, keep
-  // subsequent selections on that very same working copy.
-  let assigned: ReturnType<typeof assignInk> | undefined;
-  const resolve = () => (assigned ??= assignInk(original.width, plate, recipe.parts, recipe.sceneIds));
-  function propose(area: ReferenceSelection) {
-    if (area.surface) {
-      if (area.region !== recipe.parts[face].region) throw new CutIssue(changed);
-      resolve();
-    }
-    const target = assigned ?? plate;
-    const reserved = area.surface
-      ? plate.detached.mask.map((id, p) => (target.labels[p] ? id : 0))
-      : plate.detached.mask;
-    return referencePaint(original, target.labels, target.ink, area, reserved);
+  const prior = recipe.patches ?? [];
+  // A surface operation always resolves the owners, even without other
+  // repairs. Later edits use those same owners and the same hidden paint.
+  const surface = prior.findIndex((p) => p.surface);
+  const firstLayerRepair = recipe.firstLayerRepair ?? (surface < 0 ? prior.length : surface);
+  if (firstLayerRepair > prior.length || (surface >= 0 && firstLayerRepair > surface))
+    throw new CutIssue(changed);
+  for (const area of prior.slice(0, firstLayerRepair)) {
+    const patch = referencePaint(original, labels, ink, area, plate.detached.mask);
+    applyReferencePaint(original, labels, ink, patch);
   }
-  for (const prior of recipe.patches ?? []) {
-    const earlier = propose(prior);
-    const target = assigned ?? plate;
-    applyReferencePaint(original, target.labels, target.ink, earlier);
+  const assigned = assignInk(original.width, plate, recipe.parts, recipe.sceneIds);
+  const candidate = { ...assigned, labels: assigned.labels.slice(), ink: assigned.ink.slice() };
+  function propose(area: ReferenceSelection) {
+    if (area.region !== recipe.parts[face].region) throw new CutIssue(changed);
+    const reserved = area.surface
+      ? plate.detached.mask.map((id, p) => (candidate.labels[p] ? id : 0))
+      : plate.detached.mask;
+    return referencePaint(original, candidate.labels, candidate.ink, area, reserved);
+  }
+  for (const area of prior.slice(firstLayerRepair)) {
+    applyReferencePaint(original, candidate.labels, candidate.ink, propose(area));
   }
   const local = selection.parse(requested);
   const patch = propose(local);
-  const candidate = resolve();
   const { board } = compareInk(original, candidate.labels, candidate.ink, patch);
   const reclaimed: Record<number, number> = {};
   if (local.surface)
@@ -150,12 +154,15 @@ export async function previewCut(
       const group = plate.detached.mask[p];
       if (group && patch.mask[p]) reclaimed[group] = (reclaimed[group] ?? 0) + 1;
     }
-  const work = await assembleInk(original.width, original.height, doc.name, candidate);
+  const work = await assembleInk(original.width, original.height, doc.name, candidate, {
+    region: local.region,
+    before: assigned,
+  });
   checkCopy(current, work, face, patch, original);
   return {
     work,
     board,
-    recipe: { ...recipe, patches: [...(recipe.patches ?? []), local] },
+    recipe: { ...recipe, firstLayerRepair, patches: [...prior, local] },
     pixels: patch.pixels,
     reclaimed,
   };
