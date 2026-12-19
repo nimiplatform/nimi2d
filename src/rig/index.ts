@@ -12,6 +12,7 @@ import {
   classify,
   blinkReviewTime,
   followTargets,
+  gripFor,
   duration,
   mouthReviewTime,
   roles,
@@ -1073,7 +1074,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           ? '配件'
           : roles.fixed;
     role.value = binding.role;
-    role.disabled = !!binding.grip;
+    const contact = gripFor(current.figure.structure, l.id);
+    const palm = contact?.hand === l.id;
+    role.disabled = !!binding.grip || (palm && binding.role === 'arm');
+    for (const option of role.options)
+      option.disabled = !!contact && option.value !== 'arm' && option.value !== (palm ? 'fixed' : 'sleeve');
     if (supportsSide(binding.role)) {
       el('sideRow').hidden = false;
       button('sideAuto').textContent =
@@ -1095,7 +1100,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       }
     }
     const holding = button('hold');
-    holding.hidden = !binding.grip && !canHold(current.figure, l.id);
+    holding.hidden = !contact && !binding.grip && !canHold(current.figure, l.id);
     holding.textContent = support
       ? binding.grip
         ? '解除支撑'
@@ -1103,7 +1108,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       : binding.grip
         ? '解除握持'
         : '双手握持';
-    if (binding.grip) {
+    if (contact) {
+      const item = current.page.layers.find((p) => p.id === contact.item)!;
+      holding.textContent = (contact.support ? '查看支撑' : '查看握持') + ' · ' + layerName(item.name);
+      const hint = el('holdHint');
+      hint.hidden = false;
+      hint.textContent = contact.support
+        ? '手掌扶在原处，调整这层会带动手腕。'
+        : '调整这层时，双手和物件会一起贴合。';
+    } else if (binding.grip) {
       const review = gripReview(current.figure, l.id);
       const hint = el('holdHint');
       hint.hidden = false;
@@ -1119,6 +1132,11 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       void run(async () => {
         const work = current;
         if (!work || trial || currentLayer() !== l) return;
+        if (contact) {
+          choose(contact.item);
+          holding.focus();
+          return;
+        }
         if (binding.grip) {
           const settings = releaseGrip(work, l.id);
           commit({ kind: 'bind', layer: l.id, settings });
@@ -1144,7 +1162,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const keepBottom = input('keepBottom');
     el('cutRow').hidden =
       !binding.cut &&
-      (!!binding.follow ||
+      (palm ||
+        !!binding.follow ||
         !['arm', 'sleeve'].includes(binding.role) ||
         l.y + l.h < current.page.h ||
         !bottomCrop(current.figure).includes(l.id));
@@ -1157,10 +1176,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     };
     const targets = followTargets(current.figure.structure, l.id);
     const follow = select('follow');
-    el('followRow').hidden = !!binding.grip || !targets.length;
-    el('linkedHint').hidden = !binding.follow;
+    el('followRow').hidden = !!binding.grip || !targets.length || (palm && binding.role === 'fixed');
+    el('linkedHint').hidden = !binding.follow || palm;
     follow.replaceChildren(
-      new Option('独立运动', ''),
+      new Option(palm ? '使用手部动作' : '独立运动', ''),
       ...targets.map((id) => {
         const layer = current!.page.layers.find((v) => v.id === id)!;
         const label = layerName(layer.name);

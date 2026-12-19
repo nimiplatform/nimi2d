@@ -312,9 +312,21 @@ function validFollow(bindings: Map<string, Binding>, id: string, target: string)
   }
 }
 
-export function followTargets({ bindings, order }: Structure, id: string): string[] {
+// A wrist has one movement source while a contact is active. The item
+// owns the link, even when the artist starts from a hand or sleeve.
+export function gripFor({ bindings }: Structure, id: string) {
+  for (const [item, binding] of bindings) {
+    const pair = binding.grip?.find((p) => p.hand === id || p.cuff === id);
+    if (pair) return { item, hand: pair.hand, cuff: pair.cuff, support: binding.role === 'stationary' };
+  }
+}
+
+export function followTargets(structure: Structure, id: string): string[] {
+  const { bindings, order } = structure;
   const binding = bindings.get(id);
   if (!binding || binding.grip || !canFollow(binding.role)) return [];
+  const contact = gripFor(structure, id);
+  if (contact) return id === contact.hand ? [contact.cuff] : [];
   return order.filter((target) => validFollow(bindings, id, target));
 }
 

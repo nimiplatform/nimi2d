@@ -11,6 +11,8 @@ import {
   type Layer,
   type Page,
   defaultMotion,
+  followTargets,
+  gripFor,
   poseMesh,
   sample,
   structure,
@@ -90,6 +92,23 @@ test('the picker offers two different pairs in either order and reserves them fo
 });
 
 const supported = [bind('p4', { role: 'stationary' }), ...base.slice(1)];
+
+test('the grip is reachable from either hand or cuff without offering invalid parents', () => {
+  const attached = structure(page, active);
+  for (const pair of pairs) {
+    for (const part of [pair.hand, pair.cuff])
+      assert.deepEqual(gripFor(attached, part), { item: 'p4', ...pair, support: false });
+    assert.deepEqual(followTargets(attached, pair.cuff), []);
+    assert.deepEqual(followTargets(attached, pair.hand), [pair.cuff]);
+  }
+  assert.equal(gripFor(attached, 'p4'), undefined);
+  assert.equal(gripFor(original.structure, 'p5'), undefined);
+  assert.ok(followTargets(original.structure, 'p5').includes('p3'));
+  const anchored = gripBinding(build(supported), 'p4', [pairs[0]]);
+  const one = structure(page, [...supported, bind('p4', anchored)]);
+  assert.equal(gripFor(one, 'p2')?.support, true);
+  assert.equal(gripFor(one, 'p6'), undefined);
+});
 
 test('a stationary support accepts one hand and cuff only, including drawings with a single arm', () => {
   const single = { ...page, layers: page.layers.filter((p) => p.id !== 'p6' && p.id !== 'p3') };
