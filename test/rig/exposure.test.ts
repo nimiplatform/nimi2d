@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectExposure } from '../../src/rig/agent/exposure';
 import { inspectTrails, trailSites, trailPaint } from '../../src/rig/agent/trail';
+import { protectInk } from '../../src/rig/agent/patch';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
 import { paintOwners } from '../../src/rig/agent/paint-owners';
 import { edit, pack, start, unpack } from '../../src/rig/document';
@@ -191,6 +192,41 @@ test('a transparent margin in the PNG outside the actual foreground mesh cannot 
   const [site] = trailSites(work, 'p0');
   assert.throws(() => trailPaint(work, site, true), /轮廓/);
   assert.equal(trailPaint(work, site, false).length, 1);
+});
+
+function trim(work: Awaited<ReturnType<typeof drawing>>, layer: Layer) {
+  work.doc.generated = true;
+  const before = layer.texture.getContext('2d')!.getImageData(0, 0, layer.w, layer.h);
+  const after = { ...before, data: new Uint8ClampedArray(before.data.length) } as ImageData;
+  protectInk(work, layer, before, after);
+  return (x: number, y = 20) => [
+    ...after.data.slice(4 * (y * before.width + x), 4 * (y * before.width + x + 1)),
+  ];
+}
+
+test('a wide erase over a moving seam can only cut covered padding, keeping translucent ink and the filtering edge', async () => {
+  const arm = sheet('p0', 0, 0, 80, 80, (x) => (x === 8 ? 130 : 255));
+  const work = await drawing(
+    [arm, sheet('p1', 10, 0, 26, 60), sheet('p2', 36, 0, 18, 60, (x) => (x === 11 ? 254 : 255))],
+    80,
+    80,
+  );
+  const at = trim(work, arm);
+  assert.deepEqual(at(8), [61, 40, 30, 130]);
+  for (const x of [9, 10, 35, 36, 46, 47, 48, 53, 54]) assert.deepEqual(at(x), [61, 40, 30, 255]);
+  for (const x of [12, 20, 34, 38, 45, 49]) assert.deepEqual(at(x), [0, 0, 0, 0]);
+  assert.deepEqual(at(20, 59), [61, 40, 30, 255]);
+});
+
+test('an eraser can still remove added paint outside the original cut', async () => {
+  const blank = sheet('p0', 8, 4, 40, 50, (x) => (x < 7 ? 0 : 255));
+  const old = await drawing([blank]);
+  const touched = sheet('p0', 8, 4, 40, 50);
+  const work = await drawing([touched]);
+  work.original = old.figure;
+  const at = trim(work, touched);
+  assert.equal(at(6)[3], 0);
+  assert.equal(at(7)[3], 255);
 });
 
 test('tracks a moving base under two adjacent covers and uses the real mask, not the bounding box', async () => {

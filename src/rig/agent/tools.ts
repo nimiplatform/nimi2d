@@ -1262,7 +1262,7 @@ export function productionTools(
   const paint = defineTool({
     name: 'patch_layer',
     description:
-      'Preview one closed SVG path in unposed document pixels. For omitted strokes use reference on an aligned cut (garment, prop or hair). Copies the original PNG only into missing paint. Optional covers extend that paint under named upper layers. Leave real openings clear. Use restore for ink erased from a layer, erase to trim. Only behind or over require sampleOffset or color. Compare rest and motion before keep_patch.',
+      'Preview one closed SVG path in unposed document pixels. For omitted strokes use reference on an aligned cut (garment, prop or hair). Copies the original PNG only into missing paint. Optional covers extend that paint under named upper layers. Leave real openings clear. Use restore for previously erased strokes. Erase can trim added paint and covered padding. Visible original strokes on a separated PNG are protected. Only behind or over require sampleOffset or color. Compare rest and motion before keep_patch.',
     parameters: obj({
       id,
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+$', maxLength: 3000 }),
@@ -1323,7 +1323,7 @@ export function productionTools(
           id,
           base,
           proposed,
-          mode === 'restore' || !!sampleOffset,
+          mode === 'restore' || mode === 'erase' || !!sampleOffset,
           action[mode],
         );
       }),

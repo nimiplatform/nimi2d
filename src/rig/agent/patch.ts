@@ -1,7 +1,8 @@
 import { canvas, pixels, svgLayerBounds } from '../artwork';
 import { revise, type Active } from '../project';
 import { paintEdit, strokeFrame } from '../redraw';
-import type { Layer } from '../rig';
+import { poseMesh, restPose, type Layer } from '../rig';
+import { rasterize } from '../seam';
 import { hiddenSample } from './hidden-paint';
 import { blendTexture } from './blend';
 
@@ -35,6 +36,91 @@ export function brushSource(target: Layer, originals: Layer[], { mode, color, sa
   // A positive x samples from the right. Shift the unmodified source
   // to the left by that many native texels, even for a scaled drawing.
   return { ...target, x: target.x - x / sx, y: target.y - y / sy };
+}
+
+// A guessed erase path can straddle the moving seam. Clip the cut to
+// padding under an opaque foreground. Keep one filtering footprint where
+// the original drawing is visible, including translucent pen strokes.
+// New paint outside the source layer remains editable.
+export function protectInk(work: Active, layer: Layer, before: ImageData, after: ImageData) {
+  if (work.doc.kind !== 'psd' || !work.doc.generated) return;
+  const raw = work.original.page.layers.find((l) => l.id === layer.id);
+  if (!raw) return;
+  const {
+    parts,
+    structure: { motion },
+    page,
+  } = work.figure;
+  const index = parts.findIndex((p) => p.layer.id === layer.id);
+  if (index < 0) throw new PatchIssue('请重新选择要修整的图层。');
+  const base = parts[index];
+  const pose = restPose(motion);
+  const at = (part: typeof base) => poseMesh(part.mesh, part.layer, part.joint, pose, motion.leftCorrection);
+  const area = { x: 0, y: 0, w: page.w, h: page.h };
+  const cover = new Uint8Array(page.w * page.h);
+  for (const [upper, part] of parts.slice(index + 1).entries()) {
+    rasterize(
+      { mesh: part.mesh, xy: at(part), image: pixels(part.map) },
+      area,
+      page.w,
+      page.h,
+      (i) => {
+        cover[i] = upper + 1;
+      },
+      255,
+    );
+  }
+
+  const original = pixels(raw.texture);
+  const fixed = before.width === original.width && before.height === original.height;
+  const aligned =
+    raw.texture.width === raw.w &&
+    raw.texture.height === raw.h &&
+    Number.isInteger(raw.x) &&
+    Number.isInteger(raw.y) &&
+    layer.w === before.width &&
+    layer.h === before.height &&
+    Number.isInteger(layer.x) &&
+    Number.isInteger(layer.y);
+  const added = (i: number) => {
+    if (fixed) return original.data[4 * i + 3] === 0;
+    if (!aligned) return false;
+    const x = layer.x + (i % before.width) - raw.x;
+    const y = layer.y + Math.floor(i / before.width) - raw.y;
+    return (
+      x < 0 || y < 0 || x >= raw.w || y >= raw.h || original.data[4 * (y * original.width + x) + 3] === 0
+    );
+  };
+
+  // A scaled texel may have no screen sample or several. Every sample
+  // must be hidden under a single layer, and absence is not evidence.
+  const owners = new Uint8Array(before.width * before.height);
+  const exposed = 255;
+  rasterize(
+    { mesh: base.mesh, xy: at(base), image: before },
+    area,
+    page.w,
+    page.h,
+    (i, k) => {
+      const top = cover[i];
+      owners[k] = !top || (owners[k] && owners[k] !== top) ? exposed : top;
+    },
+    0,
+  );
+
+  const w = before.width;
+  function covered(k: number) {
+    const id = owners[k];
+    if (!id || id === exposed || !(k % w) || k % w === w - 1) return false;
+    for (const j of [k - w, k, k + w])
+      if (owners[j - 1] !== id || owners[j] !== id || owners[j + 1] !== id) return false;
+    return true;
+  }
+
+  for (let k = 0; k < owners.length; k++) {
+    if (before.data[4 * k + 3] === after.data[4 * k + 3] || added(k) || covered(k)) continue;
+    after.data.set(before.data.subarray(4 * k, 4 * k + 4), 4 * k);
+  }
 }
 
 export async function patch(work: Active, target: Layer, path: string, brush: Brush) {
@@ -73,14 +159,21 @@ export async function patch(work: Active, target: Layer, path: string, brush: Br
     brush.mode === 'erase' ? 'destination-out' : brush.mode === 'over' ? 'source-over' : 'destination-over';
   paint(context);
   let after = pixels(texture);
-  if (brush.covers) {
+  if (brush.mode === 'erase') {
+    protectInk(work, target, before, after);
+    context.putImageData(after, 0, 0);
+  } else if (brush.covers) {
     after = hiddenSample(work, target.id, brush.covers, after);
     if (brush.preserveTone) blendTexture(before, after);
     context.putImageData(after, 0, 0);
   }
   if (!svgLayerBounds(after, 1)) throw new PatchIssue('这次修补会清空该图层。');
   if (before.data.every((v, i) => v === after.data[i]))
-    throw new PatchIssue('这笔没有改变所选图层。请核对图层和笔触位置。');
+    throw new PatchIssue(
+      brush.mode === 'erase' && work.doc.generated && work.doc.kind === 'psd'
+        ? '没有可以擦除的补笔或遮挡底色。原画中可见的笔触受保护。'
+        : '这笔没有改变所选图层。请核对图层和笔触位置。',
+    );
   const settings = work.figure.structure.bindings.get(target.id)!;
   const painted = await paintEdit({ ...target, ...box, texture }, target, settings);
   return revise(work, [painted]);
