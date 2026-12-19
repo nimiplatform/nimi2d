@@ -44,6 +44,7 @@ import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
 import { inspectFringe, previewFringe } from './agent/fringe';
 import { inspectOpenings, recoverOpenings } from './agent/openings';
+import { canRepairTrail } from './agent/trail';
 import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
@@ -54,6 +55,7 @@ import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
 import { chooseIris, extractedEye } from './iris-editor';
+import { chooseTrail } from './seam-editor';
 import { canHold } from './grip-options';
 import './style.css';
 
@@ -189,6 +191,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const checkFringe = button('checkFringe');
   const findPaint = button('findPaint');
   const restoreInk = el<HTMLDialogElement>('restoreInk');
+  const trailDialog = el<HTMLDialogElement>('trailDialog');
+  const repair = button('repairTrail');
   let sheet: string | undefined;
   // The history view shares the actual stage and transport with the
   // editor. Previewing a production never makes it the editable document.
@@ -299,7 +303,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   function refreshTitle() {
     if (!current) return;
-    showFringeAction();
+    showLayerActions();
     const { doc } = current;
     el('title').textContent = projectTitle(doc.name);
     el('saved').textContent = changed() ? '未保存' : current.digest ? '已保存' : '来自文件';
@@ -477,7 +481,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     describeShadeRange();
   };
   function showReference() {
-    showFringeAction();
+    showLayerActions();
     el('comparison').hidden = !input('compare').checked;
     viewport.hidden = !current || input('compare').checked;
     el('intro').hidden = !!current || input('compare').checked;
@@ -732,26 +736,39 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     refresh();
     status(verb + name + ' 并保留当前动作。可撤销，请保存工程。');
   };
-  function showFringeAction() {
+  function showLayerActions() {
+    const selecting =
+      !!trial || !!rect || !!rgb || picking || input('original').checked || input('compare').checked;
     checkFringe.hidden =
       !current ||
       !artwork.has(current.original) ||
       selected.size < 1 ||
       selected.size > 4 ||
-      !!trial ||
-      !!rect ||
-      !!rgb ||
-      picking ||
-      input('original').checked ||
-      input('compare').checked ||
+      selecting ||
       !current.figure.parts.some((p) => selected.has(p.layer.id) && hasSurface(p.joint.role));
     const layer = currentLayer();
+    repair.hidden = !current || !layer || selecting || !canRepairTrail(current, layer.id);
     findPaint.hidden =
       checkFringe.hidden ||
       current?.doc.kind !== 'psd' ||
       !layer ||
       current.figure.structure.bindings.get(layer.id)?.role !== 'stationary';
   }
+  repair.onclick = () =>
+    void run(async () => {
+      const work = current,
+        layer = currentLayer();
+      if (!work || !layer || repair.hidden) return;
+      if (playing) seek(timeline.valueAsNumber);
+      const next = await chooseTrail(trailDialog, work, layer, layerName);
+      if (!next || lifetime.signal.aborted || root.hidden || current !== work || currentLayer() !== layer)
+        return;
+      pack(next);
+      current = next;
+      renderLayers(next);
+      refresh();
+      status('已采用修补。可撤销。');
+    });
   findPaint.onclick = () =>
     void run(async () => {
       const w = current,
@@ -944,7 +961,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
   };
   function describeShadeRange() {
-    showFringeAction();
+    showLayerActions();
     const swatch = el('swatch');
     swatch.hidden = !rgb;
     if (rgb) {
@@ -1634,6 +1651,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       cancelSample();
       fringe.close('keep');
       restoreInk.close('cancel');
+      trailDialog.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');
     }
@@ -2700,6 +2718,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       window.clearInterval(timer);
       fringe.close('keep');
       restoreInk.close('cancel');
+      trailDialog.close('cancel');
       holdDialog.close('cancel');
       irisDialog.close('cancel');
       el<HTMLDialogElement>('unsaved').close();

@@ -208,9 +208,50 @@
   flex: 1;
   min-width: 0;
 }
-.rig-workspace #rig-checkFringe {
+.rig-workspace :is(#rig-checkFringe, #rig-repairTrail) {
   padding: 4px 9px;
 }
+#rig-trailDialog {
+  width: min(800px, 94vw);
+  max-width: none;
+}
+#rig-trailDialog form {
+  display: grid;
+  grid-template-rows: auto minmax(148px, 1fr) auto auto auto;
+  max-height: calc(100dvh - 88px);
+  gap: min(1.8vh, 14px);
+}
+#rig-trailDialog h2 { flex: auto; font-size: 18px; }
+#rig-trailSite { max-width: 70%; }
+#rig-trailDialog .fringe-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+#rig-trailDialog figure {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+#rig-trailDialog canvas {
+  height: min(45vh, 380px);
+  max-height: 100%;
+  object-fit: contain;
+  background: #343940;
+}
+#rig-trailMessage {
+  margin: 0;
+  position: absolute;
+}
+#rig-trailMessage:not(:empty) {
+  inset: 30px 0 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #25282e;
+  border-radius: 5px;
+}
+#rig-trailTime { flex: 1; min-width: 80px; }
+#rig-trailHint { margin: 5px 0 0; color: var(--text); overflow-wrap: anywhere; }
 #rig-irisDialog, #rig-holdDialog {
   width: min(940px,94vw);
   max-width: none;

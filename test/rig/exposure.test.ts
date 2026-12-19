@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectExposure } from '../../src/rig/agent/exposure';
+import { trailSites, trailPaint } from '../../src/rig/agent/trail';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
 import { paintOwners } from '../../src/rig/agent/paint-owners';
 import { start } from '../../src/rig/document';
@@ -69,6 +70,92 @@ test('a translucent overlap is not attributed to either opaque layer, even at id
   assert.equal(owners.labels[13], 0);
   assert.equal(owners.labels[27], 1);
   assert.equal(owners.source.has(2), false);
+});
+
+async function repairedSeam(retouch: 'line' | 'dot' | false = false, supported = true) {
+  const base = sheet('p0', 0, 0, 80, 80),
+    hand = sheet('p1', 20, 12, 34, 56, (x) => (x < 8 ? 0 : 255));
+  const paint = (layer: Layer, color: (x: number, y: number) => number) => {
+    const ctx = layer.texture.getContext('2d')!;
+    const pixels = ctx.getImageData(0, 0, layer.w, layer.h);
+    for (let i = 0; i < layer.w * layer.h; i++)
+      pixels.data.fill(color(i % layer.w, Math.floor(i / layer.w)), 4 * i, 4 * i + 3);
+    if (supported && layer === hand) {
+      // A curved hand includes empty pixels between its two protruding
+      // edges. The straight version ends at the last painted column.
+      for (let y = 0; y < layer.h; y++) if (y % 6 === 0) pixels.data[4 * (y * layer.w + 6) + 3] = 255;
+    }
+    // Like a real 2D context, return a new RGBA buffer for each read.
+    Object.assign(layer.texture, {
+      getContext: () => ({ getImageData: () => ({ ...pixels, data: pixels.data.slice() }) }),
+    });
+  };
+  const initial = (x: number) => (x >= 27 && x <= 30 ? 18 : 74);
+  paint(base, initial);
+  paint(hand, () => 190);
+  const original = await drawing([base, hand], 80, 80);
+  const layer = sheet('p0', 0, 0, 80, 80);
+  paint(layer, (x, y) =>
+    retouch && x === 27 && (retouch === 'line' || y !== 40)
+      ? 9
+      : x >= 31 && x <= 33 && y > 16 && y < 64
+        ? 121
+        : initial(x),
+  );
+  const work = await drawing([layer, hand], 80, 80);
+  work.original = original.figure;
+  work.doc.generated = true;
+  work.figure.structure.redraws.set(layer.id, {
+    kind: 'redraw',
+    layer: layer.id,
+    sourceName: layer.name,
+    generated: true,
+    bounds: [0, 0, 80, 80],
+    png: '',
+    digest: '0'.repeat(64),
+    settings: { role: 'fixed' },
+    keepShade: true,
+  });
+  slide(work.figure, [0, 20]);
+  return work;
+}
+
+test('only a revealed inner edge takes the local repair by default, leaving the filtering rim and the rest of the patch alone', async () => {
+  const work = await repairedSeam();
+  const [site] = trailSites(work, 'p0');
+  assert.equal(site.cover, 'p1');
+  const changes = trailPaint(work, site, false);
+  assert.equal(changes.length, 1);
+  const at = (x: number) => changes[0].image.data[4 * (80 * 40 + x)];
+  assert.deepEqual([27, 28, 29, 30, 31, 32, 33, 34, 48].map(at), [18, 18, 121, 121, 121, 121, 121, 74, 74]);
+  assert.throws(() => trailPaint({ ...work, figure: { ...work.figure } }, site, false), /已改变/);
+  work.doc.generated = false;
+  assert.deepEqual(trailSites(work, 'p0'), []);
+});
+
+test('a separate two-layer choice carries a dark original stroke, never an authored change', async () => {
+  const work = await repairedSeam();
+  const [lower, upper] = trailPaint(work, trailSites(work, 'p0')[0], true);
+  const stroke = 4 * (34 * 28 + 7);
+  const line = (x: number) => lower.image.data[4 * (80 * 40 + x)];
+  // Feather only the band, preserving the visible cloth and the repair.
+  assert.equal(line(26), 74);
+  assert.ok(18 < line(27) && line(27) < line(28) && line(28) < line(31));
+  assert.equal(line(31), 121);
+  assert.deepEqual([...upper.image.data.slice(stroke, stroke + 4)], [18, 18, 18, 255]);
+  assert.equal(upper.image.data[stroke + 4], 190);
+  assert.equal(upper.layer.texture.getContext('2d')!.getImageData(0, 0, 34, 56).data[stroke + 3], 0);
+  for (const change of ['line', 'dot'] as const) {
+    const altered = await repairedSeam(change);
+    assert.throws(() => trailPaint(altered, trailSites(altered, 'p0')[0], true), /轮廓/);
+  }
+});
+
+test('a transparent margin in the PNG outside the actual foreground mesh cannot carry a stroke', async () => {
+  const work = await repairedSeam(false, false);
+  const [site] = trailSites(work, 'p0');
+  assert.throws(() => trailPaint(work, site, true), /轮廓/);
+  assert.equal(trailPaint(work, site, false).length, 1);
 });
 
 test('tracks a moving base under two adjacent covers and uses the real mask, not the bounding box', async () => {

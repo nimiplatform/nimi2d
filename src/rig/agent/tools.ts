@@ -40,6 +40,7 @@ import { canHold } from '../grip-options';
 import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe } from './fringe';
 import { previewPaint } from './paint-preview';
+import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
 import { recommendPlacement } from './registration';
 import type { Production } from './record';
@@ -162,6 +163,13 @@ export function available(job: Production, name: string, choice?: Choice) {
       !!job.revealed?.masks.size
     );
   if (name === 'patch_layer') return remaining >= 4;
+  if (name === 'repair_trail')
+    return (
+      remaining >= 4 &&
+      r.candidate.fitted &&
+      job.revealed?.digest === r.candidate.digest &&
+      job.revealed.areas.some((area) => area.repairedUnder?.length)
+    );
   if (name === 'refine_edges')
     return (
       !!job.edgeReview &&
@@ -1199,6 +1207,48 @@ export function productionTools(
         return comparePatch(api.taskId, id, base, proposed, true, '补回原画细节');
       }),
   });
+  const trail = defineTool({
+    name: 'repair_trail',
+    description:
+      'Preview extending a previous repair across a residual inner rim. Choose one revealed entry with an actual stray line. Use its base as id, and one layer from repairedUnder as cover. Only the lower layer changes. Check rest and motion before keep_patch. If an outer outline must move to another layer, ask the author to review it.',
+    parameters: obj({
+      id,
+      take: int({ minimum: 1 }),
+      cover: id,
+      reveal: int({ minimum: 1, description: 'One-based index in revealed, not the detail number.' }),
+      reason,
+    }),
+    execute: ({ id, take: version, cover, reveal }, api) =>
+      act(api.taskId, '对照底色和残边', async () => {
+        const candidate = job.current.candidate,
+          seen = job.revealed;
+        const region = seen?.areas[reveal - 1];
+        if (
+          !candidate?.fitted ||
+          candidate.number !== version ||
+          candidate.digest !== seen?.digest ||
+          region?.base !== id ||
+          !region.repairedUnder?.includes(cover)
+        )
+          throw new ToolProblem('请从这一版的露出区域里选择已补过底色的图层和对应前景。');
+        const base = await current();
+        job.paintReview = undefined;
+        const site = trailSites(base, id).find(
+          (s) =>
+            s.cover === cover &&
+            s.ms === region.ms &&
+            s.restBounds.every((v, i) => v === region.restBounds[i]),
+        );
+        if (!site) throw new ToolProblem('没找到相应的补色范围，请重新检查当前画面。');
+        let proposed;
+        try {
+          proposed = await repairTrail(base, site, false);
+        } catch (error) {
+          throw new ToolProblem(error instanceof Error ? error.message : '没有可修整的残边。');
+        }
+        return comparePatch(api.taskId, id, base, proposed, true, '修补残影');
+      }),
+  });
   const paint = defineTool({
     name: 'patch_layer',
     description:
@@ -1523,6 +1573,7 @@ export function productionTools(
         adjust,
         split,
         paint,
+        trail,
         recover,
         keep,
         hold,

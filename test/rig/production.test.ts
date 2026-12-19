@@ -539,6 +539,46 @@ test('a proposed repair cannot pass off its own claims as confirmed progress', a
   assert.equal(available(job, 'patch_layer'), false);
 });
 
+test('the assistant can preview only an observed repair edge on its current candidate', async () => {
+  const { job, choice } = await session();
+  await job.checkpoint(await candidate(), true);
+  const current = job.current.candidate!;
+  job.unbound = [];
+  assert.equal(available(job, 'repair_trail'), false);
+  job.revealed = {
+    digest: current.digest,
+    masks: new Map(),
+    areas: [
+      {
+        base: 'p1',
+        covers: ['p3'],
+        ms: 1460,
+        bounds: [10, 10, 8, 8],
+        restBounds: [8, 6, 8, 8],
+        pixels: 64,
+        writablePixels: 36,
+        repairedUnder: ['p3'],
+      },
+    ],
+  };
+  assert.equal(available(job, 'repair_trail'), true);
+  for (const fields of [{ take: current.number + 1 }, { cover: 'p9' }, { id: 'p5' }, { reveal: 2 }]) {
+    const result = await invoke(job, choice, 1, 'repair_trail', {
+      take: current.number,
+      id: 'p1',
+      cover: 'p3',
+      reveal: 1,
+      reason: '对照残边',
+      ...fields,
+    });
+    assert.ok(result.isError);
+    assert.equal(available(job, 'keep_patch'), false);
+  }
+  assert.deepEqual(job.current.candidate, current);
+  await job.update({ calls: job.current.maxCalls - 3 });
+  assert.equal(available(job, 'repair_trail'), false);
+});
+
 test('source recovery is bound to the observed take, layer and decision budget', async () => {
   const { job, choice, reopen, submits } = await session();
   await job.checkpoint(await candidate(), true);

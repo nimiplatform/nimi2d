@@ -86,6 +86,7 @@ export const layout = `
     <section class="block" id="layer" hidden>
       <div class="row part-title">
         <h2 id="part">选择图层</h2>
+        <button id="repairTrail" aria-haspopup="dialog" hidden>修补残影</button>
         <button id="checkFringe" hidden>检查亮边</button>
       </div>
       <button id="split" hidden>把框选部分拆成新图层</button>
@@ -279,6 +280,41 @@ export const layout = `
         <button value="cancel">取消</button>
         <button value="apply" class="primary" id="holdApply" disabled>采用握持</button>
       </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="trailDialog" aria-labelledby="rig-trailTitle">
+  <form method="dialog">
+    <div class="row">
+      <h2 id="trailTitle">修补残影</h2>
+      <select id="trailSite" aria-label="选择遮挡部位"></select>
+    </div>
+    <div class="fringe-grid">
+      <figure>
+        <figcaption>原动作</figcaption>
+        <canvas id="trailBefore" aria-label="原动作局部"></canvas>
+      </figure>
+      <figure>
+        <figcaption>修补后</figcaption>
+        <canvas id="trailAfter" aria-label="修补后局部"></canvas>
+        <p id="trailMessage" role="status"></p>
+      </figure>
+    </div>
+    <div class="row">
+      <button type="button" id="trailPlay">播放</button>
+      <input id="trailTime" type="range" min="0" step="1" aria-label="残影对照时间">
+      <span class="timecode" id="trailClock"></span>
+      <button type="button" id="trailRest">静止</button>
+      <button type="button" id="trailLocate">查看残影</button>
+    </div>
+    <div>
+      <label><input type="checkbox" id="trailCarry" aria-describedby="rig-trailHint"> 让轮廓跟随前景</label>
+      <p id="trailHint"></p>
+    </div>
+    <div class="row">
+      <span></span>
+      <button value="cancel" autofocus>取消</button>
+      <button value="apply" class="primary" id="trailApply" disabled>采用修补</button>
     </div>
   </form>
 </dialog>

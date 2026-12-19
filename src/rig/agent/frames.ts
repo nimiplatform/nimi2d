@@ -5,7 +5,7 @@ import { contactSheet, type Contact } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
 import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
-import { inspectExposure } from './exposure';
+import { inspectTrails } from './trail';
 import type { Active } from '../project';
 
 type Part = Figure['parts'][number];
@@ -156,7 +156,7 @@ export function motionDetails(work: Active, original: HTMLCanvasElement) {
   const overlaps: Overlap[] = [];
   const seams = inspectSeams(work.figure, overlaps);
   const matte = inspectMatte(work.figure, original);
-  const revealed = inspectExposure(work);
+  const { revealed } = inspectTrails(work);
   const contacts: Contact[] = [...seams, ...matte, ...revealed];
   const cuts = inspectOpenings(work, original);
   const openings: Opening[] = cuts.map(({ layer, bounds, texels }, i) => ({

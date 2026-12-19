@@ -16,6 +16,7 @@ export type Exposure = {
   pixels: number;
   writablePixels: number;
   writableBounds?: Bounds;
+  repairedUnder?: string[];
 };
 
 type Region = Omit<Exposure, 'writablePixels'> & { origins: Uint32Array };
@@ -49,7 +50,10 @@ function sameSite(a: Region, b: Region) {
 
 // These are places to look, including deliberate reveals and existing repairs.
 // Never infer missing paint or permission to edit from the colour or history.
-export function inspectExposure(work: Active): Exposure[] {
+export function inspectExposure(
+  work: Active,
+  inspect?: (site: Exposure, origins: Uint32Array, writable: Uint32Array) => void,
+): Exposure[] {
   const {
     page,
     parts,
@@ -168,10 +172,12 @@ export function inspectExposure(work: Active): Exposure[] {
   return best.map(({ origins, ...region }) => {
     const mask = hiddenPixels(work, region.base, region.covers);
     const allowed = origins.filter((i) => !!mask[i]);
-    return {
+    const site: Exposure = {
       ...region,
       writablePixels: Math.round((allowed.length * page.w * page.h) / n),
       ...(allowed.length ? { writableBounds: extent(allowed, page.w) } : {}),
     };
+    inspect?.(site, origins, allowed);
+    return site;
   });
 }
