@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectExposure } from '../../src/rig/agent/exposure';
-import { trailSites, trailPaint } from '../../src/rig/agent/trail';
+import { inspectTrails, trailSites, trailPaint } from '../../src/rig/agent/trail';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
 import { paintOwners } from '../../src/rig/agent/paint-owners';
 import { start } from '../../src/rig/document';
@@ -149,6 +149,23 @@ test('a separate two-layer choice carries a dark original stroke, never an autho
     const altered = await repairedSeam(change);
     assert.throws(() => trailPaint(altered, trailSites(altered, 'p0')[0], true), /轮廓/);
   }
+});
+
+test('carrying a stroke after an inner repair leaves the accepted colours intact', async () => {
+  const work = await repairedSeam();
+  assert.deepEqual(inspectTrails(work).revealed[0].repairedUnder, ['p1']);
+  const [inner] = trailPaint(work, trailSites(work, 'p0')[0], false);
+  Object.assign(inner.layer.texture, {
+    getContext: () => ({ getImageData: () => ({ ...inner.image, data: inner.image.data.slice() }) }),
+  });
+  const site = trailSites(work, 'p0')[0];
+  assert.throws(() => trailPaint(work, site, false), /下层已有补色/);
+  assert.equal(inspectTrails(work).revealed[0].repairedUnder, undefined);
+  const [base, hand] = trailPaint(work, site, true);
+  assert.equal(hand.image.data[4 * (34 * 28 + 7) + 3], 255);
+  assert.notEqual(base.image.data[4 * (80 * 40 + 27)], 18);
+  assert.equal(base.image.data[4 * (80 * 40 + 29)], 121);
+  assert.equal(base.image.data[4 * (80 * 40 + 30)], 121);
 });
 
 test('a transparent margin in the PNG outside the actual foreground mesh cannot carry a stroke', async () => {

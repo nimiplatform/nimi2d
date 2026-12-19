@@ -8,6 +8,7 @@ import type { Figure } from '../stage';
 import { inspectExposure, type Exposure } from './exposure';
 
 type Part = Figure['parts'][number];
+class NoTrail extends Error {}
 export type TrailSite = Pick<Exposure, 'base' | 'ms' | 'bounds' | 'restBounds'> & {
   cover: string;
   origins: Uint32Array;
@@ -79,8 +80,18 @@ export function inspectTrails(work: Active, layerId?: string) {
         )
       )
         continue;
-      (area.repairedUnder ??= []).push(cover);
-      sites.push({ base, cover, ms, bounds, restBounds, origins, writable, figure: work.figure });
+      const site = { base, cover, ms, bounds, restBounds, origins, writable, figure: work.figure };
+      sites.push(site);
+      // The editor also offers a second, two-layer action. The assistant
+      // must not spend a decision on a patch it cannot change anymore.
+      if (!layerId) {
+        try {
+          trailPaint(work, site, false);
+          (area.repairedUnder ??= []).push(cover);
+        } catch (error) {
+          if (!(error instanceof NoTrail)) throw error;
+        }
+      }
     }
   });
   return { sites, revealed };
@@ -116,7 +127,7 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     const map = at(part),
       { x, y, w, h } = part.layer;
     if (map.some((v, k) => v !== Math.fround(k % 2 ? y + part.mesh.uv[k] * h : x + part.mesh.uv[k] * w)))
-      throw new Error('请在未移动、未缩放的原画图层上修补残影。');
+      throw new NoTrail('请在未移动、未缩放的原画图层上修补残影。');
   }
   const ink = pixels(base.texture),
     top = pixels(front.texture);
@@ -125,6 +136,9 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     other = original(front);
   const { width: w, height: h, data } = ink;
   const flags = new Uint8Array(w * h);
+  const blocked = 1,
+    untouched = 2,
+    repaired = 3;
   // Exclude every other owner, even a translucent stroke under the hand.
   for (const p of parts.slice(under + 1)) {
     if (p === upper) continue;
@@ -134,7 +148,7 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
       w,
       h,
       (i) => {
-        flags[i] = 1;
+        flags[i] = blocked;
       },
       1,
     );
@@ -168,22 +182,26 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     const [x, y] = coords(p),
       i = offset(base, x, y);
     if (!valid(i)) continue;
-    flags[i] = 1;
+    flags[i] = blocked;
     if (originalPaint(i) || !opaque(x, y)) continue;
     distance[i] = 0;
     queue[end++] = i;
   }
-  if (!end) throw new Error('这处还没有可延伸的补色。请先补画遮挡物下面的图层。');
-  const start = end;
+  if (!end) throw new NoTrail('这处还没有可延伸的补色。请先补画遮挡物下面的图层。');
   const transfer = new Map<number, number>();
   for (const p of site.origins) {
     const [x, y] = coords(p),
       i = offset(base, x, y);
-    if (!valid(i) || !originalPaint(i) || !opaque(x, y)) continue;
-    if (!carryOutline) {
-      // Retain one full filtering footprint on the moving edge.
-      if (![-1, 0, 1].every((v) => [-1, 0, 1].every((u) => opaque(x + u, y + v)))) continue;
-    } else {
+    if (!valid(i) || !opaque(x, y)) continue;
+    const inside = [-1, 0, 1].every((v) => [-1, 0, 1].every((u) => opaque(x + u, y + v)));
+    if (!originalPaint(i)) {
+      // The artist may already have applied just the inner repair.
+      // Its colours are immutable, but can still lead us to the edge.
+      if (inside) flags[i] = repaired;
+      continue;
+    }
+    if (!inside && !carryOutline) continue;
+    if (!inside) {
       // A local dark ridge can belong to either surface. Only the author
       // may move it onto the foreground, after comparing both layers.
       for (const [dx, dy] of adjacent) {
@@ -207,24 +225,32 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
         transfer.set(j, a);
       }
     }
-    flags[i] = 2;
+    flags[i] = untouched;
   }
   for (const j of transfer.keys()) {
     // A lone dark fabric dot next to the edge is not an outline.
     const connected = [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1].some(
       (d) => Math.abs(((j + d) % w) - (j % w)) <= 1 && transfer.has(j + d),
     );
-    if (connected) flags[j] = 2;
+    if (connected) flags[j] = untouched;
   }
-  for (let n = 0; n < end; n++) {
-    const i = queue[n];
-    for (const j of [i - 1, i + 1, i - w, i + w]) {
-      if (flags[j] !== 2 || distance[j] >= 0 || Math.abs((i % w) - (j % w)) > 1) continue;
-      queue[end++] = j;
-      distance[j] = distance[i] + 1;
-      data.copyWithin(4 * j, 4 * i, 4 * i + 4);
+  // Reach an already repaired rim from this very patch before
+  // expanding onto untouched pixels. A detached edit is never a donor.
+  function spread(target: typeof untouched | typeof repaired) {
+    for (let n = 0; n < end; n++) {
+      const i = queue[n];
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        if (flags[j] !== target || distance[j] >= 0 || Math.abs((i % w) - (j % w)) > 1) continue;
+        queue[end++] = j;
+        distance[j] = target === repaired ? 0 : distance[i] + 1;
+        if (target === untouched) data.copyWithin(4 * j, 4 * i, 4 * i + 4);
+      }
     }
   }
+  const seeds = end;
+  spread(repaired);
+  const start = end;
+  spread(untouched);
   const band = queue.subarray(start, end);
   if (carryOutline) {
     // The replacement and the visible cloth can be very different colours.
@@ -244,7 +270,11 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     }
   }
   extendInk(ink, distance, band);
-  if (!band.some((i) => !originalPaint(i))) throw new Error('该位置没有相连的残边可补。');
+  if (!band.some((i) => !originalPaint(i))) {
+    if (start > seeds && !carryOutline)
+      throw new NoTrail('下层已有补色。仍有残影时，可试试「让轮廓跟随前景」。');
+    throw new NoTrail('该位置没有相连的残边可补。');
+  }
   const changes = [{ layer: base, image: ink }];
   if (carryOutline) {
     let count = 0;
@@ -253,7 +283,7 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
       top.data.set(saved.subarray(4 * j, 4 * j + 4), 4 * a);
       count++;
     }
-    if (!count) throw new Error('没有能随前景移动的独立轮廓线。可只修补下层。');
+    if (!count) throw new NoTrail('没有能随前景移动的独立轮廓线。可只修补下层。');
     changes.push({ layer: front, image: top });
   }
   return changes;
