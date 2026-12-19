@@ -27,12 +27,19 @@ export function dimensions(source: Pick<HTMLCanvasElement, 'width' | 'height'>) 
   return { w: Math.round(source.width * scale), h: Math.round(source.height * scale) };
 }
 
-export function pngPreview(source: HTMLCanvasElement) {
-  const scale = Math.min(1, 896 / Math.max(source.width, source.height));
-  const preview = canvas(Math.round(source.width * scale), Math.round(source.height * scale));
+function scaledCopy(source: HTMLCanvasElement, scale: number) {
+  const preview = canvas(
+    Math.max(1, Math.round(source.width * scale)),
+    Math.max(1, Math.round(source.height * scale)),
+  );
   const ctx = preview.getContext('2d')!;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(source, 0, 0, preview.width, preview.height);
+  return preview;
+}
+
+export function pngPreview(source: HTMLCanvasElement) {
+  const preview = scaledCopy(source, Math.min(1, 896 / Math.max(source.width, source.height)));
   return {
     type: 'image' as const,
     mimeType: 'image/png',
@@ -59,8 +66,14 @@ export async function settleDrawingFailure(job: Production, requestId: string, e
         ? '绘图服务未返回有效分区图'
         : '绘图服务未返回有效分层稿'
     : error.message;
+  const tooLarge = pending.map && error.inputLimit;
   await job.update({
     painting: undefined,
+    ...(tooLarge
+      ? job.current.smallMap
+        ? { failedDrawing: 'png' as const }
+        : { smallMap: true as const }
+      : {}),
     ...(error.invalidOutput ? { failedDrawing: format } : { status: 'paused', result: label }),
     steps: [...job.current.steps, { task: pending.task, label, time: Date.now() }],
   });
@@ -124,8 +137,7 @@ export async function draw(
       let patch: NonNullable<Production['current']['painting']>['patch'];
       if (taskPlan && 'eyes' in taskPlan) {
         const cover = taskPlan.eyes.covered;
-        if (!job.matchesEyeCover(cover))
-          throw new Error('单眼补画需要确认另一只眼的遮挡位置和前景图层。');
+        if (!job.matchesEyeCover(cover)) throw new Error('单眼补画需要确认另一只眼的遮挡位置和前景图层。');
         if (
           !current.needsFace ||
           (!cover && !current.eyesOnly && current.originalEyes !== 'closed') ||
@@ -161,10 +173,14 @@ export async function draw(
           taskPlan.instruction;
       } else
         instruction = typeof plan === 'string' ? drawingBrief(w, h, plan, current.intent) : maskBrief(map!);
+      const reduced = current.smallMap && map;
+      if (reduced && choice.role !== 'reference')
+        throw new Error('此模型要求原尺寸底图，不能用分区参考图副本。');
+      const image = reduced ? await encodePNG(scaledCopy(source, 0.5)) : (portrait ?? (await job.source()));
       const result = await drawing.submit(
         scope,
         choice,
-        portrait ?? (await job.source()),
+        image,
         instruction,
         signal,
         (r) =>

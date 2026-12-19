@@ -733,6 +733,63 @@ const failed = {
   reasonDetail: 'private provider details',
 } as ArtworkJob;
 
+test('a confirmed partition input limit can only change a future reference, never replay a submission', async () => {
+  const { scope, job, reopen, writes } = await production();
+  const request = crypto.randomUUID();
+  const map = [
+    { role: 'body', label: '外套', overlap: 12 },
+    { role: 'face', label: '脸', overlap: 3 },
+    { role: 'hair', label: '头发', overlap: 0 },
+  ] as const;
+  await job.update({
+    candidate: undefined,
+    checked: undefined,
+    maxCalls: 10,
+    drawings: 1,
+    painting: { request, task: 7, map: [...map] },
+  });
+  const overflow = {
+    ...failed,
+    reasonCode: 'ai-input-invalid',
+    diagnostic: {
+      layer: 'upstream_or_engine',
+      upstreamStatus: 400,
+      upstreamMessage:
+        'The input token count exceeds the maximum number of tokens allowed (5000); input token count: 12000.',
+    },
+  } as ArtworkJob;
+  const issueFor = (j: ArtworkJob) =>
+    result(scope, j, scope.signal, () => {}, 'png').catch((e: unknown) => e);
+  for (const j of [
+    { ...overflow, interruption: { cause: 'runtime-restart', resubmitDisposition: 'outcome-uncertain' } },
+    { ...overflow, reasonCode: 'ai-content-filter-blocked' },
+    { ...overflow, diagnostic: { ...overflow.diagnostic, upstreamMessage: 'input invalid. private token.' } },
+    { ...overflow, status: 'timeout' },
+  ] as ArtworkJob[]) {
+    const error = await issueFor(j);
+    assert.ok(error instanceof ArtworkIssue);
+    assert.equal(error.inputLimit, false);
+    assert.doesNotMatch(error.message + error.diagnostic, /private|12000/);
+  }
+  const error = await issueFor(overflow);
+  assert.ok(error instanceof ArtworkIssue && error.inputLimit && error.terminal === 'failed');
+  assert.match(error.message, /超过上限/);
+  assert.doesNotMatch(error.message + error.diagnostic, /12000/);
+  assert.equal(await settleDrawingFailure(job, crypto.randomUUID(), error), false);
+  assert.equal(job.current.smallMap, undefined);
+  assert.ok(await settleDrawingFailure(job, request, error));
+  const next = await reopen();
+  assert.equal(next.current.smallMap, true);
+  assert.equal(next.current.drawings, 1);
+  assert.equal(next.current.painting, undefined);
+  assert.equal(next.current.status, 'paused');
+  const again = crypto.randomUUID();
+  await next.update({ drawings: 2, painting: { request: again, task: 8, map: [...map] } });
+  assert.ok(await settleDrawingFailure(next, again, error));
+  assert.equal((await reopen()).current.failedDrawing, 'png');
+  assert.ok(!writes.includes('submit') && !writes.includes('upload'));
+});
+
 test('a confirmed service failure ends the active tool and preserves its budget and prior take', async () => {
   const { scope, job, choice, page, writes, reopen, candidate } = await production();
   Object.assign(scope.client.ai.scenarioJobs, {

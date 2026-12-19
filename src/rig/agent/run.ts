@@ -158,6 +158,13 @@ export async function produce(job: Production, config: Choices, { signal, pause,
       if (review && state.candidate)
         job.revealed = { digest: state.candidate.digest, areas: review.revealed, masks: review.masks };
       const resume =
+        (state.smallMap &&
+        config.illustrator.role === 'reference' &&
+        state.failedDrawing !== 'png' &&
+        !state.partition &&
+        !work
+          ? 'Use separate_ink with a fresh partition plan. This partition uses a smaller reference following the earlier failure. The saved source and all drawing coordinates remain full size. '
+          : '') +
         (state.eyesOnly
           ? 'This study is limited to a drawing of open eyes for a closed-eyed face. Check the original lids. Use paint_open_eyes once only if appropriate, then mark_features after inspecting the new drawing. Keep the original closed pose at rest. If either eye is obscured, finish for review. '
           : state.restoreOnly

@@ -2453,6 +2453,31 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
               : '绘图会发送原画和要求。'
           : ''),
     );
+    if (
+      prior &&
+      !seed &&
+      !prior.waiting &&
+      !prior.painting &&
+      !prior.restoreOnly &&
+      !prior.eyesOnly &&
+      remaining > 0 &&
+      decisions > afterDrawing.png &&
+      verified.illustrator.role === 'reference' &&
+      verified.illustrator.formats.includes('png') &&
+      prior.failedDrawing !== 'png'
+    ) {
+      const guideNote = '只缩小绘制分区时的参考图。细小部件可能更难识别，剪图和取色仍用原画。';
+      if (prior.smallMap) note(guideNote);
+      else if (prior.status === 'paused' && prior.drawings && !prior.candidate && !prior.partition) {
+        const option = document.createElement('label');
+        const compact = document.createElement('input');
+        compact.type = 'checkbox';
+        compact.id = 'rig-smallMap';
+        option.append(compact, '用较小的参考图重新分区');
+        summary.append(option);
+        note(guideNote);
+      }
+    }
     if (remaining > 0 && verified.illustrator.mask && !seed && !prior?.restoreOnly)
       note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
@@ -2496,6 +2521,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const authorized = choice;
     const seed = reviewSource;
     const prior = previousRun ? production : undefined;
+    const smallMap =
+      !!prior && !seed && !!el('choice').querySelector<HTMLInputElement>('#rig-smallMap:checked');
     if (previousRun && (previousRun !== prior?.current.id || runs.value !== previousRun)) return;
     if (!prior) production = undefined;
     const file = input('reference').files?.[0];
@@ -2542,8 +2569,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             showReceipt,
           );
       const active = production;
-      if (prior && !seed && (extension || prior.current.status === 'review')) {
-        await active.update({ ...extension, status: 'paused' });
+      if (prior && !seed && (smallMap || extension || prior.current.status === 'review')) {
+        await active.update({ ...extension, ...(smallMap ? { smallMap: true } : {}), status: 'paused' });
       }
       const work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
       if (signal.aborted) return;

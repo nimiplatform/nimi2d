@@ -273,6 +273,7 @@ export class ArtworkIssue extends Error {
     readonly diagnostic: string,
     readonly invalidOutput = false,
     readonly terminal?: 'failed' | 'canceled',
+    readonly inputLimit = false,
   ) {
     super(message);
   }
@@ -292,13 +293,24 @@ function jobIssue(job: ArtworkJob, message?: string, label = '分层') {
     )
       terminal = 'canceled';
   }
+  // Never display provider text. Only a confirmed context rejection
+  // justifies changing the reference used for a future partition.
+  const inputLimit =
+    terminal === 'failed' &&
+    reason === 'ai-input-invalid' &&
+    job.diagnostic?.layer === 'upstream_or_engine' &&
+    status === 400 &&
+    /\binput token count exceeds the maximum number of tokens allowed\b/i.test(
+      job.diagnostic.upstreamMessage,
+    );
   return new ArtworkIssue(
     message ??
-      remedies[reason] ??
+      (inputLimit ? '绘图服务报告输入超过上限。原画已保留。' : remedies[reason]) ??
       label + (job.status === 'timeout' ? '超时，请先查找原请求。' : '失败，请检查绘图模型和参考图。'),
     [job.status, reason, http].filter(Boolean).join(' · '),
     terminal === 'failed' && job.reasonCode === 'ai-output-invalid',
     terminal,
+    inputLimit,
   );
 }
 

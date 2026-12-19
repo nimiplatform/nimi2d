@@ -71,6 +71,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       job.mapReview?.id === r.partition &&
       !r.painting &&
       r.failedDrawing !== 'png' &&
+      (!r.smallMap || choice?.role === 'reference') &&
       r.drawings < r.maxDrawings &&
       remaining > afterDrawing.png &&
       !!choice?.formats.includes('png')
@@ -128,6 +129,16 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (name === 'complete_underlap' && !job.repairable) return false;
   if (name === 'draw_layers' || name === 'separate_ink') {
     const format = name === 'draw_layers' ? 'svg' : 'png';
+    if (
+      r.smallMap &&
+      !r.candidate &&
+      format === 'svg' &&
+      choice?.role === 'reference' &&
+      choice.formats.includes('png') &&
+      r.failedDrawing !== 'png'
+    )
+      return false;
+    if (format === 'png' && r.smallMap && choice && choice.role !== 'reference') return false;
     return (
       remaining > afterDrawing[format] &&
       !r.painting &&

@@ -70,6 +70,8 @@ const receipt = z.strictObject({
     .refine((r) => [r.patch, r.map, r.opening].filter(Boolean).length <= 1)
     .optional(),
   failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
+  // Reduce the drawing reference only. The stored source and extraction stay full size.
+  smallMap: z.literal(true).optional(),
   opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
   partition: z.uuid().optional(),
   needsFace: z.boolean().optional(),
