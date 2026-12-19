@@ -19,7 +19,9 @@ import {
 } from '../../src/rig/agent/record';
 import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { edit, importProject, pack, portable, start, unpack } from '../../src/rig/document';
+import {
+  edit, importProject, pack, portable, reviewChanged, savedDraft, start, unpack,
+} from '../../src/rig/document';
 import { inspectReference, keepReference, readReference } from '../../src/rig/reference';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import { revise, type Active } from '../../src/rig/project';
@@ -1724,6 +1726,44 @@ test('reopening a local edit carries its first brief without turning it into a n
     else assert.equal((await readReference(job.scope, local))?.firstRequest, note);
   }
   assert.deepEqual(submits, []);
+});
+
+test('saving a take acknowledges only the local feedback in the written snapshot', async () => {
+  const work = await candidate();
+  const draft = { id: crypto.randomUUID(), text: '衣服少动一些' };
+  const digest = 'sha256:' + 'a'.repeat(64);
+  work.doc.view = {
+    at: 1330,
+    focus: 'face',
+    pane: 'feedback',
+    selection: [],
+    draft,
+    skipped: { digest, ids: ['motion.turn', 'motion.gaze'] },
+  };
+  const written = pack(work);
+  const typing = { id: crypto.randomUUID(), text: draft.text + '，保留眼神' };
+  const { doc } = await unpack(written);
+  assert.deepEqual(savedDraft(doc), draft);
+  assert.equal(reviewChanged(doc, draft), false);
+  assert.equal(reviewChanged(doc, typing), true);
+  assert.equal(reviewChanged(doc, undefined), true);
+  const submitted = new Set([draft.id]);
+  assert.equal(reviewChanged(doc, undefined, submitted), false);
+  assert.equal(reviewChanged(doc, { ...draft, id: crypto.randomUUID() }, submitted), true);
+  const later = await unpack(pack({ ...work, doc: { ...doc, view: { ...doc.view!, draft: typing } } }));
+  assert.deepEqual(savedDraft(later.doc, submitted), typing);
+  assert.equal(reviewChanged(later.doc, typing, submitted), false);
+  const choices = { digest, skipped: new Set(['motion.gaze', 'motion.turn']) };
+  assert.equal(reviewChanged(doc, draft, undefined, choices), false);
+  choices.skipped.delete('motion.gaze');
+  assert.equal(reviewChanged(doc, draft, undefined, choices), true);
+  choices.skipped.add('motion.blinkMs');
+  assert.equal(reviewChanged(doc, draft, undefined, choices), true);
+  choices.skipped.clear();
+  assert.equal(reviewChanged(doc, draft, undefined, choices), true);
+  choices.digest = 'sha256:' + 'b'.repeat(64);
+  assert.equal(reviewChanged(doc, draft, undefined, choices), false);
+  assert.equal((await unpack(portable(work))).doc.view?.draft, undefined);
 });
 
 test('the approved illustration follows a fitted local take, never an imported file or a rendered stage', async () => {

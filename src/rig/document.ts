@@ -114,6 +114,27 @@ export function readHeading(prefix: Uint8Array, size: number) {
 
 export type Document = z.infer<typeof schema>;
 export type FeedbackDraft = NonNullable<Document['view']>['draft'];
+
+// A local note may be sent before the next project save. The receipt
+// consumes the draft on disk, never text typed after that submission.
+export function savedDraft(doc: Document, submitted?: ReadonlySet<string>) {
+  const draft = doc.view?.draft;
+  return draft && !submitted?.has(draft.id) ? draft : undefined;
+}
+
+export function reviewChanged(
+  doc: Document,
+  draft: FeedbackDraft,
+  submitted?: ReadonlySet<string>,
+  choices?: { digest: string; skipped: ReadonlySet<string> },
+) {
+  const saved = savedDraft(doc, submitted);
+  if (draft?.id !== saved?.id || draft?.text !== saved?.text) return true;
+  if (!choices) return false;
+  const prior = doc.view?.skipped;
+  const ids = prior?.digest === choices.digest ? prior.ids : [];
+  return choices.skipped.size !== ids.length || ids.some((id) => !choices.skipped.has(id));
+}
 // Local project files may retain a verified PNG in Studio storage. Only
 // immutable content and a production UUID can identify it, never a path.
 const sourceLink = z.strictObject({

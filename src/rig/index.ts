@@ -324,7 +324,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       busy = false;
     }
   };
-  const changed = () => current && current.saved !== current.doc.revision;
+  const changed = () => current && (current.saved !== current.doc.revision || directions.changed(current));
   async function allowReplace() {
     if (!current || !changed()) return true;
     const work = current,
@@ -342,12 +342,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (lifetime.signal.aborted || work !== current) return false;
     return dialog.returnValue === 'discard' || (dialog.returnValue === 'save' && (await saveCurrent()));
   }
+  const saveNotice = '已保存到本机。';
+  const pendingNotice = '还有新的修改未保存。';
+  function refreshSaved() {
+    if (!current) return;
+    el('saved').textContent = changed() ? '未保存' : current.digest ? '已保存' : '来自文件';
+    const last = el('status').textContent;
+    if (last === saveNotice || last === pendingNotice) status('');
+  }
   function refreshTitle() {
     if (!current) return;
     showLayerActions();
     const { doc } = current;
     el('title').textContent = projectTitle(doc.name);
-    el('saved').textContent = changed() ? '未保存' : current.digest ? '已保存' : '来自文件';
+    refreshSaved();
     button('save').textContent = current.digest ? '保存' : '保存到本机';
     button('title').disabled = !!trial;
     button('export').disabled = !!trial;
@@ -2071,6 +2079,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       for (const id of ['preview', 'comparison']) el(id).removeAttribute('src');
     }
     current = work;
+    directions.reopen(work);
     button('sourceFile').disabled = false;
     el('sourceKind').textContent = '分层原稿 · ' + work.doc.kind.toUpperCase();
     updateGenerationMode();
@@ -2150,7 +2159,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   async function openFile(file: File) {
     if (!(await allowReplace())) return;
     if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MiB');
-    const previous = current;
+    const previous = current, place = epoch;
     status('正在读取原稿并绑定网格…');
     const bytes = new Uint8Array(await file.arrayBuffer());
     const name = file.name.toLowerCase();
@@ -2159,7 +2168,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       : await start(bytes, file.name, name.endsWith('.psd') ? 'psd' : 'svg');
     const ready = await prepare(work);
     if (name.endsWith('.nrig')) ready.saved = ready.doc.revision;
-    if (current !== previous) throw new Error('编辑位置已改变，请重新打开');
+    if (current !== previous || place !== epoch) throw new Error('编辑位置已改变，请重新打开');
     display(ready);
   }
   button('pick').onclick = () => input('file').click();
@@ -2204,8 +2213,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (receipt.sha256 !== digest) throw new Error('存档内容不匹配');
     } catch (e) {
       const read = await new Archive(assets).read(relativePath).catch(() => null);
-      if (!w.digest && read && read.digest !== digest)
-        throw new Error('本机已有这个工程的其他版本，请另存副本。');
+      if (read && read.digest !== digest && read.digest !== w.digest)
+        throw new Error('本机已有这个工程的其他版本。要保留当前修改，请另存副本。');
       if (read?.digest !== digest) throw e;
     }
     if (!lifetime.signal.aborted) notifySaved();
@@ -2213,16 +2222,21 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   const open = (path: string) =>
     void run(async () => {
-      if (current && changed() && path === projects + current.doc.id + '.nrig') return;
+      if (current && changed() && path === projects + current.doc.id + '.nrig') {
+        const here = current;
+        const entries = await new Archive((await scope()).client.storage.assets).list(path);
+        const stored = entries.find((entry) => entry.relativePath === path);
+        if (current !== here || !stored || stored.sha256 === here.digest) return;
+      }
       if (!path || !(await allowReplace())) return;
-      const previous = current;
+      const previous = current, place = epoch;
       const s = await scope();
       const { bytes, digest } = await new Archive(s.client.storage.assets).read(path);
       const work = await unpack(bytes);
       if (path !== projects + work.doc.id + '.nrig') throw new Error('存档身份不匹配');
       const ready = await prepare(work, digest);
       const reference = await readReference(s, ready).catch(() => undefined);
-      if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
+      if (previous !== current || place !== epoch) throw new Error('编辑位置已改变，请重新打开');
       if (reference) {
         ready.firstRequest = reference.firstRequest;
         ready.firstResponse = reference.firstResponse;
@@ -2247,13 +2261,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   async function saveCurrent() {
     const w = current;
     if (!w || trial) return false;
-    const snapshot=atEditor(w);
+    const snapshot = atEditor(w);
     const saved = await save(await scope(), snapshot);
     if (!current || current.doc.id !== w.doc.id || lifetime.signal.aborted) return false;
-    current = { ...current, saved: saved.saved, digest: saved.digest, sourceLink: saved.sourceLink };
+    current = {
+      ...current,
+      doc: { ...current.doc, view: saved.doc.view },
+      saved: saved.saved,
+      digest: saved.digest,
+      sourceLink: saved.sourceLink,
+    };
     directions.refresh();
     refreshTitle();
-    status(changed() ? '还有新的修改未保存。' : '已保存到本机。');
+    status(changed() ? pendingNotice : saveNotice);
     if (completedFor === w.doc.id) job('');
     return !changed();
   }
@@ -2290,7 +2310,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             digest: undefined,
           });
           const saved = await save(await scope(), duplicate);
-          if (current === w) {
+          if (current === w && directions.changed(w)) {
+            status('已另存「' + name + '」。未发意见和审阅选择留在当前工程，还没有保存。');
+          } else if (current === w) {
             current = saved;
             directions.refresh();
             refreshTitle();
@@ -3353,7 +3375,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         const r = record.current;
         if (!current || !belongsTo(current, r)) {
           if (!(await allowReplace()) || production !== record) return;
-          const previous = current;
+          const previous = current, place = epoch;
           const project = r.editBase!.project;
           const archive = new Archive((await scope()).client.storage.assets);
           const path = projects + project + '.nrig';
@@ -3366,7 +3388,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             const seed = await record.editSource();
             base = { ...seed, doc: { ...seed.doc, id: project } };
           }
-          if (previous !== current || production !== record || !belongsTo(base, r))
+          if (previous !== current || place !== epoch || production !== record || !belongsTo(base, r))
             throw new Error('工程或候选已变动，请重新选择。');
           if (!r.editBase!.stageReference) {
             base.firstRequest = record.firstRequest;
@@ -3396,6 +3418,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     });
   const directions = feedback(studio, {
     current: () => current,
+    reviewEdited: refreshSaved,
     scope,
     time: () => timeline.valueAsNumber,
     source: (work) => artwork.get(work.original),

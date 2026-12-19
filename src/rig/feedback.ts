@@ -9,7 +9,7 @@ import {
   recentFeedback,
   unanswered,
 } from './agent/direction';
-import type { FeedbackDraft } from './document';
+import { reviewChanged, savedDraft, type FeedbackDraft } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
 import { authorIntent, requirementSummary } from './agent/requirements';
 import { encodePNG } from './agent/eye-art';
@@ -29,6 +29,7 @@ type Editor = {
   time: () => number;
   unavailable: () => boolean;
   apply: (work: Active) => void;
+  reviewEdited: () => void;
   resume: (id: string) => Promise<void>;
   message: (error: unknown) => string;
   signal: AbortSignal;
@@ -52,6 +53,7 @@ type Quote = {
 };
 type Session = {
   draft: FeedbackDraft;
+  submitted: Set<string>;
   reply?: Discussion;
   suggestion?: Proposal;
   progress: string;
@@ -112,12 +114,37 @@ export function feedback(root: HTMLElement, editor: Editor) {
     if (!active) releaseFrame();
   };
   const sessions = new Map<string, Session>();
+  const keyOf = (work: Active) => work.doc.id + '-' + work.doc.original;
   const session = (work: Active) => {
-    const key = work.doc.id + '-' + work.doc.original;
+    const key = keyOf(work);
     let state = sessions.get(key);
-    if (!state) sessions.set(key, (state = { draft: work.doc.view?.draft, progress: '' }));
+    if (!state) {
+      state = { draft: work.doc.view?.draft, submitted: new Set(), progress: '' };
+      sessions.set(key, state);
+    }
     return state;
   };
+  function reopen(work: Active) {
+    // An explicit open must read the note and choices from the same
+    // revision as the picture. Keep a live turn attached to its owner.
+    const key = keyOf(work);
+    const prior = sessions.get(key);
+    if (!prior?.sending) sessions.delete(key);
+    else {
+      prior.draft = savedDraft(work.doc, prior.submitted);
+      if (prior === shown) input.value = prior.draft?.text ?? '';
+    }
+  }
+  function changed(work: Active) {
+    const { draft, submitted, suggestion } = session(work);
+    const digest = suggestion?.job.current.candidate?.digest;
+    return reviewChanged(
+      work.doc,
+      draft,
+      submitted,
+      suggestion && digest ? { digest, skipped: suggestion.skipped } : undefined,
+    );
+  }
   let shown: Session | undefined, quoted: Quote | undefined, active: Session | undefined;
   let compared: Active | undefined,
     items: Choice[] = [];
@@ -201,6 +228,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
         else suggestion.skipped.add(c.id);
         if (check.checked && c.conflict) suggestion.confirmed.set(c.id, work.figure);
         else suggestion.confirmed.delete(c.id);
+        editor.reviewEdited();
         controls();
       };
       const copy = document.createElement('span');
@@ -347,14 +375,18 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
   };
   async function recover(work: Active, state: Session) {
-    const draft = state.draft;
+    const draft = savedDraft(work.doc, state.submitted);
     const s = await editor.scope();
     const here = () => !!isHere(state) && !state.sending && !state.suggestion;
     const history = await recentFeedback(work, listProductions(s), draft?.id, here);
     if (!history?.latest || !here()) return;
-    if (history.submitted && state.draft === draft) {
-      state.draft = undefined;
-      input.value = '';
+    if (history.submitted && draft) {
+      state.submitted.add(draft.id);
+      if (state.draft?.id === draft.id) {
+        state.draft = undefined;
+        input.value = '';
+      }
+      editor.reviewEdited();
     }
     const source = await Production.read(s, history.latest.id, () => {});
     if (!here()) return;
@@ -390,7 +422,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   input.oninput = () => {
     if (!shown) return;
-    shown.draft = input.value ? { id: shown.draft?.id ?? crypto.randomUUID(), text: input.value } : undefined;
+    shown.draft = input.value ? { id: crypto.randomUUID(), text: input.value } : undefined;
+    editor.reviewEdited();
     controls();
   };
   button('newTopic').onclick = async () => {
@@ -546,6 +579,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (q.work !== editor.current() || !isHere(state) || state.pause || editor.unavailable())
         throw new Error('工程或编辑状态已变化，未提交。');
       const limits = { maxCalls: drawing ? 10 : 6, maxDrawings: drawing ? 1 : 0 };
+      // A save while the request is being recorded must write the same
+      // identity as the receipt, even if the draft was edited since saving.
+      const draftId = savedDraft(q.work.doc, state.submitted)?.id ?? state.draft.id;
+      state.draft = { ...state.draft, id: draftId };
       job = await Production.start(
         scope,
         new File([source], q.work.doc.name + '.png', { type: 'image/png' }),
@@ -560,15 +597,17 @@ export function feedback(root: HTMLElement, editor: Editor) {
           feedback: {
             stageReference: !q.source,
             at: q.at,
-            draftId: state.draft.id,
+            draftId,
             dialogue: q.reply?.turns,
           },
         },
       );
-      state.draft = undefined;
+      if (state.draft?.id === draftId) state.draft = undefined;
+      state.submitted.add(draftId);
       if (isHere(state)) {
-        input.value = '';
+        input.value = state.draft?.text ?? '';
         paint.checked = false;
+        editor.reviewEdited();
       }
       await produce(job, models, {
         signal: editor.signal,
@@ -615,6 +654,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     try {
       await p.job.update({ dismissed: true });
       if (p === state.suggestion) state.suggestion = undefined;
+      if (isHere(state)) editor.reviewEdited();
       report(state, '保留了当前版本。');
       refresh();
     } catch (e) {
@@ -716,6 +756,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   return {
     open,
+    reopen,
+    changed,
     refresh,
     draft: (work: Active) => session(work).draft,
     skipped,
