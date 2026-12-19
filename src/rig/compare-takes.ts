@@ -41,15 +41,21 @@ export async function compareTakes(
     play.textContent = '播放';
   }
   function toggle() {
+    cancelLocation();
     if (frame) return pause();
     play.textContent = '暂停';
     started = performance.now() - slider.valueAsNumber;
     frame = requestAnimationFrame(tick);
   }
-  function view(key: string) {
+  // A later seek, camera choice or play command owns the comparison
+  // even if calculating the region of change finishes afterwards.
+  function cancelLocation() {
     generation++;
     changes.disabled = false;
     changes.textContent = '看变化处';
+  }
+  function view(key: string) {
+    cancelLocation();
     for (const button of focus) button.setAttribute('aria-pressed', String(button.dataset.focus === key));
     stages.forEach((stage) => stage.focus(key));
     draw(slider.valueAsNumber);
@@ -97,13 +103,12 @@ export async function compareTakes(
     slider.max = String(duration);
     slider.value = String(at);
     slider.oninput = () => {
+      cancelLocation();
       pause();
       draw(slider.valueAsNumber);
     };
     for (const button of focus) button.onclick = () => view(button.dataset.focus!);
     changes.onclick = locate;
-    changes.disabled = false;
-    changes.textContent = '看变化处';
     play.onclick = toggle;
     view(closeUp ? 'face' : 'all');
     dialog.showModal();
