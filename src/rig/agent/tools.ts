@@ -37,7 +37,7 @@ import type { ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, assemblySchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
-import { regionView, mapBytes, afterDrawing } from './artwork';
+import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
 import { encodePNG, portraitPreview, readOpening } from './eye-art';
 import { completeDrawing, draw, refit, requireDraft, stepsRemaining } from './artwork';
@@ -111,7 +111,9 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (drawingTools.has(name) && (!r.illustrator || (choice && !matchesIllustrator(job, choice))))
     return false;
   const remaining = r.maxCalls - r.calls;
+  if (name === 'use_saved_layers') return remaining >= 2 && !!savedLayers(job);
   if (r.partition) {
+    if (remaining === 1 && savedLayers(job)) return name === 'finish_take';
     if (name === 'assign_regions') return true;
     if (name === 'inspect_ink')
       return job.mapReview?.id === r.partition && !r.painting && r.maxCalls - r.calls >= 5;
@@ -436,12 +438,7 @@ export function productionTools(
       view === 'first' || view === 'final'
         ? await reviewMotion(work, source, show, focus, times, delivery, comparison?.sheet)
         : undefined;
-    const report = review ?? (detail ? motionDetails(work, source) : undefined);
-    if (report && candidate)
-      job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
-    const spot = detail ? report?.contacts[detail - 1] : undefined;
-    if (detail && !spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
-    let crop = spot?.bounds;
+    let crop: [number, number, number, number] | undefined;
     if (area) {
       const [x, y, w, h] = area;
       if (
@@ -459,9 +456,18 @@ export function productionTools(
         throw new ToolProblem('请选择已对齐原画上的一个完整区域，不要同时指定图层或其他细节。');
       crop = [x, y, w, h];
     }
+    const report = review ?? (detail || area ? motionDetails(work, source) : undefined);
+    if (detail) {
+      const spot = report?.contacts[detail - 1];
+      if (!spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
+      crop = spot.bounds;
+    }
     const sample =
       review?.sample ??
       (await filmstrip(work.figure, focus, times, layers, crop, undefined, area ? source : undefined));
+    // Only the successfully rendered version can supply recovery masks.
+    if (report && candidate && job.current.candidate?.digest === candidate.digest)
+      job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
     job.faceInView = false;
     if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
@@ -478,6 +484,10 @@ export function productionTools(
         ...plots(work.figure),
         ...checks,
         delivery: delivery?.measurements,
+        ...(view === 'first' && candidate?.fitted && !base && !job.unbound.length && {
+          composition:
+            'Compare the full original with rest and movement below the frames. Check what supports the pose, foreground objects and real openings before polishing edges. A missing object may leave no hole.',
+        }),
         ...(delivery?.overview && {
           composition:
             'Below the face frames: uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately.',
@@ -507,9 +517,12 @@ export function productionTools(
     };
   };
   const save = async (work: Active) => {
+    const hadLooseParts = job.unbound.length > 0;
     await job.checkpoint(work, job.current.candidate!.fitted, { undoable: true });
     take = work;
-    return summary('all');
+    // This is the first moment the artist can recover missing supporting
+    // objects. Show the newly assembled pose while there is time to act.
+    return summary(hadLooseParts && !job.unbound.length ? 'first' : 'all');
   };
   function offerPatch(task: number, layer: string, base: Active, proposed: Active, alsoChange?: string) {
     if (job.unbound.length || job.current.maxCalls - job.current.calls < 3) return;
@@ -611,6 +624,7 @@ export function productionTools(
                 applied: false,
                 next: 'No patch is available. Do not repeat this selection or expand it without new evidence. Check placement and foreground ownership before assuming a stroke was lost.',
               }),
+              savedLayers: available(job, 'use_saved_layers') ? await layerChoice(job) : undefined,
               ...stepsRemaining(job),
             }),
           },
@@ -632,19 +646,24 @@ export function productionTools(
         ],
       });
     const r = job.current,
-      faceReviewed = r.checked !== undefined && r.checked === r.candidate?.number;
+      faceReviewed = !r.partition && r.checked !== undefined && r.checked === r.candidate?.number;
+    const saved = available(job, 'use_saved_layers') ? await layerChoice(job) : undefined;
+    const assignMap = available(job, 'inspect_ink')
+      ? 'Compare the recovery columns with the original before assign_regions. Use restoreDetails for the fourth column if it preserves the actual strokes. For a smaller selection use inspect_ink.'
+      : 'Use assign_regions with the printed numbers. Check any proposed repairs.';
     const status = {
       ...stepsRemaining(job),
       faceReviewed,
+      savedLayers: saved,
       undoableTake: r.undoable ? r.candidate?.number : undefined,
       next:
         result.preview ??
-        (r.maxCalls - r.calls === 1
-          ? 'finish_take now.'
+        (r.maxCalls - r.calls === 1 && r.candidate && (!r.partition || savedLayers(job))
+          ? r.partition
+            ? 'Use finish_take for review. The replacement map remains unassigned.'
+            : 'finish_take now.'
           : r.partition
-            ? available(job, 'inspect_ink')
-              ? 'Compare the recovery columns with the original before assign_regions. Use restoreDetails for the fourth column if it preserves the actual strokes. For a smaller selection use inspect_ink.'
-              : 'Use assign_regions with the printed numbers. Check any proposed repairs.'
+            ? (saved ? 'If this map is worse, use_saved_layers. Otherwise: ' : '') + assignMap
             : r.needsFace
               ? r.opening
                 ? 'Inspect the new open eyes, then mark_features or return review.'
@@ -762,6 +781,50 @@ export function productionTools(
         restore?: number[];
       }
     | undefined;
+  const keepLayers = defineTool({
+    name: 'use_saved_layers',
+    description:
+      'Set aside this unassigned replacement map if it is worse or cannot be cut. Copy take and plate from savedLayers. Continue the existing fitted layers, without a new drawing or refund. Inspect them again before finishing.',
+    parameters: obj({ take: int({ minimum: 1 }), plate: str({ pattern: '^[0-9a-f]{16}$' }), reason }),
+    execute: ({ take: expected, plate, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        const before = job.current;
+        const choice = await layerChoice(job);
+        // The decision being executed has already been charged. Leave a
+        // decision for review even if there is no time for another edit.
+        if (
+          !choice ||
+          choice.take !== expected ||
+          choice.plate !== plate ||
+          !before.candidate ||
+          before.calls >= before.maxCalls
+        )
+          throw new ToolProblem('Use the current savedLayers choice only, leaving one decision to finish.');
+        const work = requireDraft(await job.draft());
+        if (
+          work.sourceLink?.production !== before.id ||
+          work.sourceLink.digest !== before.source ||
+          work.sourceLink.original !== work.doc.original
+        )
+          throw new ToolProblem('The saved cut does not match this source.');
+        await job.source();
+        await mapBytes(job);
+        if (before.cut) await mapBytes(job, before.cut.request);
+        signal.throwIfAborted();
+        if (before !== job.current) throw new ToolProblem('The take changed. Inspect the current map.');
+        await job.update({
+          partition: undefined,
+          checked: undefined,
+          candidate: { ...before.candidate, blinkHoldMs: undefined },
+          steps: [...before.steps, { task: api.taskId, label: '保留已有分层，搁置新分区。', time: Date.now() }],
+        });
+        job.mapReview = undefined;
+        inkPreview = undefined;
+        lastCheck = undefined;
+        take = job.inspect(work);
+        return before.needsFace ? portrait() : summary('first');
+      }),
+  });
   async function facePreview(task: number, cut: CutRecipe, area: ReferenceSelection) {
     const base = await current();
     job.paintReview = undefined;
@@ -1259,9 +1322,9 @@ export function productionTools(
               faceRecovery:
                 available(job, 'inspect_ink') &&
                 job.current.cut &&
-                (!(error instanceof SelectionProblem) ||
-                  !error.lidEvidence ||
-                  error.lidEvidence.spots.some((spot) => spot.kind === 'missing'))
+                (evidence?.details.spots.some((spot) => spot.kind === 'original') ||
+                  (error instanceof SelectionProblem &&
+                    error.lidEvidence?.spots.some((spot) => spot.kind === 'missing')))
                   ? {
                       region: job.current.cut.parts.find((p) => p.role === 'face')!.region,
                       instructions:
@@ -1356,7 +1419,7 @@ export function productionTools(
         if (job.current.steps.some((s) => s.task === api.taskId))
           return job.current.candidate?.fitted && job.current.failedDrawing === 'svg'
             ? retained()
-            : summary('all');
+            : summary(job.current.candidate?.fitted ? 'first' : 'all');
         const drawing = await draw(
           job,
           api.taskId,
@@ -1372,7 +1435,7 @@ export function productionTools(
           throw new ToolProblem(
             'The drawing could not be imported as layered artwork. Request a simpler valid static SVG or stop for review.',
           );
-        return summary('all');
+        return summary(job.current.candidate?.fitted ? 'first' : 'all');
       }),
   });
   const align = defineTool({
@@ -1399,14 +1462,14 @@ export function productionTools(
         const restored = motion ? await revise(result, [{ kind: 'motion', motion }]) : result;
         await job.checkpoint(restored, fitted);
         take = restored;
-        return summary('all');
+        return summary(fitted ? 'first' : 'all');
       }),
   });
   const inspect = defineTool({
     name: 'view_motion',
     replay: 'safe',
     description:
-      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a numbered detail in the latest review pass its one-based index and include its ms, zero and return in times. The order is seams, matte, revealed. Omit layers for the composite or isolate IDs.',
+      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a numbered detail in the latest review pass its one-based index and include its ms, zero and return in times. The order is seams, matte, revealed, openings. Use area to compare missing objects with source paint. Omit layers for the composite or isolate IDs.',
     parameters: obj({
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
@@ -2419,6 +2482,7 @@ export function productionTools(
       name: 'artwork',
       tools: [
         divide,
+        keepLayers,
         inspectCut,
         assign,
         create,

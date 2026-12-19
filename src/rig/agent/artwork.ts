@@ -344,12 +344,42 @@ export async function mapBytes(job: Production, id = job.current.partition) {
   return drawing.savedDrawing(job.scope, 'png', id, mapResult.digest);
 }
 
+// A new colour map has not replaced the fitted take until it is assigned.
+export function savedLayers(job: Production) {
+  const r = job.current;
+  if (
+    !r.partition ||
+    r.mapResult?.partition !== r.partition ||
+    r.partition === r.cut?.request ||
+    !r.candidate?.fitted ||
+    r.painting ||
+    r.waiting ||
+    r.opening ||
+    r.editBase ||
+    r.restoreOnly ||
+    r.eyesOnly ||
+    r.status !== 'working'
+  )
+    return;
+  return { candidate: r.candidate, map: r.mapResult, source: r.source };
+}
+
+export async function layerChoice(job: Production) {
+  const saved = savedLayers(job);
+  if (!saved) return;
+  const { candidate, map, source } = saved;
+  // Bind the choice to both immutable results without exposing a paid request ID.
+  const key = [source, map.partition, map.digest, candidate.digest].join('/');
+  return { take: candidate.number, plate: (await sha256(new TextEncoder().encode(key))).slice(0, 16) };
+}
+
 export async function regionView(job: Production, source: HTMLCanvasElement) {
   const bytes = await mapBytes(job);
   const plate = await readMap(source, bytes);
   const { image, indices } = numberedMap(plate);
   const review = mapReview(plate);
   const { items, pixels, components } = plate.detached;
+  const saved = job.current.maxCalls - job.current.calls >= 2 ? await layerChoice(job) : undefined;
   job.mapReview = review
     ? {
         id: job.current.partition!,
@@ -362,7 +392,9 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
   return {
     reference: pngPreview(review?.board ?? image),
     details: {
-      task: 'Compare to the source. Use actual printed numbers once, not positions in the plan. Exclude backdrop.',
+      task: 'Compare to the source. Use actual printed numbers once, not positions in the plan. Exclude backdrop.' +
+        (saved ? ' If this replacement misses essential ink, use_saved_layers with savedLayers to continue the fitted take.' : ''),
+      savedLayers: saved,
       canvas: [source.width, source.height],
       comparison: review && {
         columns:

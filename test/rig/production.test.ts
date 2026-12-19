@@ -5,7 +5,7 @@ import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { compile } from '@earendil-works/pi-schema';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
-import { completeDrawing, draw } from '../../src/rig/agent/artwork';
+import { completeDrawing, draw, layerChoice, mapBytes } from '../../src/rig/agent/artwork';
 import {
   answerReview,
   canAnswerReview,
@@ -813,6 +813,137 @@ test('missing or substituted drafts cannot be approved and private storage error
   assert.ok(response.isError);
   assert.doesNotMatch(JSON.stringify(response), new RegExp(privateError));
   assert.notEqual((await reopen()).current.status, 'ready');
+});
+
+test('a pending replacement leaves an explicit way back to the fitted take without more drawings', async () => {
+  const { job, reopen, submits } = await session();
+  assert.equal(available(job, 'use_saved_layers'), false);
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  await job.checkDelivery(job.current.candidate!, { blinkHoldMs: 140 });
+  const partition = crypto.randomUUID();
+  await job.update({ calls: 4, drawings: 2, partition, mapResult: { partition, digest: 'b'.repeat(64) } });
+  const restored = await reopen();
+  assert.ok(available(restored, 'use_saved_layers'));
+  assert.ok(available(restored, 'assign_regions'));
+  assert.equal(available(restored, 'separate_ink'), false);
+  await restored.update({ calls: 6 });
+  assert.ok(available(restored, 'use_saved_layers'));
+  await restored.update({ calls: 7 });
+  assert.equal(available(restored, 'use_saved_layers'), false);
+  assert.ok(available(restored, 'finish_take'));
+  assert.equal(available(restored, 'assign_regions'), false);
+  const status = await restored.finish('ready', '应交还作者', { blockers: [], observations: [] });
+  assert.equal(status, 'review');
+  assert.match(restored.current.findings!.join(), /分区尚未采用/);
+  assert.equal((await reopen()).current.partition, partition);
+  assert.deepEqual(submits, []);
+});
+
+test('keeping saved layers verifies both maps and the exact archived take, then returns the face for review', async (t) => {
+  const { job, reopen, files, choice, submits, lookups } = await session();
+  const addMap = async (ink: number) => {
+    const id = crypto.randomUUID(), bytes = Uint8Array.of(ink);
+    const request = { id, provider: 'drawing', revision: '1', reference: 'original', instruction: '', time: 1 };
+    files.set('rig/maps/' + id + '.json', new TextEncoder().encode(JSON.stringify(request)));
+    files.set('rig/candidates/' + id + '.png', bytes);
+    return { partition: id, digest: await sha256(bytes) };
+  };
+  const a = await addMap(3), b = await addMap(7);
+  const work = await candidate();
+  const cut = {
+    request: a.partition, digest: a.digest, parts: (['body', 'face', 'hair'] as const).map((role, i) =>
+      ({ region: i + 1, role, overlap: 0, label: role })),
+  };
+  await job.checkpoint(work, true, { cut, needsFace: true, originalEyes: 'open' });
+  await job.update({ partition: b.partition, mapResult: b, calls: 2, drawings: 2 });
+  const offer = (await layerChoice(job))!;
+  assert.ok(offer);
+  const saved = await reopen();
+  assert.deepEqual(await layerChoice(saved), offer);
+  const { candidate: take } = saved.current;
+  const name = 'use_saved_layers';
+  // Supply the decoded layers in Node, retaining the archive read and content checks.
+  saved.draft = async () => saved.inspect({ ...work, ...await unpack(await saved.takeBytes()) });
+  const enter = (id: number, args = offer) => invoke(saved, choice, id, name, { ...args, reason: '继续原分层' });
+  const active = saved.current;
+  const sameInk = await addMap(7);
+  saved.current = { ...active, partition: sameInk.partition, mapResult: sameInk };
+  assert.notDeepEqual(await layerChoice(saved), offer, 'a different drawing needs a fresh decision');
+  saved.current = active;
+  for (const change of [
+    { waiting: true },
+    { painting: { request: crypto.randomUUID(), task: 5 } },
+    { candidate: undefined },
+    { candidate: { ...take!, fitted: false } },
+    { partition: a.partition },
+    { status: 'ready' as const },
+    { restoreOnly: true as const },
+    { eyesOnly: true as const },
+  ]) {
+    saved.current = { ...active, ...change };
+    assert.equal(available(saved, name), false);
+  }
+  saved.current = active;
+  assert.ok((await enter(1, { ...offer, take: offer.take + 1 })).isError);
+  assert.ok((await enter(2, { ...offer, plate: 'wrong-map' })).isError);
+  let task = 3;
+  for (const path of [
+    'rig/candidates/' + a.partition + '.png',
+    'rig/candidates/' + b.partition + '.png',
+    ...[...files.keys()].filter((p) => p.endsWith('.nrig') || p.endsWith('/source.png')),
+  ]) {
+    const original = files.get(path)!;
+    files.set(path, Uint8Array.of(9));
+    const denied = await enter(task++);
+    assert.ok(denied.isError);
+    assert.doesNotMatch(JSON.stringify(denied), new RegExp(privateError));
+    assert.equal((await reopen()).current.partition, b.partition);
+    files.set(path, original);
+  }
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement: () => ({
+        getContext: () => ({ drawImage: noop, fillText: noop, strokeText: noop, setLineDash: noop }),
+        toBlob: (done: BlobCallback) => done(new Blob(['preview'])),
+      }),
+    },
+  });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+  saved.mapReview = { id: b.partition, digest: b.digest, crop: true };
+  const bytes = await saved.takeBytes();
+  await saved.reserveDecision(saved.scope.signal);
+  await saved.update({ waiting: false });
+  const stale = await reopen();
+  stale.draft = async () => stale.inspect({ ...work, ...await unpack(await stale.takeBytes()) });
+  const result = await enter(task);
+  assert.equal(!!result.isError, false);
+  assert.equal(saved.mapReview, undefined);
+  assert.ok(saved.faceInView);
+  assert.match(JSON.stringify(result), /mark_features/);
+  assert.equal(available(saved, name), false);
+  assert.ok(available(saved, 'inspect_ink'));
+  assert.ok(available(saved, 'mark_features'));
+  const late = await invoke(stale, choice, task + 1, name, { ...offer, reason: '过时的选择' });
+  assert.ok(late.isError);
+  assert.match(stale.halted, /保存未确认/);
+  const final = await reopen();
+  assert.equal(final.current.partition, undefined);
+  assert.deepEqual(final.current.mapResult, b);
+  assert.deepEqual(final.current.cut, cut);
+  assert.deepEqual(final.current.candidate, take);
+  assert.deepEqual(await final.takeBytes(), bytes);
+  assert.deepEqual(await mapBytes(final, a.partition), Uint8Array.of(3));
+  assert.deepEqual(await mapBytes(final, b.partition), Uint8Array.of(7));
+  assert.equal(final.current.drawings, 2);
+  assert.equal(final.current.calls, 3);
+  assert.equal(final.current.steps.filter((step) => step.task === task).length, 1);
+  assert.equal(final.current.steps.at(-1)?.task, task);
+  assert.equal(final.current.checked, undefined);
+  assert.equal(final.current.status, 'working');
+  assert.deepEqual(lookups, []);
+  assert.deepEqual(submits, []);
 });
 
 test('a replacement separation requires a reviewed problem on this plate and a remaining drawing', async () => {

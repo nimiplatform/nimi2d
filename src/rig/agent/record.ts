@@ -532,6 +532,7 @@ export class Production {
     const { candidate, checked, needsFace, waiting, painting } = this.current;
     const blockers = [...checks.blockers];
     if (!candidate?.fitted) blockers.push('分层稿尚未对齐原画，当前仅保留分层候选。');
+    if (this.current.partition) blockers.push('新分区尚未采用，原有分层已保留。');
     if (needsFace) blockers.push(unseparatedFace);
     if (waiting || painting) throw new Error('仍有未确认的制作请求。');
     if (!candidate || checked !== candidate.number) blockers.push('本版还没有完成独立动画和眼口复核。');
