@@ -131,14 +131,19 @@ export function neckGap(head: Box, layers: SeamLayer[], pose: Pose = neutral) {
 type Surface = { layer: Box; image: SeamLayer['image'] };
 
 const rows = 32;
-export const sleeveSeamRows = Object.freeze(
-  Array.from({ length: Math.ceil(rows * 0.68) }, (_, i) => (i + 0.5) / rows),
-);
+const shoulderRows = Math.ceil(rows * 0.68);
+export const sleeveSeamRows = Object.freeze(Array.from({ length: rows }, (_, i) => (i + 0.5) / rows));
 
 // Measure overlap on the original painted surfaces, excluding hair and skin
 // on the moving arm. Pin only the inner seam. The cuff and outer edge remain
 // free, including when the author changes the width and topology.
-export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, side: number): Float32Array {
+export function sleeveWeights(
+  sleeve: Surface,
+  torso: Surface[],
+  mesh: Mesh,
+  side: number,
+  held = false,
+): Float32Array {
   const { layer: l, image } = sleeve;
   const seam: { v: number; inner: number; width: number }[] = [];
   const opaque = (s: Surface, x: number, y: number) => {
@@ -157,26 +162,52 @@ export function sleeveWeights(sleeve: Surface, torso: Surface[], mesh: Mesh, sid
   // joining it to the torso. Only the inboard surfaces support the seam.
   const inboard = l.x + l.w * direction(0);
   const supports = torso.filter((s) => (center(s.layer)[0] - inboard) * side < 0);
-  for (const v of sleeveSeamRows) {
+  // A raised arm can put the armpit below the cuff. Trace the same
+  // inboard edge to the tip only if it narrows onto the shirt. A hanging
+  // cuff or an arm passing in front of the torso must still swing.
+  let shoulder: { base: Surface; inner: number; outer: number } | undefined;
+  const taper: typeof seam = [];
+  for (const [row, v] of sleeveSeamRows.entries()) {
     const y = l.y + l.h * v;
+    const at = (pixel: number) => l.x + l.w * direction((pixel + 0.5) / image.width);
     let inner = -1,
       outer = -1,
       contact = -1;
     for (let j = 0; j < image.width; j++) {
-      const distance = (j + 0.5) / image.width;
-      const x = l.x + l.w * direction(distance);
+      const x = at(j);
       if (!opaque(sleeve, x, y)) continue;
-      if (inner < 0) inner = distance;
-      outer = distance;
-      if (contact < 0 && supports.some((s) => opaque(s, x, y))) contact = distance;
+      if (inner < 0) inner = j;
+      outer = j;
+      if (row < shoulderRows && contact < 0 && supports.some((s) => opaque(s, x, y))) contact = j;
     }
-    if (contact >= 0 && contact <= (inner + outer) / 2)
-      seam.push({ v, inner, width: outer - inner + 1 / image.width });
+    if (row < shoulderRows) {
+      if (contact < 0 || contact > (inner + outer) / 2) continue;
+      seam.push({ v, inner, width: outer - inner + 1 });
+      if (row === shoulderRows - 1) {
+        if (held) break;
+        const base = supports.find((s) => opaque(s, at(inner), y) && !opaque(s, at(outer), y));
+        if (!base) break;
+        shoulder = { base, inner, outer };
+      }
+      continue;
+    }
+    if (!shoulder || inner < (taper.at(-1)?.inner ?? shoulder.inner) || !opaque(shoulder.base, at(inner), y))
+      break;
+    // Keep the falloff wide enough to bind the triangles around a tip
+    // that narrows to less than a single mesh cell.
+    taper.push({ v, inner, width: shoulder.outer - shoulder.inner + 1 });
+    if (
+      row === rows - 1 &&
+      inner > shoulder.inner &&
+      outer < shoulder.outer &&
+      opaque(shoulder.base, at(Math.floor((inner + outer) / 2)), y)
+    )
+      seam.push(...taper);
   }
   const weight = new Float32Array(mesh.uv.length / 2);
   const fade = (x: number) => (x <= 0 ? 1 : x >= 1 ? 0 : 1 - x * x * (3 - 2 * x));
   for (let i = 0; i < weight.length; i++) {
-    const u = direction(mesh.uv[2 * i]),
+    const u = direction(mesh.uv[2 * i]) * image.width - 0.5,
       v = mesh.uv[2 * i + 1];
     for (const contact of seam) {
       // A slanted sleeve's bounds may span several times the painted width.

@@ -225,6 +225,51 @@ test('an attached seam follows the torso while the cuff swings, with no pin when
   assert.ok(sleeveWeights(fabric, [fringe], mesh, 1).every((x) => x === 0));
 });
 
+test('a raised sleeve keeps its tapered underarm sewn while the cuff moves', () => {
+  const cloth = layer(0, 'sleeve_L', { x: 170, y: 60, w: 100, h: 150 });
+  const body = layer(1, 'body', { x: 50, y: 60, w: 170, h: 180 });
+  const art = { w: 300, h: 250, layers: [cloth, body, layer(2, 'face', face)], warnings: [] };
+  const ink = image(cloth.w, cloth.h);
+  for (let y = 0; y < cloth.h; y++) {
+    const inset = Math.max(0, Math.floor((y - 75) * 0.6));
+    for (let x = 0; x < inset; x++) {
+      ink.data[(y * cloth.w + x) * 4 + 3] = 0;
+      ink.data[((y + 1) * cloth.w - 1 - x) * 4 + 3] = 0;
+    }
+  }
+  const mesh = triangulate(cloth, ink.data, cloth.w, cloth.h);
+  const trunk = { layer: body, image: image(body.w, body.h) };
+  const seam = sleeveWeights({ layer: cloth, image: ink }, [trunk], mesh, 1);
+  const joint = { ...skeleton(art, structure(art, [])).bind(cloth), seam };
+  const area = { x: 0, y: 0, w: art.w, h: art.h };
+  const cuff = mesh.uv.findIndex((u, i) => i % 2 === 0 && u === 1 && mesh.uv[i + 1] > 0.3);
+  assert.ok(cuff >= 0);
+  for (const t of [0, 720, 1460, 1920, duration]) {
+    const pose = sample({ ...defaultMotion, turn: 0 }, t);
+    const xy = poseMesh(mesh, cloth, joint, pose, 0);
+    const free = poseMesh(mesh, cloth, { ...joint, attachment: 0 }, pose, 0);
+    assert.equal(xy[cuff], free[cuff]);
+    if (t === 1460) assert.notEqual(xy[cuff], mesh.rest[cuff]);
+    const rows = new Uint8Array(art.h);
+    rasterize({ mesh, xy, image: ink }, area, art.w, art.h, (i) => {
+      rows[Math.floor(i / art.w)] |= i % art.w < body.x + body.w ? 1 : 2;
+    });
+    assert.ok(!rows.includes(2), 'a row of fabric detached from the shirt at ' + t);
+  }
+
+  // A wrist with an explicit grip has its own constraint.
+  const held = sleeveWeights({ layer: cloth, image: ink }, [trunk], mesh, 1, true);
+  assert.ok(held.every((weight, i) => mesh.uv[2 * i + 1] < 1 || weight === 0));
+  // A flared cuff turns back across the shirt before it narrows.
+  const flare = { ...ink, data: ink.data.slice() };
+  flare.data.fill(255, 4 * cloth.w * 125, 4 * cloth.w * 130);
+  assert.deepEqual(sleeveWeights({ layer: cloth, image: flare }, [trunk], mesh, 1), held);
+  // A forearm crossing the torso after a break is free to move over it.
+  trunk.image.data.fill(0, 4 * body.w * 110, 4 * body.w * 125);
+  const loose = sleeveWeights({ layer: cloth, image: ink }, [trunk], mesh, 1);
+  assert.deepEqual(loose, held);
+});
+
 test('a drape over a slanted sleeve cannot pin the elbow or pull cloth off the moving arm', () => {
   for (const dir of [-1, 1]) {
     const side = (x: number, w: number) => (dir > 0 ? x : 300 - x - w);

@@ -20,6 +20,7 @@ import {
   type Joint,
   type Structure,
   blinkHoldStart,
+  gripFor,
   openingMs,
   restPose,
   lipTransitionKeys,
@@ -235,6 +236,7 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
           torso,
           extra ? { ...mesh, uv: extra.uv } : mesh,
           joint.dir,
+          !!gripFor(structure, layer.id),
         );
         if (retained) joint.seam.set(retained);
       }
