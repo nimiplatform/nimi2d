@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
+import { compile } from '@earendil-works/pi-schema';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { sha256 } from '../../src/glb';
 import { completeDrawing, draw } from '../../src/rig/agent/artwork';
 import {
+  answerReview,
+  canAnswerReview,
   canRequestEyes,
+  canResume,
   canReviewMap,
   correctionLimit,
   listProductions,
@@ -158,6 +162,73 @@ async function invoke(job: Production, choice: Choice, taskId: number, name: str
 }
 
 const plan = '保留左袖与皮肤的重叠，分开各层，袖口随手臂移动。';
+
+test('answering an initial review keeps the original brief and cannot unlock a missing receipt or drawing', async () => {
+  const { job, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true, { needsFace: true, originalEyes: 'closed' });
+  const question = '希望先睁眼，还是保持原来的笑容？';
+  await job.update({ status: 'review', result: question });
+  const r = (await reopen()).current;
+  assert.equal(canAnswerReview(r), true);
+  const next = answerReview(r, '  第一个。  ');
+  assert.deepEqual(next, { intent: '左袖\n第一个。', question, answer: '第一个。' });
+  assert.equal(answerReview(r, ' '), undefined);
+  assert.throws(() => answerReview(r, '字'.repeat(1600)), /缩短/);
+  for (const changed of [
+    { ...r, waiting: true },
+    { ...r, drawings: r.maxDrawings },
+    { ...r, calls: r.maxCalls - 3 },
+    { ...r, status: 'ready' as const },
+  ]) {
+    assert.equal(canResume(changed), false);
+    assert.throws(() => answerReview(changed, '第一个。'), /重新打开/);
+  }
+  assert.deepEqual((await reopen()).current, r);
+  assert.equal(submits.length, 0);
+});
+
+test('the director can shorten its own draft before the first drawing without spending a drawing or exposing the draft', async () => {
+  const { job, choice, submits, lookups, reopen } = await session();
+  const tools = productionTools(job, source, choice, job.scope.signal, noop, () => false)
+    .snapshot()
+    .tools();
+  const names = [
+    { label: '白衣', role: 'body', overlap: 1 },
+    { label: '面部', role: 'face', overlap: 1 },
+    { label: '头发', role: 'hair', overlap: 1 },
+  ];
+  const parts = structuredClone(names);
+  parts[1].label = 'private-label-' + 'x'.repeat(90);
+  let step = 0;
+  for (const [name, args, notice] of [
+    ['separate_ink', { parts, reason: '分层' }, /part 2.*90/],
+    ['draw_layers', { plan: 'private-plan-' + 'x'.repeat(6144), reason: '描绘' }, /6144/],
+    ['draw_layers', { plan, reason: 'private-note-' + 'x'.repeat(160) }, /160/],
+  ] as const) {
+    const tool = tools.find((entry) => entry.tool.name === name)!.tool;
+    // The complete suggestion must reach the app's editorial check.
+    assert.ok(compile(tool.parameters).check(args));
+    await job.reserveDecision(job.scope.signal);
+    await job.update({ waiting: false });
+    const reply = await invoke(job, choice, ++step, name, args);
+    assert.ok(reply.isError);
+    assert.match(JSON.stringify(reply.output), notice);
+    assert.doesNotMatch(JSON.stringify([reply.output, job.current.steps]), /private-/);
+    assert.equal(reply.control?.terminate, false);
+    assert.equal(job.current.drawings, 0);
+    assert.equal(job.current.painting, undefined);
+    assert.equal(job.current.candidate, undefined);
+    assert.equal(job.current.calls, step);
+  }
+  assert.equal(lookups.length + submits.length, 0);
+  const separation = tools.find((entry) => entry.tool.name === 'separate_ink')!.tool;
+  assert.ok(!compile(separation.parameters).check({ parts: names.slice(0, 1), reason: '分层' }));
+  const saved = await reopen();
+  assert.ok(available(saved, 'draw_layers', choice));
+  await invoke(saved, choice, ++step, 'draw_layers', { plan, reason: '开始分层' });
+  assert.equal(submits.length, 1);
+  assert.equal(saved.current.drawings, 1);
+});
 
 test('reopening a submitted drawing reuses its identity and replay cannot buy a replacement for a rejected guide', async () => {
   const { job, choice, reopen, submits, lookups, svg } = await session();

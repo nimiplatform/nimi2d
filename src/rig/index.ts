@@ -33,6 +33,9 @@ import {
 import * as ai from './illustrate';
 import {
   Production,
+  answerReview,
+  canAnswerReview,
+  canResume,
   canRequestEyes,
   canReviewMap,
   correctionLimit,
@@ -2292,8 +2295,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     raw: Uint8Array<ArrayBuffer> | undefined;
   let rawFormat: ai.RequestKind = 'svg';
   let completedFor: string | undefined;
+  const artistAnswer = el<HTMLTextAreaElement>('artistAnswer');
+  const answers = new Map<string, string>();
+  let approvedAnswer: ReturnType<typeof answerReview>;
   function job(text: string, documentId?: string, diagnostic?: string) {
     completedFor = documentId;
+    el('clarify').hidden = true;
     el('job').textContent = text;
     el('jobFindings').replaceChildren();
     const details = el<HTMLDetailsElement>('jobDetails');
@@ -2320,7 +2327,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const findings = r.findings ?? [];
       const issue = candidate?.figure.issues[0];
       let lead = issue ? '暂时无法导出动画。' + issue : '请先核对候选，再决定是否保存。';
-      if (!issue && r.candidate?.paintedEyes) lead = '原画里眼睛是闭着的。点「睁眼」看看补画的眼形和瞳色是否合意。';
+      if (!issue && r.candidate?.paintedEyes)
+        lead = '原画里眼睛是闭着的。点「睁眼」看看补画的眼形和瞳色是否合意。';
       if (r.candidate?.fitted === false) {
         lead = '重绘稿没有对齐原画。可打开候选工程修改，或在「找回绘图结果」里查找之前的分区图。';
       } else if (r.needsFace) {
@@ -2331,15 +2339,23 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           lead = '还需确认侧脸或遮挡处的眼位。分层已保留，暂时无法导出动画。';
         else lead = '眼睛和嘴唇还没分开。分层已保留，暂时无法导出动画。';
       }
-      job(lead, undefined, r.result);
+      const canAnswer = !current && canAnswerReview(r);
+      job(lead, undefined, canAnswer ? undefined : r.result);
+      if (canAnswer) {
+        el('clarify').hidden = false;
+        el('artistQuestion').textContent = r.result;
+        artistAnswer.value = answers.get(r.id) ?? '';
+      }
       const details = el<HTMLDetailsElement>('jobDetails');
-      details.hidden = !findings.length && !r.result;
-      details.querySelector('summary')!.textContent = findings.length
-        ? r.result
-          ? '助手说明与检查结果'
-          : '查看检查结果'
-        : '制作助手的观察';
-      details.open = !!r.result && !r.needsFace && !issue;
+      details.hidden = !findings.length && (canAnswer || !r.result);
+      details.querySelector('summary')!.textContent = canAnswer
+        ? '查看检查结果'
+        : findings.length
+          ? r.result
+            ? '助手说明与检查结果'
+            : '查看检查结果'
+          : '制作助手的观察';
+      details.open = !canAnswer && !!r.result && !r.needsFace && !issue;
       showList('jobFindings', findings);
     } else job(r.result || '已保留当前进度。');
   }
@@ -2360,11 +2376,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const disclosure = el('choice').textContent;
   const invalidate = () => {
     choice = undefined;
+    approvedAnswer = undefined;
     reviewSource = undefined;
     button('send').hidden = true;
     button('verify').hidden = !!production;
     el('choice').textContent = disclosure;
     button('send').disabled = true;
+  };
+  artistAnswer.oninput = () => {
+    const id = production?.current.id;
+    if (!id || el('clarify').hidden) return;
+    if (artistAnswer.value) answers.set(id, artistAnswer.value);
+    else answers.delete(id);
+    invalidate();
   };
   studio.addEventListener('input', () => {
     epoch++;
@@ -2681,12 +2705,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       (!r.waiting && r.status !== 'ready') ||
       r.id !== runs.value;
     const resume = button('resume');
-    resume.hidden =
-      r.status === 'ready' ||
-      r.waiting ||
-      (needsDrawing &&
-        (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')) ||
-      (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
+    resume.hidden = !canResume(r);
     resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
     if (r.status === 'review' && r.editBase) resume.textContent = '另做一版 · 不重绘';
     if (r.status === 'review' && r.opening) resume.textContent = '沿用睁眼试稿继续';
@@ -2823,6 +2842,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     invalidate();
     const file = selectedPNG;
     const prior = continuing ? production?.current : undefined;
+    const answer = prior && !el('clarify').hidden ? answerReview(prior, artistAnswer.value) : undefined;
     // Finished edit proposals are immutable. Further work keeps the
     // original merge base in a new production.
     if (!seed && prior?.status === 'review' && (prior.editBase || prior.opening)) seed = 'candidate';
@@ -2835,6 +2855,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       lifetime.signal.aborted ||
       jobAbort ||
       (prior && (prior !== production?.current || prior.id !== runs.value)) ||
+      (answer?.answer ?? '') !== (prior && !el('clarify').hidden ? artistAnswer.value.trim() : '') ||
       (typeof seed === 'object' && (!prior || reviewMap(prior) !== seed))
     )
       return;
@@ -2851,6 +2872,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       seed = 'candidate';
       verified = { director: verified.director };
     }
+    if (answer && seed) throw new Error('要补充要求，请选「继续制作」。另开检查只使用已保存的要求。');
+    approvedAnswer = answer;
     reviewSource = seed;
     choice = verified;
     previousRun = prior?.id ?? '';
@@ -2880,6 +2903,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       summary.append(p);
     };
     if (seed && prior?.waiting) note('上次云端结果未确认，仍可能计费。新任务会另计费用。', true);
+    if (answer) note('看图模型将收到这段问答。下面的补充要求会保存在本次制作里。\n' + answer.answer);
     if (seed === 'eyes') note('只为闭眼的原稿补画睁眼特写。另存候选，眼形和瞳色由你确认。');
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
     else if (typeof seed === 'object')
@@ -2942,7 +2966,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (remaining > 0 && verified.illustrator?.mask && !seed && !prior?.restoreOnly)
       note('闭眼时可能在额度内补画睁眼特写。完全被挡住的眼睛不补画。新增眼形和瞳色由你确认。');
     const goal = prior
-      ? authorIntent(prior.intent, prior.editBase?.dialogue)
+      ? authorIntent(answer?.intent ?? prior.intent, prior.editBase?.dialogue)
       : el<HTMLTextAreaElement>('intent').value;
     for (const line of requirementSummary(goal)) note(line);
     note('请使用已获准的素材。按实际用量计费，金额未知。停止后仍可能计费。', true);
@@ -3009,6 +3033,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (jobAbort || !choice) return;
     if(directions.running()) { job('请先等本轮修改结束，或在「一起改」里暂停。'); return; }
     const authorized = choice;
+    const clarification = approvedAnswer;
     const seed = reviewSource;
     const prior = previousRun ? production : undefined;
     const smallMap =
@@ -3066,9 +3091,24 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           );
       const active = production;
       if (prior && !seed && (smallMap || extension || prior.current.status === 'review')) {
-        await active.update({ ...extension, ...(smallMap ? { smallMap: true } : {}), status: 'paused' });
+        await active.update({
+          ...extension,
+          ...(smallMap ? { smallMap: true } : {}),
+          ...(clarification && { intent: clarification.intent }),
+          status: 'paused',
+        });
+        if (clarification) {
+          answers.delete(active.current.id);
+          el('brief').textContent = clarification.intent;
+        }
       }
-      let work = await produce(active, verified, { signal, progress, pause: () => paused, show: showFilm });
+      let work = await produce(active, verified, {
+        signal,
+        progress,
+        pause: () => paused,
+        show: showFilm,
+        clarification,
+      });
       if (signal.aborted) return;
       if (work && canShow() && active.current.status === 'ready' && !paused) {
         job('正在保存初稿…');

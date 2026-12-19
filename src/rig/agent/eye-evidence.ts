@@ -1,8 +1,8 @@
 import { canvas, pixels } from '../artwork';
 import type { Active } from '../project';
-import { classify, roles, type Point } from '../rig';
+import { classify, roles } from '../rig';
 import { EyeOwnershipIssue } from './eye-ownership';
-import { faceOf, faceWindow } from './portrait';
+import { eyePoint, faceOf, faceWindow } from './portrait';
 
 const labels = {
   foreground: ['前景遮挡', '#ff7792'],
@@ -13,12 +13,9 @@ const labels = {
   depth: ['待核对的瞳色', '#66efdb'],
 };
 const marks = Object.keys(labels);
-type Spot = {
+type Spot = ReturnType<typeof eyePoint> & {
   kind: keyof typeof labels;
   pixels: number;
-  sampleXY: Point;
-  sourceXY: Point;
-  faceYX: Point;
   alpha: { originalFace: number; currentFace: number; foreground: number };
 };
 
@@ -75,15 +72,7 @@ export function eyeEvidence(work: Active, source: HTMLCanvasElement, error: unkn
         spots.set(kind, {
           kind,
           pixels: 1,
-          sampleXY: [a, b],
-          sourceXY: [
-            Math.floor(((a + 0.5) * source.width) / page.w),
-            Math.floor(((b + 0.5) * source.height) / page.h),
-          ],
-          faceYX: [
-            Math.round((1000 * (b + 0.5 - crop.y)) / crop.h),
-            Math.round((1000 * (a + 0.5 - crop.x)) / crop.w),
-          ],
+          ...eyePoint(page, source, crop, a, b),
           alpha: { originalFace: prior.data[j], currentFace: current.data[j], foreground: front.data[j] },
         });
     }

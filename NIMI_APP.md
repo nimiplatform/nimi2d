@@ -73,7 +73,7 @@ From **工程**, open **制作记录** and choose a layered take with its eyes a
 
 In **动作**, use **张口节奏** for one gentle opening or two speaking beats. This changes the listening clip. The player still controls live lip sync.
 
-Continuing a take keeps its original instructions. Choose **改要求，另做一版** to start from the same PNG with a different request. The earlier take stays in **制作记录**. Review the model and cost again before starting.
+When the assistant needs your input on a first draft, reply below the review. Choose **继续制作** to check the cost. Confirming adds your answer to the existing request and continues from the saved work. Leave the reply blank to keep the original instructions. Choose **改要求，另做一版** to start from the same PNG with a different request. The earlier take stays in **制作记录**. Review the model and cost again before starting.
 
 For a cord, ribbon or film strip held at several points, select its layer and choose **绑定 → 多点牵引**. Pick the numbered points that actually attach to hands or a support. Leave sliding overlaps free. Choose **试放** and scrub the motion to check the ends and bends before accepting. You can change or release the attachments later.
 

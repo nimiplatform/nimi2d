@@ -25,16 +25,41 @@ import {
   openedEyeLayers,
 } from './features';
 import { innerLid, lidStudyPixels, traceClosedLid } from './lid-bounds';
+import { exterior } from './exterior';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { z } from 'zod';
 
 type Piece = Omit<Layer, 'id'>;
 export type IrisLimit = { field: 'viewerLeftIris' | 'viewerRightIris'; maxWidth: number };
+const lidConflicts = {
+  outside: '超出允许补画的眼框',
+  transparent: '原画有透明或半透明像素',
+  foreground: '前景挡住了脸部',
+  edge: '原始脸层的透明区域连到外缘',
+  missing: '原始脸层内部没有底色',
+  partial: '原始脸层在这里半透明',
+  different: '原始脸层与原画颜色不同',
+  edited: '脸层笔触已经修改',
+  display: '当前显示与脸层笔触不同',
+};
+type LidConflict = keyof typeof lidConflicts;
+type LidSpot = ReturnType<typeof eyePoint> & {
+  kind: LidConflict;
+  pixels: number;
+  boxXY: Point;
+};
+type LidEvidence = {
+  side: 'viewerLeft' | 'viewerRight';
+  boxXYWH: [number, number, number, number];
+  part: 'selection' | ReturnType<typeof classify>;
+  spots: LidSpot[];
+};
 export class SelectionProblem extends Error {
   constructor(
     message: string,
     readonly irisLimit?: IrisLimit,
     readonly rejected?: EyeOwnershipIssue,
+    readonly lidEvidence?: LidEvidence,
   ) {
     super(message);
   }
@@ -146,6 +171,28 @@ export function faceWindow(face: Box, width: number, height: number): Box {
   };
 }
 
+// Selection and ownership failures use the same pixel centre in all three
+// coordinate systems, even when the working image was downsampled.
+export function eyePoint(
+  page: Active['page'],
+  source: HTMLCanvasElement,
+  crop: Box,
+  x: number,
+  y: number,
+): { sampleXY: Point; sourceXY: Point; faceYX: Point } {
+  return {
+    sampleXY: [x, y],
+    sourceXY: [
+      Math.floor(((x + 0.5) * source.width) / page.w),
+      Math.floor(((y + 0.5) * source.height) / page.h),
+    ],
+    faceYX: [
+      Math.round((1000 * (y + 0.5 - crop.y)) / crop.h),
+      Math.round((1000 * (x + 0.5 - crop.x)) / crop.w),
+    ],
+  };
+}
+
 export function featureBox(rect: Box, coordinates: number[]) {
   const [top, left, bottom, right] = coordinates;
   if (
@@ -254,6 +301,7 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
     [right, 'L'],
   ] as const;
   const visible = sites.filter(([, side]) => cover?.side !== (side === 'R' ? 'right' : 'left'));
+  let depth: Uint8Array | undefined;
   const regions = visible.map(([area, side]) => {
     const name = side === 'R' ? '画面左眼' : '画面右眼';
     const { x, y, w, h } = area;
@@ -268,41 +316,67 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
     const ink = material(original.texture);
     const actual = material(layer.texture);
     const displayed = material(parts[index].map);
+    // Use the exact same eligibility checks for the drawing mask and the
+    // explanation. Occlusion and existing edits take priority over a gap
+    // beneath them: neither can be restored from the source illustration.
+    const same = (a: Uint8ClampedArray, b: Uint8ClampedArray, i: number) =>
+      a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2] && a[i + 3] === b[i + 3];
+    const conflict = (i: number): LidConflict | undefined => {
+      if (covered[i + 3]) return 'foreground';
+      if (reference[i + 3] !== 255) return 'transparent';
+      if (!same(ink, actual, i)) return 'edited';
+      if (!same(actual, displayed, i)) return 'display';
+      if (!ink[i + 3]) return 'missing';
+      if (ink[i + 3] !== 255) return 'partial';
+      if (!same(reference, ink, i)) return 'different';
+    };
     const allowed = new Uint8Array(w * h);
-    for (let p = 0; p < allowed.length; p++) {
-      const i = 4 * p;
-      if (covered[i + 3] || reference[i + 3] !== 255) continue;
-      if (
-        [i, i + 1, i + 2, i + 3].every(
-          (j) => reference[j] === ink[j] && ink[j] === actual[j] && ink[j] === displayed[j],
-        )
-      )
-        allowed[p] = 1;
-    }
+    for (let p = 0; p < allowed.length; p++) if (!conflict(p * 4)) allowed[p] = 1;
     const permits = (u: number, v: number) =>
       u >= x && u < x + w && v >= y && v < y + h && !!allowed[(v - y) * w + u - x];
-    const check = (p: Piece) => {
-      const { data } = pixels(p.texture);
+    const check = (p: Piece | Box, boundsOnly = false) => {
+      const data = 'texture' in p ? pixels(p.texture).data : undefined;
+      const spots = new Map<LidConflict, LidSpot>();
       for (let i = 0; i < p.w * p.h; i++) {
-        if (!data[4 * i + 3]) continue;
+        if (data && !data[4 * i + 3]) continue;
         const px = p.x + (i % p.w),
           py = p.y + Math.floor(i / p.w);
-        if (permits(px, py)) continue;
-        const u = Math.round((1000 * (px + 0.5 - crop.x)) / crop.w);
-        const v = Math.round((1000 * (py + 0.5 - crop.y)) / crop.h);
-        const edge = [px - x, x + w - 1 - px, py - y, y + h - 1 - py];
-        const nearest = ['左缘', '右缘', '上缘', '下缘'][edge.indexOf(Math.min(...edge))];
-        throw new SelectionProblem(
-          name +
-            '靠近' +
-            nearest +
-            '的 [y,x] = [' +
-            v +
-            ',' +
-            u +
-            '] 处与脸外、遮挡物或手改笔触相交。请避开该处。',
-        );
+        const u = px - x,
+          v = py - y;
+        const outside = u < 0 || u >= w || v < 0 || v >= h;
+        if (!outside && boundsOnly) continue;
+        let kind: LidConflict | undefined = outside ? 'outside' : conflict(4 * (v * w + u));
+        if (!kind) continue;
+        if (kind === 'missing') {
+          // Only the full face can distinguish an interior gap from an
+          // outside edge that happens to cross this narrow selection.
+          depth ??= exterior(pixels(original.texture).data, original.texture.width);
+          if (!depth[(py - layer.y) * original.texture.width + px - layer.x]) kind = 'edge';
+        }
+        const prior = spots.get(kind);
+        if (prior) prior.pixels++;
+        else
+          spots.set(kind, { kind, pixels: 1, boxXY: [u, v], ...eyePoint(work.page, source, crop, px, py) });
       }
+      if (!spots.size) return;
+      const evidence: LidEvidence = {
+        side: side === 'R' ? 'viewerLeft' : 'viewerRight',
+        boxXYWH: [x, y, w, h],
+        part: 'name' in p ? classify(p.name) : 'selection',
+        spots: [...spots.values()],
+      };
+      const first = evidence.spots[0];
+      throw new SelectionProblem(
+        name +
+          '选区未通过检查，' +
+          lidConflicts[first.kind] +
+          '。请核对 [y,x] = [' +
+          first.faceYX.join(',') +
+          ']。',
+        undefined,
+        undefined,
+        evidence,
+      );
     };
     const edited = () => ink.some((value, i) => value !== actual[i] || value !== displayed[i]);
     return { area, side, name, allowed, edited, permits, check };
@@ -320,6 +394,9 @@ function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeM
       if (!(error instanceof Error && error.message.startsWith('无法找到完整唇线'))) throw error;
     }
     if (!lid) {
+      // A tall opening requires the entire marked area to be eligible
+      // before the lower, square portion can be traced.
+      if (area.h > area.w && allowed.includes(0)) check(area);
       throw new SelectionProblem(name + '没有找到连续的原闭眼线，请框住两个眼角并避开眉毛。');
     }
     check(lid);
@@ -450,8 +527,13 @@ export async function openEyeEdits(
       const [top, left, bottom, right] = authorized[eye];
       return t >= top && l >= left && b <= bottom && r <= right;
     };
-    if (!within(marks[eye]) || (iris && !within(iris)) || lip.y < area.y + area.h)
-      throw new SelectionProblem('请将眼孔框放在对应的补绘选区内，嘴唇框须避开眼部。');
+    for (const mark of [marks[eye], iris]) {
+      if (!mark || within(mark)) continue;
+      check(featureBox(crop, mark), true);
+      // A subpixel overrun can round to the same raster as the approved box.
+      throw new SelectionProblem('请将眼孔框和虹膜框放在对应的补绘选区内。');
+    }
+    if (lip.y < area.y + area.h) throw new SelectionProblem('嘴唇框须避开眼部。');
     try {
       const layers = openedEyeLayers(plate, fresh, lid, box, side, iris && featureBox(crop, iris));
       for (const part of layers) check(part);

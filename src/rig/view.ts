@@ -246,6 +246,10 @@ export const layout = `
     <button id="cancelQuote">暂不制作</button>
     <div id="moments" role="group" aria-label="查看动作细节"></div>
     <p id="job" role="status"></p>
+    <section id="clarify" hidden>
+      <p id="artistQuestion"></p>
+      <textarea id="artistAnswer" rows="2" maxlength="1600" aria-label="回复制作助手" placeholder="接着说，或按原要求继续"></textarea>
+    </section>
     <p id="usage" hidden></p>
     <div class="row"><button id="pauseJob" hidden>完成这步后暂停</button><button id="stop" hidden>停止</button></div>
     <p id="stopCost" hidden>已提交的步骤可能计费。暂停后可从制作记录继续。</p>

@@ -135,6 +135,39 @@ const receipt = z
     { message: '绘图配置与本次制作额度不符。' },
   );
 export type Receipt = z.infer<typeof receipt>;
+export function canResume(r: Receipt) {
+  if (r.status === 'ready' || r.waiting) return false;
+  if (
+    canRequestEyes(r) &&
+    (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')
+  )
+    return false;
+  return !!(r.candidate || r.painting || r.partition) || r.calls < r.maxCalls;
+}
+
+export function canAnswerReview(r: Receipt) {
+  return (
+    r.status === 'review' &&
+    canResume(r) &&
+    !!r.candidate &&
+    !!r.result &&
+    !r.painting &&
+    !r.editBase &&
+    !r.opening &&
+    !r.restoreOnly &&
+    !r.eyesOnly
+  );
+}
+// A follow-up belongs to the author's current commission. Only the author's
+// own words enter its constraints; the preceding question is dialogue.
+export function answerReview(r: Receipt, text: string) {
+  const answer = text.trim();
+  if (!answer) return;
+  if (!canAnswerReview(r)) throw new Error('制作进度已改变，请重新打开这份记录。');
+  const intent = [r.intent, answer].filter(Boolean).join('\n');
+  if (intent.length > 1600) throw new Error('原要求和补充说明合计最多 1600 字，请缩短这次回复。');
+  return { intent, question: r.result, answer };
+}
 type Feedback = Pick<z.infer<typeof editBase>, 'draftId' | 'dialogue' | 'stageReference' | 'at'>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export const productionBudgets = [

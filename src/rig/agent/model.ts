@@ -101,7 +101,9 @@ function failureMessage(error: unknown) {
     if (issue)
       return (
         proposalError(issue) +
-        (disposition(error) === 'unknown' ? '云端结果未确认，仍可能计费，请先核对用量。' : '')
+        (disposition(error) === 'unknown'
+          ? '云端是否完成仍未确认，可能已计费。另开制作前请在 Nimi 核对用量。'
+          : '')
       );
   }
   if (disposition(error) === 'exhausted')

@@ -5,6 +5,25 @@ import type { Point } from '../rig';
 type Source = Pick<ImageData, 'width' | 'height' | 'data'>;
 export type ReferenceSelection = { region: number; polygon: number[]; surface?: boolean };
 
+export class NoRecoverableInk extends CutIssue {
+  constructor(readonly inspected: { visible: number; unchanged: number; otherRegion: number; gaps: number }) {
+    const { visible, unchanged, otherRegion, gaps } = inspected;
+    super(
+      unchanged === visible
+        ? '这片选区的 ' + visible + ' 个可见像素都已在目标分区，与原画一致。没有需要补回的笔触。'
+        : '选区内没有能确认归属的原笔触。' +
+            visible +
+            ' 个可见像素中，' +
+            unchanged +
+            ' 个已在目标分区且与原画一致，' +
+            otherRegion +
+            ' 个归其他分区，' +
+            gaps +
+            ' 个可检查的缺口像素均未通过归属检查。',
+    );
+  }
+}
+
 function selectedPixels(source: Source, polygon: number[]) {
   const { width: w, height: h } = source;
   if (
@@ -126,6 +145,7 @@ export function referencePaint(
   let inside = 0,
     outside = 0,
     transparent = false;
+  const inspected = { visible: 0, unchanged: 0, otherRegion: 0, gaps: 0 };
   for (let p = 0; p < labels.length; p++) {
     const i = 4 * p,
       alpha = ink[i + 3],
@@ -133,6 +153,12 @@ export function referencePaint(
     // A detached stroke has its own explicit ownership decision. A patch
     // cannot claim it or use it to bridge unrelated pieces.
     const chosen = selected[p] === 2 && !reserved?.[p];
+    if (selected[p] === 2) {
+      inspected.visible++;
+      if (target && rgba(data, p) === rgba(ink, p)) inspected.unchanged++;
+      else if (!target && labels[p]) inspected.otherRegion++;
+      else if (chosen && data[i + 3] === 255 && alpha < 255) inspected.gaps++;
+    }
     selected[p] = 0;
     if (data[i + 3] !== 255) {
       transparent ||= data[i + 3] === 0;
@@ -178,7 +204,7 @@ export function referencePaint(
     right = Math.max(right, u + 1);
     bottom = Math.max(bottom, v + 1);
   }
-  if (!pixels) throw new CutIssue('选区内没有能确认归属的原笔触。请避开背景、镂空和相邻部件。');
+  if (!pixels) throw new NoRecoverableInk(inspected);
   const bounds: [number, number, number, number] = [x, y, right - x, bottom - y];
   // Keep only the proposed changes, rather than retaining two entire images.
   const original = new Uint32Array(4 * pixels);

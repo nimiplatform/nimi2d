@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { referencePaint, applyReferencePaint } from '../../src/rig/agent/reference-paint';
+import { referencePaint, applyReferencePaint, NoRecoverableInk } from '../../src/rig/agent/reference-paint';
 import { reviewedInk } from '../../src/rig/agent/map-review';
 
 const width = 72,
@@ -33,6 +33,29 @@ function material() {
   };
   return { source, ink, labels, hole };
 }
+
+test('a failed recovery distinguishes an intact region from another owner and a protected gap', () => {
+  const { source, ink, labels, hole } = material();
+  const inspect = (surface: boolean, reserved?: Uint8Array) => {
+    try {
+      referencePaint(source, labels, ink, { ...selection, surface }, reserved);
+      assert.fail('unexpected patch');
+    } catch (error) {
+      assert.ok(error instanceof NoRecoverableInk);
+      return error.inspected;
+    }
+  };
+  const n = 39 * 20;
+  assert.deepEqual(inspect(true), { visible: n, unchanged: n, otherRegion: 0, gaps: 0 });
+  labels[at(16, 20)] = 2;
+  const gap = hole(20, 20, paper);
+  const protectedGap = new Uint8Array(labels.length);
+  protectedGap[gap] = 1;
+  assert.deepEqual(inspect(true, protectedGap), { visible: n, unchanged: n - 2, otherRegion: 1, gaps: 0 });
+  assert.deepEqual(inspect(false), { visible: n, unchanged: n - 2, otherRegion: 1, gaps: 1 });
+  assert.equal(ink[4 * gap + 3], 0);
+  assert.equal(labels[at(16, 20)], 2);
+});
 
 test('a detail choice uses only strokes in the shown column and preserves the other selections', () => {
   const { source, ink, labels, hole } = material();

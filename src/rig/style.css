@@ -1056,7 +1056,12 @@
   #rig-newTake, #rig-choosePNG { order: 2; }
   .models { order: 1; }
   &:has(#rig-send[hidden]) #rig-choice { display: none; }
-  &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-moments, #rig-job, #rig-adopt, #rig-sceneNote, #rig-useRegions, #rig-resume, #rig-underpaint, #rig-jobDetails, #rig-usage) { order: -1; }
+  &:has(#rig-making[hidden]):has(#rig-send[hidden]) :is(#rig-moments, #rig-job, #rig-adopt, #rig-sceneNote, #rig-useRegions, #rig-resume, #rig-underpaint, #rig-jobDetails, #rig-usage, #rig-clarify) { order: -1; }
+  &:has(#rig-clarify:not([hidden])) {
+    #rig-adopt, #rig-sceneNote, #rig-underpaint, #rig-useRegions { order: 0; }
+    #rig-resume { background: var(--accent); color: #122421; }
+    #rig-adopt { background: transparent; color: var(--text); border-color: var(--border); }
+  }
   &:has(#rig-send:not([hidden])) :is(#rig-resume, #rig-underpaint) { display: none; }
 }
 .rig-workspace #rig-send[hidden] + #rig-cancelQuote,
@@ -1115,6 +1120,9 @@
 .rig-workspace #rig-jobReason {
   white-space: pre-line;
 }
+.rig-workspace #rig-clarify:not([hidden]) { display: grid; gap: 12px; }
+.rig-workspace #rig-artistQuestion { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rig-workspace #rig-artistAnswer { width: 100%; min-height: 68px; resize: vertical; }
 .rig-workspace #rig-generate :is(#rig-usage,#rig-stopCost) {
   color: var(--muted);
   font-size: 12px;

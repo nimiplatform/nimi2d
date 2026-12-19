@@ -30,8 +30,8 @@ units:
     kind: rule
     title: Continue the same artwork
     modality: must
-    statement: The author can request changes in natural language while looking at the animation. Studio carries forward the accepted work and preferences, lets the author compare the proposal with their latest revision, and applies only chosen changes as an undoable edit. Reviewing or reopening work preserves the editing position and the author's choices.
-    condition: When continuing an existing project.
+    statement: The author can direct changes in natural language while viewing the work. Studio keeps a clarification with the question it answers and treats only the author's instructions as constraints. Studio carries forward the accepted work and preferences, lets the author compare the proposal with their latest revision, and applies only chosen changes as an undoable edit. Reviewing or reopening work preserves the editing position and the author's choices.
+    condition: When continuing a first draft or editing an existing project.
     failure: A stale or conflicting proposal cannot overwrite the author's edits. Independent changes can be reapplied. Conflicts require a decision about the affected part.
     relations:
       - type: applies_to

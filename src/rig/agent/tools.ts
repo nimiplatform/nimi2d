@@ -62,6 +62,7 @@ import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { eyeEvidence } from './eye-evidence';
 import { previewCut, type CutRecipe } from './repair-cut';
+import { NoRecoverableInk } from './reference-paint';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
 import { dimensions, recommendPlacement } from './registration';
@@ -75,10 +76,11 @@ const limbSide = opt(oneOf(['left', 'right'], { description: sideNote }));
 const unit = num({ minimum: 0, maximum: 1 });
 const signed = num({ minimum: -1, maximum: 1 });
 const focus = oneOf(['all', 'face', 'chest']);
+// Editorial lengths are checks on a draft. Let the director shorten its
+// own wording within the decision budget before any paint or edit is run.
 const reason = str({
   minLength: 1,
-  maxLength: 160,
-  description: 'Describe this change in one short sentence in the author’s language. At most 160 characters.',
+  description: 'One short progress line for the artist. At most 160 characters. Omit your analysis.',
 });
 
 const drawingTools = new Set(['draw_layers', 'separate_ink', 'paint_open_eyes', 'restore_hidden']);
@@ -514,9 +516,15 @@ export function productionTools(
   }
   async function act(task: number, label: string, fn: () => Promise<Result>): Promise<ToolExecutionResult> {
     signal.throwIfAborted();
+    const invalidNote = !label.trim() || label.length > 160;
+    if (invalidNote) label = '这一步的说明需要精简';
     progress(label);
     let result: Result;
     try {
+      if (invalidNote)
+        throw new ToolProblem(
+          'No action ran. Give a short reason in 1–160 characters, then propose the action again.',
+        );
       result = await fn();
     } catch (error) {
       signal.throwIfAborted();
@@ -567,16 +575,30 @@ export function productionTools(
               error instanceof LockedCurve
             ? error.message
             : 'This edit could not be applied. Inspect the latest saved take. Try a different operation or return review.';
+      const inspection = error instanceof NoRecoverableInk ? error.inspected : undefined;
       if (!job.current.steps.some((s) => s.task === task))
         await job.update({
           steps: [
             ...job.current.steps,
-            { task, label: ('未完成 · ' + label).slice(0, 180), time: Date.now() },
+            { task, label: inspection ? message : ('未完成 · ' + label).slice(0, 180), time: Date.now() },
           ],
         });
       return {
         isError: true,
-        output: [{ type: 'text', text: JSON.stringify({ message, ...stepsRemaining(job) }) }],
+        output: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              message,
+              ...(inspection && {
+                inspection,
+                applied: false,
+                next: 'No patch is available. Do not repeat this selection or expand it without new evidence. Check placement and foreground ownership before assuming a stroke was lost.',
+              }),
+              ...stepsRemaining(job),
+            }),
+          },
+        ],
         control: { terminate: pause() },
       };
     }
@@ -650,9 +672,8 @@ export function productionTools(
         obj({
           label: str({
             minLength: 1,
-            maxLength: 90,
             description:
-              'Up to 90 characters. Name the part and its location using viewer left or right when needed.',
+              'A short part name, up to 90 characters. Include position if needed. Omit production instructions.',
           }),
           role: oneOf(maskRoles),
           overlap: int({
@@ -668,16 +689,26 @@ export function productionTools(
     }),
     execute: ({ parts, reason }, api) =>
       act(api.taskId, reason, async () => {
+        const plan = planSchema.safeParse(parts);
+        if (!plan.success) {
+          const long = plan.error.issues.find(
+            (issue) => issue.code === 'too_big' && issue.path[1] === 'label',
+          );
+          if (long)
+            throw new ToolProblem(
+              'No drawing submitted. Shorten the name at part ' +
+                (Number(long.path[0]) + 1) +
+                ' and keep every label within 90 characters. Keep the same parts and order.',
+            );
+          throw new ToolProblem(
+            'Specify a single visible face and a torso role body. Use a unique label for each moving piece.',
+          );
+        }
         if (job.current.steps.some((s) => s.task === api.taskId))
           return job.current.partition ? palette() : summary('all');
         if (job.current.partition && job.mapReview?.onlyDetached)
           throw new ToolProblem(
             'Use the existing map. Choose an owner or scenery for each D group before ordering another drawing.',
-          );
-        const plan = planSchema.safeParse(parts);
-        if (!plan.success)
-          throw new ToolProblem(
-            'Specify a single visible face and a torso role body. Use a unique label for each moving piece.',
           );
         const drawing = await draw(
           job,
@@ -783,7 +814,8 @@ export function productionTools(
         let result: ReturnType<typeof inspectInk>;
         try {
           result = inspectInk(plate, { region, polygon }, restore);
-        } catch {
+        } catch (error) {
+          if (error instanceof NoRecoverableInk) throw error;
           throw new ToolProblem(
             'No supported strokes in this selection. Check the region, polygon and restore rows, or assign without a local repair.',
           );
@@ -1068,6 +1100,7 @@ export function productionTools(
           if (!(error instanceof SelectionProblem) || job.current.painting) throw error;
           const smaller = suggestLidBounds(await current(), source, eyes);
           const view = await portrait(smaller ?? eyes);
+          const missing = error.lidEvidence?.spots.some((spot) => spot.kind === 'missing');
           return {
             ...view,
             error: true,
@@ -1075,10 +1108,16 @@ export function productionTools(
             text: {
               ...view.text,
               message: error.message,
+              lidEvidence: error.lidEvidence,
+              ...(missing && available(job, 'inspect_ink') && {
+                faceRegion: job.current.cut?.parts.find((p) => p.role === 'face')?.region,
+              }),
               ...(smaller ? { rejectedBoxes: eyes, suggestedBoxes: smaller } : {}),
               correction: smaller
                 ? 'No drawing was submitted. The highlighted boxes are a tighter proposal inside your selection. Inspect both lids. If both fit, use those exact suggestedBoxes in paint_open_eyes. Otherwise reselect or finish for review.'
-                : 'No drawing was submitted. Correct only the failed lid box on this crop. Do not include brow, hair, or backdrop.',
+                : missing
+                  ? 'No drawing submitted. Inspect the missing original face pixels at sampleXY before deciding if local repair is warranted.'
+                  : 'No drawing submitted. This result does not show lost face paint. Check the failed lid box and occlusion on the face crop. Do not repeat an ink recovery without evidence of missing ink.',
             },
           };
         }
@@ -1168,8 +1207,13 @@ export function productionTools(
               ...view.text,
               message: context,
               eyeEvidence: evidence?.details,
+              lidEvidence: error instanceof SelectionProblem ? error.lidEvidence : undefined,
               faceRecovery:
-                available(job, 'inspect_ink') && job.current.cut
+                available(job, 'inspect_ink') &&
+                job.current.cut &&
+                (!(error instanceof SelectionProblem) ||
+                  !error.lidEvidence ||
+                  error.lidEvidence.spots.some((spot) => spot.kind === 'missing'))
                   ? {
                       region: job.current.cut.parts.find((p) => p.role === 'face')!.region,
                       instructions:
@@ -1236,7 +1280,6 @@ export function productionTools(
     parameters: obj({
       plan: str({
         minLength: 16,
-        maxLength: 6144,
         description:
           'Brief with source coordinates, landmarks, occlusion, independent parts and essential colours. 6144 characters maximum. Keep local refinements for the editing tools after rendering. For a design too detailed to describe use separate_ink instead.',
       }),
@@ -1244,6 +1287,10 @@ export function productionTools(
     }),
     execute: ({ plan, reason }, api) =>
       act(api.taskId, reason, async () => {
+        if (plan.length > 6144)
+          throw new ToolProblem(
+            'No drawing submitted. Keep the drawing brief within 6144 characters. Use separate_ink if the artwork is too detailed for a short tracing brief.',
+          );
         const retained = async () => {
           const view = job.current.needsFace ? await portrait() : await summary('all');
           return {
