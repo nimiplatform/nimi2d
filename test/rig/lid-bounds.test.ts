@@ -286,6 +286,91 @@ test('blank skin, a brow, overwritten paint, an obstructed centre and overlappin
   );
 });
 
+function rimPortrait(side: 'left' | 'right', kind = 'rim') {
+  const { work, plate } = portrait();
+  const [face, hair] = work.figure.parts;
+  const { w, h } = size;
+  const edge = side === 'left' ? 8 : 30;
+  const join = side === 'left' ? 9 : 29;
+  const outside = side === 'left' ? -1 : 1;
+  const image = plate.getContext('2d')!.getImageData(0, 0, w, h);
+  // A translucent fringe extends up to, but not over, the outer lash.
+  // Its second column reaches the silhouette through another partial pixel.
+  const alpha = (x: number, y: number) => 4 * (y * w + x) + 3;
+  if (kind === 'island') image.data[alpha(edge, 13)] = 179;
+  else
+    for (let y = 0; y < h; y++)
+      for (let x = edge; x >= 0 && x < w && x < 40; x += outside)
+        image.data[alpha(x, y)] = Math.abs(x - edge) < 2 ? 179 : 0;
+  if (kind === 'lash') image.data[alpha(join, 13)] = 179;
+  const original = surface(w, h);
+  original.getContext('2d')!.putImageData(image, 0, 0);
+  work.original.page.layers[0] = { ...face.layer, texture: original };
+  face.layer.texture = original;
+  face.map = original;
+  if (kind === 'edit' || kind === 'repaint') {
+    image.data[4 * (13 * w + edge)] = 37;
+    face.map = surface(w, h);
+    face.map.getContext('2d')!.putImageData(image, 0, 0);
+    if (kind === 'repaint') face.layer.texture = face.map;
+  }
+  if (kind === 'fringe') {
+    const ink = hair.map.getContext('2d')!.createImageData(1, 1);
+    ink.data.set([4, 1, 0, 1]);
+    hair.map.getContext('2d')!.putImageData(ink, edge, 13);
+  }
+  const boxes = { ...marks, viewerRight: [292, 657, 498, 843] };
+  return { work, plate, boxes, edge };
+}
+
+test('filtering omits only light outer fringe without granting the drawing new pixels', () => {
+  for (const side of ['left', 'right'] as const) {
+    const { work, plate, boxes, edge } = rimPortrait(side);
+    const before = structuredClone(boxes);
+    const mask = eyeOpeningMask(work, plate, boxes);
+    const { w, h } = size;
+    const data = mask.getContext('2d')!.getImageData(0, 0, w, h).data;
+    const areas = Object.values(boxes).map((box) => featureBox(size, box));
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const inside = areas.some((b) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+        const outside = side === 'left' ? x <= edge : x >= edge && x < 40;
+        assert.equal(data[4 * (y * w + x)], inside && !outside ? 255 : 0);
+      }
+    assert.deepEqual(boxes, before);
+  }
+});
+
+test('an actual lid stroke, a foreground, edited paint or enclosed transparency still prevent painting', () => {
+  for (const [kind, expected] of [
+    ['lash', 'partial'],
+    ['fringe', 'foreground'],
+    ['edit', 'display'],
+    ['repaint', 'edited'],
+    ['island', 'partial'],
+  ])
+    for (const side of ['left', 'right'] as const) {
+      const { work, plate, boxes } = rimPortrait(side, kind);
+      const verdict = checkLids(work, plate, boxes);
+      assert.equal(verdict?.eligible, false, kind);
+      assert.ok(verdict?.evidence?.spots.some((spot) => spot.kind === expected), kind);
+    }
+});
+
+test('a tiny crop reports its actual size before the agent can buy an opening', () => {
+  const { work, plate } = portrait();
+  for (const [viewerRight, actual] of [
+    [[336, 657, 414, 733], '5 × 4'],
+    [[336, 657, 373, 828], '11 × 2'],
+  ] as const) {
+    const boxes = { ...marks, viewerRight: [...viewerRight] };
+    const verdict = checkLids(work, plate, boxes);
+    assert.equal(verdict?.eligible, false);
+    assert.ok(verdict.message.includes('画面右眼') && verdict.message.includes(actual), verdict.message);
+    assert.match(verdict.message, /至少 6 × 3/);
+  }
+});
+
 function oneLid(kind = 'lid', alpha = 255) {
   const { plate } = portrait(kind);
   const face = { id: 'p0', name: 'face', ...size, texture: plate };

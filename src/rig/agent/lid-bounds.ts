@@ -1,6 +1,6 @@
 import { pixels } from '../artwork';
 import type { Box, Layer } from '../rig';
-import { restingLid } from './features';
+import { minFeature, restingLid } from './features';
 
 // Match the resolution of a single masked portrait drawing.
 export const lidStudyPixels = 1024 * 1024;
@@ -34,8 +34,8 @@ function innerBoxes(area: Box, allowed: Uint8Array) {
       b = Math.min(b, rows[bottom].right);
       const width = b - a,
         height = bottom - top + 1;
-      if (width < 6 || height > width) break;
-      if (height < 3) continue;
+      if (width < minFeature.w || height > width) break;
+      if (height < minFeature.h) continue;
       const prior = best.get(width);
       if (
         prior &&
@@ -53,7 +53,7 @@ function innerBoxes(area: Box, allowed: Uint8Array) {
 // remove the slope of a tilted face without rotating or resampling it.
 function bend(lid: Omit<Layer, 'id'>) {
   const { data, width, height } = pixels(lid.texture);
-  if (width < 6) return -Infinity;
+  if (width < minFeature.w) return -Infinity;
   const edge = Math.floor(width / 3);
   let centre = 0,
     ends = 0;
@@ -80,8 +80,14 @@ function fitsUpperLid(area: Box, allowed: Uint8Array) {
   return area.h <= 2 * area.w && !allowed.includes(0);
 }
 
-export function traceClosedLid(plate: HTMLCanvasElement, area: Box, allowed: Uint8Array, side: 'L' | 'R') {
-  if (area.h <= area.w) return restingLid(plate, area, side);
+export function traceClosedLid(
+  plate: HTMLCanvasElement,
+  area: Box,
+  allowed: Uint8Array,
+  side: 'L' | 'R',
+  atFringe: (px: number, py: number) => boolean,
+) {
+  if (area.h <= area.w) return restingLid(plate, area, side, atFringe);
   if (!fitsUpperLid(area, allowed)) return;
   const lid = restingLid(plate, lowerSquare(area), side);
   if (bend(lid) >= -1) return lid;

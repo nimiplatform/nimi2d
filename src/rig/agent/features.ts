@@ -4,6 +4,7 @@ import { jawColumn, jawDepth, mouthSupport } from '../jaw';
 import { exterior } from './exterior';
 
 type Piece = Omit<Layer, 'id'>;
+export const minFeature = { w: 6, h: 3 } as const;
 const missingEye = '无法分清睫缘、虹膜和眼白，请框住一只完整的睁眼，避开眉毛。';
 const missingMouth = '无法找到完整唇线，请框住左右嘴角，避开鼻子和下巴。';
 
@@ -35,10 +36,10 @@ function pigment(source: HTMLCanvasElement, box: Box, eye: boolean) {
     y + h > source.height
   )
     throw new Error(message);
-  if (w < 6 || h < 3 || w < h) {
+  if (w < minFeature.w || h < minFeature.h || w < h) {
     if (!eye) throw new Error(message);
     throw new EyeSelectionIssue(
-      '眼孔实际宽 ' + w + '、高 ' + h + ' 像素。需要至少 6 × 3 像素，宽度不能小于高度。请保留两侧眼角。',
+      `眼孔实际宽 ${w}、高 ${h} 像素。需要至少 ${minFeature.w} × ${minFeature.h} 像素，宽度不能小于高度。请保留两侧眼角。`,
     );
   }
   const { data } = source.getContext('2d')!.getImageData(x, y, w, h);
@@ -593,7 +594,12 @@ export function completeSclera(
 
 // The resting lid is a real stroke in the supplied portrait. Keep a narrow
 // rim of its own surrounding colour for filtering against the filled skin.
-export function restingLid(source: HTMLCanvasElement, box: Box, side: 'L' | 'R'): Piece {
+export function restingLid(
+  source: HTMLCanvasElement,
+  box: Box,
+  side: 'L' | 'R',
+  atFringe?: (px: number, py: number) => boolean,
+): Piece {
   const line = read(source, box, false);
   const { w, h, start, end, path, at, shade: limit } = line;
   const lid = surface(line, 'eye_' + side + '_closed');
@@ -603,7 +609,13 @@ export function restingLid(source: HTMLCanvasElement, box: Box, side: 'L' | 'R')
     while (top && at(x, top - 1) < limit) top--;
     while (bottom + 1 < h && at(x, bottom + 1) < limit) bottom++;
     for (let u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++)
-      for (let v = Math.max(0, top - 1); v <= Math.min(h - 1, bottom + 1); v++) lid.put(u, v, v * w + u);
+      for (let v = Math.max(0, top - 1); v <= Math.min(h - 1, bottom + 1); v++) {
+        // A light filtering pixel can end at the silhouette. Never trim the
+        // traced stroke or any adjacent dark paint to make a selection fit.
+        const stroke = (u === x && v >= top && v <= bottom) || at(u, v) < limit;
+        if (!stroke && atFringe?.(line.x + u, line.y + v)) continue;
+        lid.put(u, v, v * w + u);
+      }
   }
   return lid.finish();
 }

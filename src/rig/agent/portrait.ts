@@ -21,6 +21,7 @@ import {
   eyeLayers,
   EyeSelectionIssue,
   irisLayers,
+  minFeature,
   mouthLayers,
   openedEyeLayers,
 } from './features';
@@ -299,6 +300,7 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
   ] as const;
   const visible = sites.filter(([, side]) => cover?.side !== (side === 'R' ? 'right' : 'left'));
   let depth: Uint8Array | undefined;
+  let fringe: Uint8Array | undefined;
   const regions = visible.map(([area, side]) => {
     const name = side === 'R' ? '画面左眼' : '画面右眼';
     const { x, y, w, h } = area;
@@ -331,6 +333,11 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
     for (let p = 0; p < allowed.length; p++) if (!conflict(p * 4)) allowed[p] = 1;
     const permits = (u: number, v: number) =>
       u >= x && u < x + w && v >= y && v < y + h && !!allowed[(v - y) * w + u - x];
+    const atFringe = (px: number, py: number) => {
+      if (conflict(4 * ((py - y) * w + px - x)) !== 'partial') return false;
+      fringe ??= exterior(pixels(original.texture).data, original.texture.width, 255);
+      return fringe[(py - layer.y) * original.texture.width + px - layer.x] === 0;
+    };
     const check = (p: Piece | Box, boundsOnly = false) => {
       const data = 'texture' in p ? pixels(p.texture).data : undefined;
       const spots = new Map<LidConflict, LidSpot>();
@@ -376,17 +383,21 @@ function eyeSurfaces(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMa
       );
     };
     const edited = () => ink.some((value, i) => value !== actual[i] || value !== displayed[i]);
-    return { area, side, name, allowed, edited, permits, check };
+    return { area, side, name, allowed, edited, permits, atFringe, check };
   });
   return { layer, plate, original, crop, regions, cover };
 }
 
 function openingAreas(work: Active, source: HTMLCanvasElement, boxes: ClosedEyeMarks) {
   const { layer, plate, original, crop, regions: surfaces, cover } = eyeSurfaces(work, source, boxes);
-  const regions = surfaces.map(({ area, side, name, permits, check, allowed }) => {
+  const regions = surfaces.map(({ area, side, name, permits, check, allowed, atFringe }) => {
+    if (area.w < minFeature.w || area.h < minFeature.h)
+      throw new SelectionProblem(
+        `${name}选区只有 ${area.w} × ${area.h} 像素。需要至少 ${minFeature.w} × ${minFeature.h} 像素，请保留两个眼角。`,
+      );
     let lid: Piece | undefined;
     try {
-      lid = traceClosedLid(plate, area, allowed, side);
+      lid = traceClosedLid(plate, area, allowed, side, atFringe);
     } catch (error) {
       if (!(error instanceof Error && error.message.startsWith('无法找到完整唇线'))) throw error;
     }
