@@ -258,6 +258,18 @@ test('a tighter iris uses the new opening and cannot remove a separate reflectio
   );
 });
 
+test('a recut retains an unmoved highlight despite a different source colour sample', async () => {
+  const { work, source } = await drawing(true);
+  const light = work.page.layers.find((l) => l.name === 'eye_R_highlight')!;
+  const pixel = source.getContext('2d')!.getImageData(light.x, light.y, 1, 1);
+  pixel.data[2]--;
+  source.getContext('2d')!.putImageData(pixel, light.x, light.y);
+  const recut = await recutEye(work, source, 'viewerLeft', tighter);
+  const same = recut.page.layers.find((l) => l.id === light.id)!;
+  assert.deepEqual(pixels(same.texture), pixels(light.texture));
+  assert.equal(recut.figure.structure.redraws.get(same.id)?.digest, work.figure.structure.redraws.get(light.id)?.digest);
+});
+
 test('a face correction beneath the selected eye cannot be discarded', async () => {
   const { work, source } = await drawing();
   const face = work.page.layers[0],

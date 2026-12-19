@@ -235,6 +235,30 @@ test('both views keep real off-center iris ink, the sclera under every pupil pix
   }
 });
 
+test('an off-centre pupil closes with the aperture without collecting a freckle below the rim', () => {
+  const w = 40, h = 26;
+  for (const mirror of [false, true]) {
+    const col = (x: number) => mirror ? w - x - 1 : x;
+    const source = raster(w, h, (u, y) => {
+      const x = col(u);
+      const distance = ((x + 0.5) / w - 0.5) * 2;
+      const upper = Math.floor(h * (0.18 + 0.22 * distance ** 2));
+      const lower = Math.floor(h * (0.89 - 0.37 * distance ** 2));
+      if (x === 34 && y === lower + 2) return [30, 16, 88, 255];
+      if (x < 1 || x >= w - 1 || y < upper || y >= lower) return [248, 218, 193, 255];
+      if (y < upper + 2) return [34, 18, 23, 255];
+      const pupil = ((x - 30) / 8) ** 2 + ((y - 13) / 10) ** 2;
+      if (pupil > 1) return [242, 246, 242, 255];
+      return y > 16 && pupil < 0.8 ? [222, 168, 82, 255] : [71, 39, 23, 255];
+    });
+    const pieces = eyeLayers(source, { x: 0, y: 0, w, h }, mirror ? 'R' : 'L');
+    const mask = new Set<number>();
+    for (const piece of pieces.slice(0, -1)) scan(piece, (x, y) => mask.add(y * w + col(x)));
+    assert.ok(mask.has(17 * w + 34));
+    assert.ok(!mask.has(20 * w + 34));
+  }
+});
+
 test('a blink carries a tapered, tinted upper lash around the same corners without copying the pupil', () => {
   for (const h of [8, 16, 32]) {
     const w = 3 * h;

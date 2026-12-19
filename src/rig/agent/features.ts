@@ -488,6 +488,59 @@ function foldLash(c: Region, edge: Int32Array, closed: Piece) {
   closed.texture.getContext('2d')!.putImageData(image, 0, 0);
 }
 
+// The symmetric eye opening can clip a pupil looking towards a corner.
+// Follow its connected lower edge inside the requested box. Leave a
+// detached stroke or a contour cut by the bottom of the box alone.
+function followIrisRim(
+  c: Region,
+  left: number,
+  right: number,
+  depth: number[],
+  inner: number[],
+  white: ReturnType<typeof surface>,
+) {
+  const { w, h, start, end, path, shade, at, data } = c;
+  const ink = c.low + 0.46 * c.range;
+  const seen = new Uint8Array(w * h);
+  const queue: number[] = [];
+  const top = new Int32Array(w).fill(h),
+    bottom = new Int32Array(w).fill(-1);
+  const visit = (x: number, y: number, prevX = x, prevY = y) => {
+    if (x < 0 || x >= w || x < start - 1 || x > end + 1 || y <= path[x] || y >= h) return;
+    const i = y * w + x;
+    if (seen[i] || data[4 * i + 3] !== 255 || at(x, y) > shade) return;
+    // A diagonal needs both a dark stroke and a shaded connecting texel.
+    // Otherwise it can jump a bright gap onto separate makeup.
+    if (x !== prevX && y !== prevY &&
+        (at(x, y) >= ink || Math.min(at(x, prevY), at(prevX, y)) >= (shade + c.low + c.range) / 2)) return;
+    seen[i] = 1;
+    top[x] = Math.min(top[x], y);
+    bottom[x] = Math.max(bottom[x], y);
+    queue.push(i);
+  };
+  for (let x = left; x <= right; x++)
+    for (let y = path[x] + 1; y <= Math.min(inner[x], path[x] + depth[x]); y++) visit(x, y);
+  for (const i of queue) {
+    const x = i % w, y = Math.floor(i / w);
+    for (let u = x - 1; u <= x + 1; u++)
+      for (let v = y - 1; v <= y + 1; v++) visit(u, v, x, y);
+  }
+  for (let x = Math.max(0, start - 1); x <= Math.min(w - 1, end + 1); x++) {
+    const y = bottom[x];
+    if (y < 0 || y === h - 1) continue;
+    if (x < start || x > end) {
+      // A vertical stroke can end one column beyond the upper lash.
+      if (top[x] < y) for (let v = top[x]; v <= y; v++) white.put(x, v, v * w + x);
+      continue;
+    }
+    if (y < inner[x]) continue;
+    // Leave a weak line separated by a ridge of lighter skin in place.
+    if (y > 1 && at(x, y) >= ink && at(x, y - 1) > Math.max(at(x, y - 2), shade)) continue;
+    const soft = y + 2 < h && at(x, y) < at(x, y + 1) && at(x, y + 1) < at(x, y + 2);
+    inner[x] = soft ? y + 1 : y;
+  }
+}
+
 export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', hint?: Box): Piece[] {
   const c = read(source, box, true);
   const { w, h, path, start, end, low, shade, range, at } = c;
@@ -560,6 +613,7 @@ export function eyeLayers(source: HTMLCanvasElement, box: Box, side: 'L' | 'R', 
     const arch = Math.sin(Math.PI * t);
     return Math.min(h - 1, Math.round(Math.max(v + peak * arch, corners + (h - 1 - corners) * arch)));
   });
+  followIrisRim(c, left, right, depth, inner, white);
   const irisMask = new Uint8Array(w * h);
   let bright = -1,
     dark = -1;

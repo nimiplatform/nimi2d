@@ -1312,7 +1312,7 @@ export async function featureEdits(
 
 // Re-encoding a reopened canvas can change PNG bytes without changing
 // any sampled ink. An unchanged cut must not become an author revision.
-function sameInk(a: Piece, b: Piece) {
+function sameInk(a: Piece, b: Piece, footprintOnly = false) {
   if (
     a.x !== b.x ||
     a.y !== b.y ||
@@ -1323,7 +1323,7 @@ function sameInk(a: Piece, b: Piece) {
   )
     return false;
   const right = pixels(b.texture).data;
-  return pixels(a.texture).data.every((n, i) => n === right[i]);
+  return pixels(a.texture).data.every((n, i) => (footprintOnly && i % 4 !== 3) || n === right[i]);
 }
 
 async function appendFeatures(
@@ -1349,7 +1349,9 @@ async function appendFeatures(
     const found = prior[0]?.layer;
     const sameMouth = found && !full && (role === 'mouth' || role === 'lips') &&
       work.figure.structure.jaw.has(found.id) === !!p.jaw;
-    if (found && (recut?.has(found.id) || sameMouth) && sameInk(found, p)) {
+    // A recut cannot repaint a highlight. Reuse its exact archived colours
+    // when every covered pixel and its opacity remain in place.
+    if (found && (recut?.has(found.id) || sameMouth) && sameInk(found, p, role === 'light')) {
       anchor = found.id;
       continue;
     }
