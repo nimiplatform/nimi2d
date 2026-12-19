@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { irisSource } from '../../src/rig/iris-editor';
+import { irisPixels, irisSource } from '../../src/rig/iris-editor';
 import { sourceReview } from '../../src/rig/project';
 import type { Active } from '../../src/rig/project';
 
@@ -52,6 +52,8 @@ test('reopened iris calibration uses the approved opening, excluding later edits
   });
   try {
     const selected = work.figure.parts[1];
+    const png = { width: 6, height: 1 } as HTMLCanvasElement;
+    assert.notEqual(irisSource(work, selected, png), png);
     assert.match(sourceReview(work).join(' '), /眼形和瞳色/);
     irisSource(work, selected);
     assert.deepEqual([...line], [1, 5, 3, 4, 2, 1]);
@@ -69,7 +71,15 @@ test('reopened iris calibration uses the approved opening, excluding later edits
     assert.deepEqual(sourceReview(work), []);
     irisSource(work, selected);
     assert.deepEqual([...line], original);
+    assert.equal(irisSource(work, selected, png), png);
   } finally {
     Reflect.deleteProperty(globalThis, 'document');
   }
+});
+
+test('a manual iris cut keeps the exact pixel edges across keyboard steps and pointer drags', () => {
+  const box = { x: 37, y: 56, w: 4, h: 5 };
+  assert.deepEqual(irisPixels(box), box);
+  assert.deepEqual(irisPixels({ ...box, x: 38 }), { ...box, x: 38 });
+  assert.deepEqual(irisPixels({ x: 37.2, y: 56.4, w: 3.7, h: 4.2 }), box);
 });

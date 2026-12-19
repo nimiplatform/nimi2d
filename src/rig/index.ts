@@ -51,7 +51,7 @@ import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
 import { reviewMoments } from './review';
-import { prepare, matchArtwork, buildRevision, revise, sourceReview, type Active } from './project';
+import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
 import { canCut, cutPart } from './cut';
 import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
@@ -1085,7 +1085,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           const work = current;
           if (!work || trial || currentLayer() !== l) return;
           if (playing) seek(timeline.valueAsNumber);
-          const next = await chooseIris(irisDialog, work, eye);
+          const source = !paintedEye(work, eye.layer.id) && artwork.get(work.original);
+          const reference = source ? await decodeCanvas(await source()) : undefined;
+          if (current !== work || currentLayer() !== l || root.hidden || lifetime.signal.aborted) return;
+          const next = await chooseIris(irisDialog, work, eye, reference);
           if (!next || current !== work || currentLayer() !== l || root.hidden || lifetime.signal.aborted)
             return;
           pack(next);

@@ -1,4 +1,4 @@
-import { faceOf, faceWindow, featureEdits, SelectionProblem } from './agent/portrait';
+import { faceOf, featureEdits, SelectionProblem } from './agent/portrait';
 import { canvas } from './artwork';
 import { irisPreview, reviewIrises, type IrisReview } from './iris-review';
 import { paintedEye, revise, type Active } from './project';
@@ -14,16 +14,24 @@ export function extractedEye(work: Active, id: string) {
   );
 }
 
-// Use the pre-cut face from the project. Reopening an NRIG needs neither the
-// production job nor a new copy of the original uploaded photograph.
-export function irisSource(work: Active, eye: Figure['parts'][number]) {
+// The local editor selects in document pixels, independently of the
+// normalized coordinate grid used by the production assistant.
+export function irisPixels(box: Box): Box {
+  const x = Math.floor(box.x),
+    y = Math.floor(box.y);
+  return { x, y, w: Math.ceil(box.x + box.w) - x, h: Math.ceil(box.y + box.h) - y };
+}
+
+export function irisSource(work: Active, eye: Figure['parts'][number], reference?: HTMLCanvasElement) {
+  const painted = paintedEye(work, eye.layer.id);
+  if (reference && !painted) return reference;
   const face = faceOf(work);
   const original = work.original.page.layers.find((p) => p.id === face.id);
   if (!original) throw new Error('找不到分层时的原稿，请先核对脸部图层。');
   const { w, h } = work.page;
   const source = canvas(w, h);
   const g = source.getContext('2d')!;
-  if (!paintedEye(work, eye.layer.id)) {
+  if (!painted) {
     g.drawImage(original.texture, original.x, original.y, original.w, original.h);
     return source;
   }
@@ -43,9 +51,14 @@ export function irisSource(work: Active, eye: Figure['parts'][number]) {
   return source;
 }
 
-export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: Figure['parts'][number]) {
-  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
-  const source = irisSource(work, eye);
+export async function chooseIris(
+  dialog: HTMLDialogElement,
+  work: Active,
+  eye: Figure['parts'][number],
+  reference?: HTMLCanvasElement,
+) {
+  const source = irisSource(work, eye, reference);
+  const origin = source === reference ? '原画' : paintedEye(work, eye.layer.id) ? '睁眼试稿' : '分层稿';
   const at = <T extends HTMLElement = HTMLElement>(id: string) => dialog.querySelector<T>('#rig-' + id)!;
   const input = at<HTMLCanvasElement>('irisSource');
   const result = at<HTMLCanvasElement>('irisView');
@@ -78,7 +91,7 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
 
   function mark() {
     ctx.clearRect(frame.x, frame.y, frame.w, frame.h);
-    ctx.drawImage(source, 0, 0);
+    ctx.drawImage(source, 0, 0, work.page.w, work.page.h);
     const { x, y, w, h } = selection;
     for (const [color, width] of [
       ['#20282f', 6],
@@ -121,17 +134,10 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
     preview();
   }
   async function propose() {
-    change('正在核对原画中的眼球…');
+    change('正在核对虹膜与眼白…');
     const token = revision;
-    const { x, y, w, h } = selection;
-    const bounds = [
-      (y - crop.y) / crop.h,
-      (x - crop.x) / crop.w,
-      (y + h - crop.y) / crop.h,
-      (x + w - crop.x) / crop.w,
-    ].map((t) => Math.round(t * 1000));
     try {
-      const edits = await featureEdits(work, source, { [side]: bounds });
+      const edits = await featureEdits(work, source, { [side]: irisPixels(selection) });
       const next = await revise(work, edits);
       if (revision !== token || !dialog.open) return;
       review = reviewIrises(work.figure, next.figure).find((p) => p.id === box.id);
@@ -254,7 +260,8 @@ export async function chooseIris(dialog: HTMLDialogElement, work: Active, eye: F
     },
     options,
   );
-  at('irisTitle').textContent = '校准角色的' + (eye.joint.dir > 0 ? '左眼' : '右眼');
+  at('irisTitle').textContent = '校准角色的' + (eye.joint.dir > 0 ? '左眼' : '右眼') + ' · ' + origin;
+  input.setAttribute('aria-label', '框选' + origin + '中的虹膜');
   dialog.returnValue = '';
   try {
     dialog.showModal();

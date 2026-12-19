@@ -721,7 +721,7 @@ export function refillFace(
   return next;
 }
 
-type Irises = Pick<Marks, 'viewerLeftIris' | 'viewerRightIris'>;
+type Irises = { viewerLeftIris?: Box; viewerRightIris?: Box };
 
 // A source separation may have treated an interior stroke as feathered
 // backdrop. A marked jaw can recover the stroke from the archived original
@@ -832,7 +832,7 @@ export async function featureEdits(
     if (hidden === name) continue;
     if (!full && !hint) continue;
     try {
-      const placement = hint && featureBox(crop, hint);
+      const placement = Array.isArray(hint) ? featureBox(crop, hint) : hint;
       let cut: Piece[];
       if (full) {
         cut = eyeLayers(plate, featureBox(crop, full[name]), side, placement);
