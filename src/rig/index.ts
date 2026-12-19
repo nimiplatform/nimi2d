@@ -60,6 +60,7 @@ import { bottomCrop } from './crop';
 import { gripReview, releaseGrip } from './grip';
 import { chooseGrip } from './grip-editor';
 import { feedback } from './feedback';
+import { belongsTo } from './agent/direction';
 import { chooseFlex } from './flex-editor';
 import { canFlex, releaseFlex } from './flex-options';
 import { chooseIris, extractedEye } from './iris-editor';
@@ -1963,17 +1964,20 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('preview').hidden = !reference;
     input('findLayer').value = '';
     input('wire').checked = input('solo').checked = false;
-    inspect('animate');
+    const view = !withReference ? work.doc.view : undefined;
+    if(view) for (const id of view.selection)
+      if(work.page.layers.some(l=>l.id===id))selected.add(id);
+    inspect(view?.pane ?? 'animate');
     editTool('bind');
     input('compare').checked = input('original').checked = false;
     describeShadeRange();
-    select('focus').value = 'all';
+    select('focus').value = view?.focus ?? 'all';
     el('intro').hidden = el('comparison').hidden = true;
     viewport.hidden = el('editing').hidden = false;
     for (const id of buttons) button(id).disabled = false;
     renderLayers(work);
     refresh();
-    seek(0);
+    seek(view?.at ?? 0);
     status('');
   }
   function renderLayers({ page, figure }: Active) {
@@ -2101,12 +2105,25 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
       display(ready);
     });
+  function atEditor(work: Active): Active {
+    const focus = select('focus').value;
+    const view: NonNullable<Active['doc']['view']> = {
+      at: timeline.valueAsNumber,
+      focus: focus === 'page' || focus === 'face' || focus === 'chest' ? focus : 'all',
+      pane: !el('feedback').hidden ? 'feedback' : !el('layer').hidden ? 'layer' : 'animate',
+      selection: [...selected],
+      skipped: directions.skipped(work),
+    };
+    return { ...work, doc: { ...work.doc, view } };
+  }
   async function saveCurrent() {
     const w = current;
     if (!w || trial) return false;
-    const saved = await save(await scope(), w);
+    const snapshot=atEditor(w);
+    const saved = await save(await scope(), snapshot);
     if (!current || current.doc.id !== w.doc.id || lifetime.signal.aborted) return false;
     current = { ...current, saved: saved.saved, digest: saved.digest };
+    directions.refresh();
     refreshTitle();
     status(changed() ? '还有新的修改未保存。' : '');
     if (completedFor === w.doc.id) job('');
@@ -2134,14 +2151,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         if (!copy) {
           if (name === projectTitle(w.doc.name)) return;
           current = { ...w, doc: { ...w.doc, name, revision: w.doc.revision + 1 } };
+          directions.refresh();
           refreshTitle();
           return;
         }
         void run(async () => {
-          const duplicate = { ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined };
+          const duplicate = atEditor({ ...w, doc: { ...w.doc, name, id: crypto.randomUUID() }, digest: undefined });
           const saved = await save(await scope(), duplicate);
           if (current === w) {
             current = saved;
+            directions.refresh();
             refreshTitle();
             updateGenerationMode();
           } else status('已另存「' + name + '」，继续编辑当前工程。');
@@ -2158,7 +2177,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('carry').onclick = () => {
     try {
-      if (current) download(pack(current), current.doc.name + '.nrig');
+      if (current) download(pack(atEditor(current)), current.doc.name + '.nrig');
     } catch (e) {
       fail(e);
     }
@@ -2494,6 +2513,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     candidate = work;
     button('adopt').hidden = button('redrawAi').hidden = !candidate;
     const r = record?.current;
+    button('adopt').textContent = r?.editBase ? '回到工程对照' : '打开工程，继续改';
+    if(r?.editBase) button('redrawAi').hidden=true;
     if (!current && work && reference && r?.candidate?.fitted && !r.needsFace && !r.partition) {
       stage ??= new Stage(viewport);
       reviewing = work.figure;
@@ -2574,6 +2595,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')) ||
       (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
     resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
+    if(r.editBase&&r.status==='review')resume.textContent='另做一版 · 不重绘';
   }
   async function readTake(id: string) {
     const s = await scope();
@@ -2712,6 +2734,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     invalidate();
     const file = selectedPNG;
     const prior = continuing ? production?.current : undefined;
+    // Finished edit proposals are immutable. Further work keeps the
+    // original merge base in a new production.
+    if(!seed && prior?.editBase && prior.status==='review')seed='candidate';
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
     const drawing = seed ? seed==='eyes'||seed==='occlusion' : !prior || !!prior.illustrator;
@@ -2931,6 +2956,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         status('已保存「' + work.doc.name + '」。播放看看效果。');
       } else offer(work, active);
       outcome(active.current);
+      if(active.current.editBase)directions.returned(active);
     } catch (error) {
       if (lifetime.signal.aborted) return;
       if (signal.aborted) {
@@ -3091,7 +3117,35 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('adopt').onclick = () =>
     void run(async () => {
       const target = selectedTake();
-      if (!target || !(await allowReplace()) || target !== selectedTake()) return;
+      if (!target) return;
+      const record = production;
+      if (record?.current.editBase) {
+        const r = record.current;
+        if (!current || !belongsTo(current, r)) {
+          if (!(await allowReplace()) || production !== record) return;
+          const previous = current;
+          const project = r.editBase!.project;
+          const archive = new Archive((await scope()).client.storage.assets);
+          const path = projects + project + '.nrig';
+          const exists = (await archive.list(path)).some((e) => e.relativePath === path);
+          let base: Active;
+          if (exists) {
+            const entry = await archive.read(path);
+            base = await prepare(await unpack(entry.bytes), entry.digest);
+          } else {
+            const seed = await record.editSource();
+            base = { ...seed, doc: { ...seed.doc, id: project } };
+          }
+          if (previous !== current || production !== record || !belongsTo(base, r))
+            throw new Error('工程或候选已变动，请重新选择。');
+          if (!r.editBase!.stageReference) artwork.set(base.original, () => record.source());
+          display(base);
+        }
+        directions.returned(record);
+        inspect('feedback');
+        return;
+      }
+      if (!(await allowReplace()) || target !== selectedTake()) return;
       const position =
         reviewing === target.figure
           ? { focus: select('focus').value, at: timeline.valueAsNumber }
@@ -3113,6 +3167,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     time: () => timeline.valueAsNumber,
     source: (work) => artwork.get(work.original),
     link: (work, source) => artwork.set(work.original, source),
+    resume: async (id) => {
+      const work = current;
+      if (!work || jobAbort || directions.running()) return;
+      await listTakes();
+      if (work !== current || jobAbort || lifetime.signal.aborted) return;
+      runs.value = id;
+      if (runs.value !== id) throw new Error('没有找到上次的进度。');
+      inspect('generate');
+      el<HTMLDetailsElement>('takes').open = true;
+      await restoreProduction();
+    },
     unavailable: () => !!(jobAbort || trial || busy),
     signal: lifetime.signal,
     message,

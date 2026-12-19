@@ -184,6 +184,7 @@ export async function reviewMotion(
   focus: Focus = 'all',
   times = playback(work.figure.structure.motion),
   delivered?: HTMLCanvasElement,
+  comparison?: HTMLCanvasElement,
 ) {
   const details = motionDetails(work, original);
   if (delivered) {
@@ -198,7 +199,7 @@ export async function reviewMotion(
         stage.dispose();
       }
     }
-    const sample = await present(delivered, closeUps, show);
+    const sample = await present(delivered, closeUps, show, comparison);
     return { ...details, sample };
   }
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
@@ -305,8 +306,13 @@ export async function filmstrip(
   return present(sheet, details, review?.show);
 }
 
-async function present(sheet: HTMLCanvasElement, details?: HTMLCanvasElement, show?: Preview) {
-  if (!details) {
+async function present(
+  sheet: HTMLCanvasElement,
+  details?: HTMLCanvasElement,
+  show?: Preview,
+  comparison?: HTMLCanvasElement,
+) {
+  if (!details && !comparison) {
     const frame = await encode(sheet);
     show?.(frame);
     return frame;
@@ -314,10 +320,11 @@ async function present(sheet: HTMLCanvasElement, details?: HTMLCanvasElement, sh
   // A source and one current image must suffice for a two-image model.
   // Keep the two views separate at full size in the authoring window.
   if (show) show(await encode(sheet), '试放画面', details);
-  const combined = canvas(sheet.width, sheet.height + details.height);
+  const combined = canvas(sheet.width, sheet.height + (details?.height ?? 0) + (comparison?.height ?? 0));
   const out = combined.getContext('2d')!;
   out.drawImage(sheet, 0, 0);
-  out.drawImage(details, 0, sheet.height);
+  if (comparison) out.drawImage(comparison, Math.floor((sheet.width - comparison.width) / 2), sheet.height);
+  if (details) out.drawImage(details, 0, sheet.height + (comparison?.height ?? 0));
   return encode(combined);
 }
 

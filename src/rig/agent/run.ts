@@ -35,7 +35,7 @@ The first assembled take and check_face include numbered details below the six f
 For an outer halo, use refine_edges preview on listed fringe IDs. For stray scenery trapped in a curl or along clothing, use preview_spill with a small crop, an opaque foreground sample and a sample of the actual background. Do not mistake white hair, reflections or highlights for scenery. Compare both dark and light backgrounds and apply only an improvement on the same selection. Repair structure and visible leaks first. If a trim opened a gap, try patch_layer restore on just the missing overlap. For textured seams, sample intact paint on that layer with sampleOffset. When fixing revealed paint supply its covers. Use preserveTone to borrow only the texture if the shadow is correct. On its preview compare exportBlockers before and after, then inspect rest and motion for lost coverage. A cleared check alone does not prove the repair looks right. Look for any lost outlines and empty patches revealed by the turn. Keep it only if the original strokes, face, highlights and intended openings survive. If a moving layer leaves a duplicate outline, inspect that reveal. Use repair_trail with repairedUnder to fill an inner rim. If the visible line belongs on the moving foreground, preview carryOutline with an outlineTo layer. Keep both layers only after checking the original strokes and movement. This remains a proposal for the artist. Never use a flat patch to cover a textured surface. Reserve a final visual check and finish step.
 If the gaze still points away from the requested target, use inspect_gaze before deciding whether to adjust motion or correct the selected irises. If the visible iris selection belongs to a wrinkle or corner, inspect_portrait and reselect just that iris. If the aperture or lashes took the pupil ink, preview recut_eye for that eye only. Check the actual result before keep_patch. For a single slight mouth opening use singleOpening.
 You decide whether the actual animation serves the artist's goal for this round. Finish ready when it does, even with small imperfections. Mention any visible limitation that matters in ordinary use. An author may want another change later. That is a normal creative choice. Do not spend additional steps polishing a usable take for its own sake. Choose review for serious breakage, an essential unmet request, conflicting constraints, missing evidence or a decision reserved for the artist. Never waive blockers or readyIssues. Glints, framing, occlusion, edges, contact and other observations are leads to inspect, not automatic failures. Base measurements solely on the tools.
-Before delivery call check_face for the latest take and examine the actual frames. Stop once the result is useful. Keep a step for finish_take. If you need a choice, explain what the artist would see and ask one simple question. Otherwise give a brief, natural Chinese reply about the visible result. Do not say that the author has accepted the proposal or that a partner has adopted it. Treat earlier work as context only. The latest instruction sets this round's goal.`;
+Before delivery call check_face for the latest take and examine the actual frames. Stop once the result is useful. Keep a step for finish_take. If you need a choice, explain what the artist would see and ask one simple question. Otherwise use one or two short, natural Chinese sentences about the visible result. Leave out parameter names, numbers unless asked for them, and lists of untouched settings. Never include machine identifiers. On a continuing edit, comparison shows actual exported versions side by side at the artist's chosen time and a sampled region of change. Motion differences are measured in reference pixels, image changes in the stated raster. A changed setting or an imperceptibly small movement does not establish that the intended visual effect is there. Only describe differences the frames support. Do not say that the author has accepted the proposal or that a partner has adopted it. Treat earlier work as context only. The latest instruction sets this round's goal.`;
 
 async function readMarks(storage: Storage) {
   const [root] = (await storage.scanConversations({ order: 'ascending' }, 1, undefined, ctx)).items;
@@ -95,7 +95,13 @@ export async function produce(job: Production, config: Choices, { signal, pause,
     async (step) => {
       if (pause()) throw new Error('已暂停制作。');
       await job.reserveDecision(AbortSignal.any([step, signal]));
-      progress(job.current.candidate ? '正在对照原画检查动作…' : '正在看原画，安排图层和遮挡…');
+      progress(
+        state.editBase
+          ? job.current.steps.at(-1)?.label || '正在看这一版的动作…'
+          : job.current.candidate
+            ? '正在对照原画检查动作…'
+            : '正在看原画，安排图层和遮挡…',
+      );
     },
     async (usage) => {
       const r = job.current;
@@ -115,7 +121,7 @@ export async function produce(job: Production, config: Choices, { signal, pause,
         timing = undefined;
       } else if (phase === 'first') {
         firstMs = elapsedMs;
-        progress('已收到部分回复，正在等完整的制作指令…');
+        if (!state.editBase) progress('已收到部分回复，正在等完整的制作指令…');
       } else {
         timing = { step: job.current.calls, mode, phase, elapsedMs, firstMs, traceId };
       }

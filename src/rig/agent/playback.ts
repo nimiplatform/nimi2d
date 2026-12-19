@@ -185,7 +185,7 @@ function checkLayer(mesh: THREE.Mesh, part: Figure['parts'][number]) {
   mesh.material.forceSinglePass = true;
 }
 
-export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBuffer>) {
+export async function openDelivery(figure: Figure, bytes: Uint8Array<ArrayBuffer>) {
   const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
   let animation: GLTF;
   try {
@@ -207,7 +207,18 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
   scene.traverse((obj) => {
     if (obj instanceof THREE.Mesh) meshes.push(obj);
   });
-  let renderer: THREE.WebGLRenderer | undefined;
+  const dispose = () => {
+    for (const mesh of meshes) {
+      mesh.geometry.dispose();
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (m instanceof THREE.MeshBasicMaterial) {
+          if (m.map?.image instanceof ImageBitmap) m.map.image.close();
+          m.map?.dispose();
+        }
+        m.dispose();
+      }
+    }
+  };
   try {
     if (animation.animations.length !== 1) throw new Error('请只交付本次倾听动作。');
     if (!meshes.length || meshes.length !== figure.parts.length)
@@ -216,7 +227,18 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
       checkLayer(mesh, figure.parts[i]);
       mesh.renderOrder = i;
     });
-    const { seek, bounds, maxTravelPx, returnErrorPx } = measureMotion(scene, clip, meshes, figure.page.h);
+    return { scene, clip, meshes, dispose, ...measureMotion(scene, clip, meshes, figure.page.h) };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBuffer>) {
+  const { scene, clip, meshes, dispose, seek, bounds, maxTravelPx, returnErrorPx } =
+    await openDelivery(figure, bytes);
+  let renderer: THREE.WebGLRenderer | undefined;
+  try {
     const body = new THREE.Box3(),
       face = new THREE.Box3();
     const layers = figure.parts.flatMap(({ layer, joint }, i) => {
@@ -304,15 +326,6 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
   } finally {
     renderer?.dispose();
     renderer?.forceContextLoss();
-    for (const mesh of meshes) {
-      mesh.geometry.dispose();
-      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-        if (m instanceof THREE.MeshBasicMaterial) {
-          if (m.map?.image instanceof ImageBitmap) m.map.image.close();
-          m.map?.dispose();
-        }
-        m.dispose();
-      }
-    }
+    dispose();
   }
 }

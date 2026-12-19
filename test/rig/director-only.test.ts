@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
+import { initializeCanvas, writePsd } from 'ag-psd';
 import { sha256 } from '../../src/glb';
 import { choices, produce } from '../../src/rig/agent/run';
 import { Production } from '../../src/rig/agent/record';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { start } from '../../src/rig/document';
-import type { Active } from '../../src/rig/project';
-import { structure } from '../../src/rig/rig';
+import { belongsTo } from '../../src/rig/agent/direction';
+import { applyChoices, propose } from '../../src/rig/agent/reconcile';
+import { edit, start } from '../../src/rig/document';
+import { prepare, revise, type Active } from '../../src/rig/project';
+import { structure, type Motion } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
 
 const noop = () => {};
@@ -17,6 +20,114 @@ const file = new File(['source'], '原画.png');
 const limits = { maxCalls: 6, maxDrawings: 0 };
 const paid = ['separate_ink', 'draw_layers', 'paint_open_eyes', 'restore_hidden'];
 const source = { width: 80, height: 80 } as HTMLCanvasElement;
+
+// Only the Canvas readback is supplied by the test. The real PSD, NRIG
+// and production archive are written and decoded across independent jobs.
+function image(width: number, height: number) {
+  return { width, height, data: new Uint8ClampedArray(4 * width * height).fill(255) } as ImageData;
+}
+function surface(width = 0, height = 0) {
+  let paint: ImageData;
+  const ctx = {
+    putImageData(value: ImageData) {
+      paint = value;
+    },
+    getImageData() {
+      return paint;
+    },
+    drawImage(src: HTMLCanvasElement) {
+      paint = src.getContext('2d')!.getImageData(0, 0, src.width, src.height);
+    },
+  };
+  return { width, height, getContext: () => ctx } as unknown as HTMLCanvasElement;
+}
+
+test('changing the model carries both the author baseline and the later proposal into a new review', async (t) => {
+  initializeCanvas(surface, image);
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => surface() },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  const { scope, files, state } = local();
+  const config = await choices(scope, false);
+  const changed = { director: { provider: '新看图模型', revision: 'v2' } };
+  const bytes = new Uint8Array(
+    writePsd({
+      width: 80,
+      height: 80,
+      imageData: image(80, 80),
+      children: ['face', 'body'].map((name, i) => ({
+        name,
+        left: 16,
+        top: 16 + i * 8,
+        imageData: image(10, 10),
+      })),
+    }),
+  );
+  const doc = await start(bytes, '双层', 'psd');
+  const base = await prepare(doc);
+  const alter = (w: Active, values: Partial<Motion>) =>
+    revise(w, [{ kind: 'motion', motion: { ...w.figure.structure.motion, ...values } }]);
+  const current = await alter(base, { blinkMs: 260 });
+  const moved = await alter(current, { turn: 1 });
+  const author = await prepare({ ...moved, doc: edit(moved.doc, 'undo') });
+  const job = await Production.start(scope, file, '缩短眨眼停顿', config, limits, noop, {
+    take: author,
+    feedback: { stageReference: true, at: 817 },
+  });
+  const original = job.current.editBase!;
+  const first = (await job.draft())!;
+  const unchanged = await job.reviewFrom('candidate', changed, noop);
+  assert.equal(unchanged.current.editBase!.digest, unchanged.current.candidate!.digest);
+  assert.equal(unchanged.current.editBase!.project, author.doc.id);
+
+  await job.checkpoint(await alter(first, { blinkMs: 120 }), true, { undoable: true });
+  await job.update({ status: 'paused', dismissed: true });
+  const snapshots = structuredClone(job.current);
+  const revision = await job.reviewFrom('candidate', changed, noop);
+  const reopened = await Production.read(scope, revision.current.id, noop);
+  assert.deepEqual(job.current, snapshots);
+  assert.equal(reopened.current.dismissed, undefined);
+  assert.equal(reopened.current.undoable, undefined);
+  assert.equal(reopened.current.editBase?.at, 817);
+  assert.equal(reopened.current.editBase?.stageReference, true);
+  assert.equal(belongsTo(author, reopened.current), true);
+  assert.equal(belongsTo(first, reopened.current), false);
+  const a = await reopened.editSource(),
+    b = (await reopened.draft())!;
+  assert.notEqual(a.doc.id, first.doc.id);
+  assert.equal(a.doc.id, b.doc.id);
+  assert.deepEqual({ ...a.doc, id: author.doc.id }, author.doc);
+  assert.deepEqual(a.bytes, author.bytes);
+  assert.deepEqual(a.basis, author.basis);
+  const latest = await alter(author, { gaze: 0.65 });
+  const changes = propose(a, b, latest).choices;
+  assert.deepEqual(
+    changes.map((c) => [c.id, c.conflict]),
+    [['motion.blinkMs', false]],
+  );
+  const result = await applyChoices(a, b, latest, ['motion.blinkMs']);
+  assert.equal(result.figure.structure.motion.gaze, 0.65);
+  assert.equal(result.figure.structure.motion.blinkMs, 120);
+
+  await reopened.update({ dismissed: true });
+  await reopened.checkpoint(await alter(b, { blinkMs: 180 }), true);
+  assert.equal((await Production.read(scope, reopened.current.id, noop)).current.dismissed, undefined);
+  const again = await reopened.reviewFrom('candidate', config, noop);
+  assert.equal((await again.editSource()).figure.structure.motion.blinkMs, 260);
+  assert.equal((await again.draft())!.figure.structure.motion.blinkMs, 180);
+  assert.equal(again.current.editBase?.project, author.doc.id);
+
+  // A broken baseline cannot be replaced with an intact working copy.
+  const path = 'rig/production/' + job.current.id + '/take-' + original.number + '.nrig';
+  files.get(path)![0] ^= 1;
+  const before = [...files.keys()];
+  await assert.rejects(job.reviewFrom('candidate', changed, noop), /开始修改时/);
+  assert.deepEqual([...files.keys()], before);
+  assert.equal((await reopened.editSource()).figure.structure.motion.blinkMs, 260);
+  assert.equal(state.requests, 0);
+});
 
 function local() {
   const reads: string[] = [];

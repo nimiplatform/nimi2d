@@ -297,6 +297,15 @@ export class Production {
       (!seed || limits.maxDrawings !== 0 || ('take' in seed && (seed.eyesOnly || seed.restoreOnly)))
     )
       throw new Error('制作原画或补画需要选择绘图模型。');
+    const input = seed && 'take' in seed ? seed : undefined;
+    const parent = input?.review?.current;
+    const prior = parent?.editBase;
+    const previous = prior && (await input?.review?.editSnapshot());
+    if (
+      previous &&
+      (previous.doc.id !== input?.take.doc.id || previous.doc.original !== input.take.doc.original)
+    )
+      throw new Error('候选与开始修改时的工程不一致，请重新核对。');
     const id = crypto.randomUUID();
     const archive = new Archive(scope.client.storage.assets);
     const source = await archive.write(
@@ -308,12 +317,7 @@ export class Production {
     );
     // Only the supplied revision can establish an existing curve. Reopening
     // a review must not silently promote an unchecked draft to the baseline.
-    const seedMotion =
-      seed && 'take' in seed
-        ? seed.review
-          ? seed.review.current.lockBaseline
-          : seed.take.figure.structure.motion
-        : undefined;
+    const seedMotion = parent ? parent.lockBaseline : input?.take.figure.structure.motion;
     const baseline = lockBaseline(intent, seedMotion);
     const job = new Production(
       scope,
@@ -350,9 +354,23 @@ export class Production {
     // are stored. An interrupted copy must not look like a new drawing job.
     if (seed && 'take' in seed) {
       const { take, feedback, ...mode } = seed;
-      await job.checkpoint({ ...take, doc: { ...take.doc, id: crypto.randomUUID() } }, true, {
+      const copyId = crypto.randomUUID();
+      let editing = feedback && { ...feedback, project: take.doc.id };
+      let inherited: Receipt['editBase'];
+      if (prior && previous) {
+        if (parent.candidate?.digest === prior.digest) {
+          editing = { project: prior.project, at: prior.at, stageReference: prior.stageReference };
+        } else {
+          // A new review owns both snapshots. Keep the author's project
+          // identity separate from the private ID shared by these copies.
+          const bytes = pack({ ...previous, doc: { ...previous.doc, id: copyId } });
+          inherited = { ...prior, ...(await job.storeTake(bytes)) };
+        }
+      }
+      await job.checkpoint({ ...take, doc: { ...take.doc, id: copyId } }, true, {
         ...mode,
-        ...(feedback && { editing: { ...feedback, project: take.doc.id } }),
+        ...(editing && { editing }),
+        ...(inherited && { editBase: inherited }),
       });
     } else await job.update(seed ?? {});
     return job;
@@ -520,32 +538,13 @@ export class Production {
         throw new Error('请先查看并确认本次分区的裁切。');
       crop = { source, original: work.doc.original };
     }
-    const bytes = pack(work);
-    let number = (this.current.candidate?.number ?? 0) + 1;
-    let digest: string;
-    try {
-      // An interruption can leave a complete take just before the index
-      // update. Never overwrite such an unconfirmed revision.
-      const prefix = base(this.current.id) + 'take-';
-      const saved = await this.archive.list(prefix);
-      const names = new Set(saved.map((a) => a.relativePath));
-      while (names.has(prefix + number + '.nrig')) number++;
-      digest = await this.archive.write(
-        prefix + number + '.nrig',
-        bytes,
-        undefined,
-        undefined,
-        'application/octet-stream',
-      );
-    } catch {
-      this.halted = '候选写入未确认，请重新打开制作记录核对。';
-      throw new Error(this.halted);
-    }
+    const { number, digest } = await this.storeTake(pack(work));
     // A seed, replacement map or imported draft can contain the author's
     // own history. Only an edit just made in this production is reversible.
     await this.update({
       undoable: undefined,
       ...patch,
+      dismissed: undefined,
       ...(editing && { editBase: { ...editing, original: work.doc.original, number, digest } }),
       opening: undefined,
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
@@ -561,14 +560,39 @@ export class Production {
     });
     this.inspect(work);
   }
-  async editSource() {
+  private async storeTake(bytes: Uint8Array<ArrayBuffer>) {
+    let number = (this.current.candidate?.number ?? 0) + 1;
+    try {
+      // An interruption can leave a complete take just before the index
+      // update. Never overwrite such an unconfirmed revision.
+      const prefix = base(this.current.id) + 'take-';
+      const saved = await this.archive.list(prefix);
+      const names = new Set(saved.map((a) => a.relativePath));
+      while (names.has(prefix + number + '.nrig')) number++;
+      const digest = await this.archive.write(
+        prefix + number + '.nrig',
+        bytes,
+        undefined,
+        undefined,
+        'application/octet-stream',
+      );
+      return { number, digest };
+    } catch {
+      this.halted = '候选写入未确认，请重新打开制作记录核对。';
+      throw new Error(this.halted);
+    }
+  }
+  private async editSnapshot() {
     const seed = this.current.editBase;
     if (!seed) throw new Error('这份记录没有关联编辑中的作品。');
     const entry = await this.archive.read(base(this.current.id) + 'take-' + seed.number + '.nrig');
     if (entry.digest !== seed.digest) throw new Error('开始修改时的版本已改变。未覆盖当前作品。');
-    const work = await prepare(await unpack(entry.bytes));
+    const work = await unpack(entry.bytes);
     if (work.doc.original !== seed.original) throw new Error('原稿不匹配，未应用修改。');
     return work;
+  }
+  async editSource() {
+    return prepare(await this.editSnapshot());
   }
   async draft() {
     const { id, candidate } = this.current;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sha256 } from '../glb';
 import { encode } from '../storage';
-import { editSchema, slot, motion, type Page, type Edit } from './rig';
+import { duration, editSchema, slot, motion, type Page, type Edit } from './rig';
 
 const meshSchema = z
   .strictObject({
@@ -53,10 +53,7 @@ export function matchBasis(page: Page, source: Basis) {
       entry.bounds.some((v, k) => [layer.x, layer.y, layer.w, layer.h][k] !== v)
     )
       throw new Error('原稿与已保存的绑定错位，请核对 ' + entry.name);
-    if (
-      entry.eyelid &&
-      (entry.binding.role !== 'blink' || entry.eyelid.length !== layer.texture.width)
-    )
+    if (entry.eyelid && (entry.binding.role !== 'blink' || entry.eyelid.length !== layer.texture.width))
       throw new Error('闭眼曲线与原稿图层不符 · ' + entry.name);
     bindings.set(entry.id, entry.binding);
   }
@@ -74,6 +71,20 @@ const schema = z.strictObject({
   future: z.array(editSchema).max(2048),
   generated: z.boolean(),
   referenceReview: z.array(z.string().max(150)).max(4).optional(),
+  view: z
+    .strictObject({
+      at: z.int().min(0).max(duration),
+      focus: z.enum(['all', 'page', 'face', 'chest']),
+      pane: z.enum(['animate', 'feedback', 'layer']),
+      selection: z.array(z.string().regex(/^p\d+$/)).max(128),
+      skipped: z
+        .strictObject({
+          digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+          ids: z.array(z.string().max(256)).max(2048),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 // These fields precede the edit history in the v1 metadata. Even a
 // 256-character title made entirely of JSON escapes fits in this prefix.

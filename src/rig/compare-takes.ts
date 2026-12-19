@@ -1,13 +1,15 @@
 import { canvas } from './artwork';
 import { duration, sample } from './rig';
-import { Stage, type Figure } from './stage';
+import { Stage } from './stage';
+import { compareDelivery } from './agent/take-comparison';
+import type { Active } from './project';
 
 // Run the same clock for both real figures. The project playhead, stage
 // selection and any in-progress playback belong to the author.
 export async function compareTakes(
   dialog: HTMLDialogElement,
-  current: Figure,
-  proposed: Figure,
+  current: Active,
+  proposed: Active,
   closeUp: boolean,
   at: number,
 ) {
@@ -17,7 +19,10 @@ export async function compareTakes(
   const clock = dialog.querySelector<HTMLElement>('#rig-duetClock')!;
   const focus = dialog.querySelectorAll<HTMLButtonElement>('[data-focus]');
   const stages: Stage[] = [];
-  const pair = [current, proposed];
+  const pair = [current.figure, proposed.figure];
+  const changes = dialog.querySelector<HTMLButtonElement>('[data-focus=changes]')!;
+  let generation = 0;
+  let result: Awaited<ReturnType<typeof compareDelivery>>['measurements'] | undefined;
   let frame = 0,
     started = 0;
   function draw(t: number) {
@@ -42,9 +47,38 @@ export async function compareTakes(
     frame = requestAnimationFrame(tick);
   }
   function view(key: string) {
+    generation++;
+    changes.disabled = false;
+    changes.textContent = '看变化处';
     for (const button of focus) button.setAttribute('aria-pressed', String(button.dataset.focus === key));
     stages.forEach((stage) => stage.focus(key));
     draw(slider.valueAsNumber);
+  }
+  async function locate() {
+    const key = ++generation;
+    changes.disabled = true;
+    changes.textContent = '正在对照…';
+    try {
+      result ??= (await compareDelivery(current, proposed, at)).measurements;
+      if (generation !== key || !dialog.open) return;
+      const detail = result.detail;
+      if (!detail) {
+        changes.textContent = '抽样未见差异';
+        return;
+      }
+      const { x, y, width: w, height: h } = detail.boxPx;
+      pause();
+      for (const button of focus) button.setAttribute('aria-pressed', String(button === changes));
+      stages.forEach((s) => s.focus({ x, y, w, h }));
+      draw(detail.ms);
+    } catch {
+      if (generation === key) changes.textContent = '暂时无法定位';
+    } finally {
+      if (generation === key) {
+        changes.disabled = false;
+        if (result?.detail) changes.textContent = '看变化处';
+      }
+    }
   }
   try {
     for (const [i, work] of pair.entries()) {
@@ -67,6 +101,9 @@ export async function compareTakes(
       draw(slider.valueAsNumber);
     };
     for (const button of focus) button.onclick = () => view(button.dataset.focus!);
+    changes.onclick = locate;
+    changes.disabled = false;
+    changes.textContent = '看变化处';
     play.onclick = toggle;
     view(closeUp ? 'face' : 'all');
     dialog.showModal();
@@ -74,6 +111,7 @@ export async function compareTakes(
     await new Promise<void>((done) => dialog.addEventListener('close', () => done(), { once: true }));
     return dialog.returnValue === 'keep';
   } finally {
+    generation++;
     pause();
     for (const s of stages) s.dispose();
     container.replaceChildren();

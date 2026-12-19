@@ -9,7 +9,7 @@ import { canvas } from './artwork';
 import { compareTakes } from './compare-takes';
 import { restPose } from './rig';
 import type { Active } from './project';
-import { Stage } from './stage';
+import { Stage, type Figure } from './stage';
 
 type Editor = {
   current: () => Active | undefined;
@@ -19,10 +19,18 @@ type Editor = {
   time: () => number;
   unavailable: () => boolean;
   apply: (work: Active) => void;
+  resume: (id: string) => Promise<void>;
   message: (error: unknown) => string;
   signal: AbortSignal;
 };
-type Proposal = { job: Production; base: Active; take: Active };
+type Proposal = {
+  job: Production;
+  base: Active;
+  take: Active;
+  skipped: Set<string>;
+  confirmed: Map<string, Figure>;
+  expanded?: boolean;
+};
 type Quote = { work: Active; models: Choices; request: string; source?: () => Promise<Blob>; at: number };
 type Session = {
   draft: string;
@@ -30,8 +38,9 @@ type Session = {
   progress: string;
   sending?: boolean;
   pause?: boolean;
-  checked?: boolean;
-  pending?: Production;
+  reading?: boolean;
+  unfinished?: string;
+  request?: string;
 };
 
 // Projects started from layered artwork may have no linked PNG. In this
@@ -55,8 +64,7 @@ async function reference(work: Active) {
 export function feedback(root: HTMLElement, editor: Editor) {
   const el = <T extends HTMLElement = HTMLElement>(name: string) => root.querySelector<T>('#rig-' + name)!;
   const button = (key: string) => el<HTMLButtonElement>(key);
-  const pane = el('feedback'),
-    input = el<HTMLTextAreaElement>('comment');
+  const input = el<HTMLTextAreaElement>('comment');
   const paint = el<HTMLInputElement>('allowPaint');
   const progress = el('turnProgress'),
     approve = button('approveChange');
@@ -97,10 +105,13 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const running = !!state?.sending;
     el('talkTab').classList.toggle('waiting', !!state && (running || ready));
     el('proposal').hidden = !ready;
+    el('pendingRequest').hidden = !running || ready;
+    el('pendingRequest').textContent = state?.request ?? '';
     el('composer').hidden = ready || running || !!quoted;
     el('turnQuote').hidden = !quoted;
     button('askForChange').disabled = !state?.draft.trim() || !!active;
     button('endTurn').hidden = !running;
+    button('resumeChange').hidden = !state?.unfinished || running;
     button('endTurn').disabled = !!state?.pause;
     if (ready) {
       const none = !checked().length;
@@ -109,6 +120,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   function list(work: Active, suggestion: Proposal) {
     const { job, base, take } = suggestion;
+    if (compared && compared.figure === work.figure) {
+      compared = work;
+      return;
+    }
     const receipt = job.current;
     el('lastRequest').textContent = receipt.intent;
     el('reply').textContent = receipt.result || '已保留上一步。请先查看动作。';
@@ -118,16 +133,28 @@ export function feedback(root: HTMLElement, editor: Editor) {
     items = propose(base, take, work).choices;
     const conflicts = items.filter((c) => c.conflict || c.blocked).length;
     el('changeTitle').textContent = conflicts ? conflicts + ' 处需要你决定' : '选择改动 · ' + items.length;
-    panel.open = !!conflicts;
+    panel.open = !!conflicts || !!suggestion.expanded;
+    panel.ontoggle = () => {
+      suggestion.expanded = panel.open;
+    };
     panel.hidden = items.length === 0;
     for (const c of items) {
       const row = document.createElement('label'),
         check = document.createElement('input');
       check.type = 'checkbox';
       check.value = c.id;
-      check.checked = !c.conflict && !c.blocked;
+      check.checked =
+        !c.blocked &&
+        !suggestion.skipped.has(c.id) &&
+        (!c.conflict || suggestion.confirmed.get(c.id) === work.figure);
       check.disabled = !!c.blocked;
-      check.onchange = controls;
+      check.onchange = () => {
+        if (check.checked) suggestion.skipped.delete(c.id);
+        else suggestion.skipped.add(c.id);
+        if (check.checked && c.conflict) suggestion.confirmed.set(c.id, work.figure);
+        else suggestion.confirmed.delete(c.id);
+        controls();
+      };
       const copy = document.createElement('span');
       copy.textContent = c.label;
       const detail = document.createElement('small');
@@ -197,20 +224,20 @@ export function feedback(root: HTMLElement, editor: Editor) {
     controls();
   }
   async function recover(work: Active, state: Session) {
-    if (state.checked || state.sending || state.suggestion) return;
-    state.checked = true;
+    if (state.reading || state.sending || state.suggestion) return;
+    state.reading = true;
     const s = await editor.scope();
     // A saved task remains a candidate when the app is closed or the
     // author changes projects during model execution. Reading costs nothing.
     for await (const { record } of listProductions(s)) {
       if (!isHere(state) || state.sending) {
-        state.checked = false;
         return;
       }
       if (!record || !belongsTo(work, record)) continue;
       const source = await Production.read(s, record.id, () => {});
+      if (!isHere(state) || state.sending || state.suggestion) return;
       if (!editor.source(work) && !record.editBase?.stageReference) editor.link(work, () => source.source());
-      if (considered(work, record)) continue;
+      if (considered(work, source.current)) return;
       await receive(state, source);
       return;
     }
@@ -225,8 +252,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
         if (isHere(state)) refresh();
       })
       .catch((error) => {
-        state.checked = false;
         report(state, editor.message(error), true);
+      })
+      .finally(() => {
+        state.reading = false;
       });
   }
   input.oninput = () => {
@@ -282,11 +311,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   async function receive(state: Session, job: Production) {
     const r = job.current;
+    state.unfinished = undefined;
     if (r.waiting || r.painting || r.status === 'working' || r.status === 'paused') {
       const pending = r.waiting || r.painting || r.status === 'working';
       report(state, pending ? '上一步结果待确认，未自动重发。请在制作记录核对。' : r.result, true);
-      state.draft ||= r.intent;
-      if (isHere(state)) input.value = state.draft;
+      state.unfinished = r.id;
+      return;
     }
     if (!r.editBase || !r.candidate || r.candidate.digest === r.editBase.digest) {
       if (r.status === 'review' || r.status === 'ready') report(state, r.result || '没有新的改动。');
@@ -294,7 +324,15 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
     const [base, take] = await Promise.all([job.editSource(), job.draft()]);
     if (!take) throw new Error('缺少这次修改的工程。');
-    state.suggestion = { base, take, job };
+    if (state.sending && active !== state) return;
+    const skip = editor.current()?.doc.view?.skipped;
+    state.suggestion = {
+      base,
+      take,
+      job,
+      skipped: new Set(skip?.digest === r.candidate.digest ? skip.ids : []),
+      confirmed: new Map(),
+    };
     if (r.status === 'review' || r.status === 'ready') report(state, '');
     if (isHere(state)) {
       compared = undefined;
@@ -303,15 +341,26 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
   }
   approve.onclick = () => void submit();
+  button('resumeChange').onclick = async () => {
+    const state = shown;
+    if (!state?.unfinished || state.sending) return;
+    try {
+      await editor.resume(state.unfinished);
+    } catch (error) {
+      report(state, editor.message(error), true);
+    }
+  };
   async function submit() {
     const q = quoted,
       state = shown;
     if (!state || !q || active || editor.unavailable()) return;
     approve.disabled = true;
     active = state;
+    state.unfinished = undefined;
     state.sending = true;
     state.pause = false;
     quoted = undefined;
+    state.request = q.request;
     report(state, '正在打开当前版本…');
     controls();
     let job: Production | undefined;
@@ -345,7 +394,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
         signal: editor.signal,
         pause: () => !!state.pause,
         progress: (value) => {
-          if (!state.pause) report(state, value);
+          if (state.pause) return;
+          report(state, value);
         },
       });
       await receive(state, job);
@@ -357,6 +407,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     } finally {
       active = undefined;
       state.sending = false;
+      state.request = undefined;
       if (!editor.signal.aborted) refresh();
     }
   }
@@ -400,13 +451,16 @@ export function feedback(root: HTMLElement, editor: Editor) {
       keep = button('keepChange');
     watch.disabled = keep.disabled = true;
     try {
+      await ensureCurrent(p, current);
       const next = await applyChoices(p.base, p.take, current, selection);
       if (next === current) throw new Error('这些修改已在当前工程中。');
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       const face = selection.some((id) =>
         /^motion\.(openEyes|gaze|blink|leftCorrection|mouth|singleOpening)/.test(id),
       );
-      if (preview && !(await compareTakes(dialog, current.figure, next.figure, face, editor.time()))) return;
+      if (preview && !(await compareTakes(dialog, current, next, face, editor.time()))) return;
+      if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
+      if (preview) await ensureCurrent(p, current);
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       const accepted = markAccepted(current, next, p.job.current, selection.length !== items.length);
       editor.apply(accepted);
@@ -422,5 +476,41 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   button('keepChange').onclick = () => void accept(false);
   button('watchChange').onclick = () => void accept(true);
-  return { open, refresh, close: () => dialog.close(), running: () => !!active };
+  async function ensureCurrent(p: Proposal, work: Active) {
+    const r = p.job.current;
+    const latest = await Production.read(await editor.scope(), r.id, () => {});
+    const now = latest.current;
+    if (
+      !belongsTo(work, now) ||
+      considered(work, now) ||
+      !['review', 'ready'].includes(now.status) ||
+      now.candidate?.digest !== r.candidate?.digest
+    ) {
+      if (session(work).suggestion === p) session(work).suggestion = undefined;
+      compared = undefined;
+      throw new Error('这份修改已经更新。请重新打开「一起改」查看最新结果。');
+    }
+  }
+  function skipped(work: Active) {
+    const p = session(work).suggestion;
+    if (!p?.skipped.size || !p.job.current.candidate) return;
+    return { digest: p.job.current.candidate.digest, ids: [...p.skipped] };
+  }
+  function returned(job: Production) {
+    const work = editor.current();
+    if (!work || !belongsTo(work, job.current)) return;
+    const state = session(work);
+    if (considered(work, job.current)) {
+      report(state, '已处理过这一版。可以继续说想改的地方。');
+      return;
+    }
+    if (state.suggestion?.job.current.candidate?.digest === job.current.candidate?.digest && state.suggestion)
+      return;
+    state.suggestion = undefined;
+    compared = undefined;
+    void receive(state, job)
+      .then(refresh)
+      .catch((error) => report(state, editor.message(error), true));
+  }
+  return { open, refresh, skipped, returned, close: () => dialog.close(), running: () => !!active };
 }

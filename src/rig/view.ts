@@ -185,6 +185,7 @@ export const layout = `
   </div>
   <section class="block" id="feedback" hidden>
     <div id="conversation"></div>
+    <p class="request" id="pendingRequest" hidden></p>
     <section id="proposal" hidden>
       <p class="request" id="lastRequest"></p>
       <p id="reply"></p>
@@ -200,6 +201,7 @@ export const layout = `
       </div>
     </section>
     <p id="turnProgress" role="status"></p>
+    <button id="resumeChange" hidden>查看上轮进度</button>
     <button id="endTurn" hidden>完成这步后暂停</button>
     <div id="composer">
       <label for="rig-comment">想改哪里？</label>
@@ -316,6 +318,7 @@ export const layout = `
         <button type="button" data-focus="all">全身</button>
         <button type="button" data-focus="face">面部</button>
         <button type="button" data-focus="chest">肩袖</button>
+        <button type="button" data-focus="changes">看变化处</button>
       </div>
       <button value="close" aria-label="关闭试放">关闭</button>
     </div>

@@ -4,6 +4,9 @@ const curves = {
   转头: ['turn'],
   注视: ['gaze'],
   眨眼: ['blink', 'blinkMs', 'closedAtRest', 'leftCorrection'],
+  睁眼: ['openEyes'],
+  发梢: ['hairFlow', 'drag'],
+  衣摆: ['clothFlow', 'drag'],
   摆臂: ['arm', 'leftInward', 'rightInward'],
   张口: ['mouth', 'singleOpening', 'reduceLipOverlap'],
 } as const satisfies Record<string, readonly (keyof Motion)[]>;
@@ -20,7 +23,7 @@ function requirements(intent: string) {
   for (const clause of intent.normalize('NFKC').split(/[,;。!?、\n]|\.(?!\d)/)) {
     const text = clause.replace(/\s+/g, '').toLowerCase();
     if (!text) continue;
-    const lock = /^请?锁定(转头|注视|眨眼|摆臂|张口)(?:曲线|轨道)$/.exec(text);
+    const lock = /^请?锁定(转头|注视|眨眼|睁眼|发梢|衣摆|摆臂|张口)(?:曲线|轨道)$/.exec(text);
     if (lock) {
       locks.add(lock[1] as Curve);
       continue;

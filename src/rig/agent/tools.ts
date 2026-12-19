@@ -16,6 +16,7 @@ import { makeRedraw } from '../redraw';
 import { addScenePiece } from '../backdrop';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes, maxFlexPins, unbound as needsBinding } from '../rig';
 import { takeChecks, tryDelivery } from './assessment';
+import { compareDelivery } from './take-comparison';
 import { LockedCurve } from './requirements';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
@@ -341,9 +342,20 @@ export function productionTools(
     const exposed: ExposedArea[] = [];
     const checks = takeChecks(work, job.reference(work, source), !!candidate?.fitted, exposed);
     const delivery = view === 'final' ? await tryDelivery(work, checks) : undefined;
+    let comparison: Awaited<ReturnType<typeof compareDelivery>> | undefined;
+    const base = job.current.editBase;
+    if (delivery && base && candidate?.digest !== base.digest) {
+      try {
+        comparison = await compareDelivery(await job.editSource(), work, base.at, delivery.bytes);
+      } catch (e) {
+        checks.blockers.push('无法对照修改前后的动画。' + (e instanceof Error ? e.message : ''));
+      }
+    }
     const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
-      view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times, delivery?.sheet) : undefined;
+      view === 'first' || view === 'final'
+        ? await reviewMotion(work, source, show, focus, times, delivery?.sheet, comparison?.sheet)
+        : undefined;
     const report = review ?? (detail ? motionDetails(work, source) : undefined);
     if (report && candidate)
       job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
@@ -355,7 +367,7 @@ export function productionTools(
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     if (view === 'final' && candidate) {
       lastCheck = { digest: candidate.digest, blockers: checks.blockers };
-      await job.checkDelivery(candidate, delivery?.measurements);
+      await job.checkDelivery(candidate, checks.blockers.length ? undefined : delivery?.measurements);
     }
     const gaps = inspectUnderlap(work.figure);
     job.repairable = gaps.length > 0;
@@ -366,6 +378,7 @@ export function productionTools(
         ...plots(work.figure),
         ...checks,
         delivery: delivery?.measurements,
+        comparison: comparison?.measurements,
         readyIssues: view === 'final' ? job.readyIssues() : undefined,
         exposed,
         repairableGaps: gaps,
@@ -521,7 +534,7 @@ export function productionTools(
                       : 'Use check_face on this version now. Preserve the last decision for finish_take.'
                     : !faceReviewed
                       ? 'Check the author request, make necessary edits then call check_face.'
-                      : 'Compare the contacts with the original. Fix visible problems or name them for review. Finish only if sound.'),
+                      : 'Finish if this round serves the request. Mention minor visible limits. Use review if essential work is still missing.'),
     };
     return {
       isError: result.error,
@@ -1911,7 +1924,7 @@ export function productionTools(
         minLength: 1,
         maxLength: 480,
         description:
-          'In Chinese, say what visibly changed and what was preserved in one or two brief sentences. Mention a real limitation or choice only if it matters.',
+          'In Chinese, say what visibly changed and what was preserved in one or two brief sentences. Mention a real limitation or choice only if it matters. Do not recite controls, parameter names or unrequested values.',
       }),
     }),
     execute: ({ verdict, summary: report }, api) =>

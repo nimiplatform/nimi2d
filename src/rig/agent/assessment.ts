@@ -36,8 +36,8 @@ export function takeChecks(
 export async function tryDelivery(work: Active, checks: TakeChecks) {
   if (checks.blockers.length) return;
   try {
-    const bytes = await exportGLB(work.figure);
-    return await deliveryPlayback(work.figure, new Uint8Array(bytes));
+    const bytes = new Uint8Array(await exportGLB(work.figure));
+    return { ...(await deliveryPlayback(work.figure, bytes)), bytes };
   } catch (error) {
     checks.blockers.push('独立动画未能通过播放检查。' + (error instanceof Error ? error.message : ''));
     return;
