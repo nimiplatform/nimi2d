@@ -172,6 +172,14 @@ test('a real foreground prop can be inspected before binding, but motion that un
   const revealed = p.figure();
   assert.match(revealed.issues.join(), /露出眼睛/);
   await assert.rejects(exportGLB(revealed), /露出眼睛/);
+  const local = (yaw: number) => p.figure([
+    ...p.edits,
+    { kind: 'motion', motion: { ...defaultMotion, turn: 0, yaw } },
+  ]);
+  assert.deepEqual(local(0).issues, []);
+  const turned = local(1);
+  assert.match(turned.issues.join(), /露出眼睛/);
+  await assert.rejects(exportGLB(turned), /露出眼睛/);
   const behind = p.figure([...p.edits, { kind: 'stack', layer: p.object.id, inFrontOf: 'p0' }]);
   assert.match(behind.issues.join(), /脸部前面/);
 });

@@ -570,6 +570,21 @@ async function candidate(): Promise<Active> {
   return { ...work, figure, page, original: figure, basis: figure.basis, textures: new Map() };
 }
 
+test('a local turn requires actual face geometry and zero yaw cannot spend a revision', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true);
+  job.draft = async () => work;
+  const before = job.current.candidate;
+  for (const yaw of [0, 0.6]) {
+    const result = await invoke(job, choice, yaw ? 2 : 1, 'direct_motion', { yaw, reason: '向右转脸' });
+    assert.equal(result.isError, true);
+    assert.match(JSON.stringify(result.output), yaw ? /单独转脸/ : /already have/);
+    assert.deepEqual(job.current.candidate, before);
+  }
+  assert.deepEqual(submits, []);
+});
+
 test('one correction is one revision, including after saving and reopening while undone', async () => {
   const work = await candidate();
   const next = await revise(work, [

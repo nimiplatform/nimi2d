@@ -262,6 +262,8 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
   // A recovered rim can span both cheeks. Project each point with the
   // face instead of rotating the whole frame around a single triangle.
   const parent = parts.find((p) => p.layer === face);
+  if (structure.motion.yaw && !parent?.joint.cheek)
+    issues.push('无法单独转脸，请检查脸部、眼睛和嘴唇的绑定，或将脸部朝向调回零。');
   if (parent && !parent.joint.follow) {
     for (const { layer, joint } of parts) {
       const original = structure.additions.get(layer.id);

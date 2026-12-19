@@ -1,5 +1,5 @@
 import { pixels } from './artwork';
-import { gazeTravel, restU, type Joint, type Layer } from './rig';
+import { center, gazeTravel, gridStep, restU, type Joint, type Layer } from './rig';
 import { eyelidOffsets } from './seam';
 
 type Surface = { layer: Layer; joint: Joint };
@@ -23,12 +23,63 @@ function lashLine(layer: Layer, joint: Joint, image: ImageData) {
   };
 }
 
+// A face layer often includes the throat or the top of a coat. Turn the
+// painted surface around the eyes and mouth, leaving the neckline still.
+function cheekProjection(parts: Surface[], head: Layer, image: ImageData, breadth: number) {
+  const eyes = parts.filter((p) => p.joint.role === 'white' || p.joint.role === 'eye');
+  const mouth = parts.find((p) => p.joint.role === 'lips');
+  if (!eyes.length || !mouth) return;
+  const mid = eyes.reduce((sum, p) => sum + center(p.layer)[1], 0) / eyes.length;
+  const lips = center(mouth.layer)[1];
+  if (lips <= mid || mid <= head.y || lips >= head.y + head.h) return;
+
+  // Keep both ends of any mesh cell crossing the silhouette fixed. The
+  // finer lash mesh can otherwise escape an interpolated cheek at a turn.
+  const { width: w, height: h, data } = image;
+  const step = gridStep(w, h, breadth);
+  const chinDepth = Math.min((lips - mid) * 2 / 3, head.y + head.h - lips);
+  const bands: [number, number][] = [];
+  for (let row = 0; row < h + step; row += step) {
+    let left = 0, right = w;
+    for (let y = Math.max(0, row - step); y < Math.min(h, row + step); y++) {
+      let a = 0, b = w;
+      while (a < w && data[4 * (y * w + a) + 3] < 128) a++;
+      while (b > a && data[4 * (y * w + b - 1) + 3] < 128) b--;
+      left = Math.max(left, a);
+      right = Math.min(right, b);
+    }
+    const column = (n: number) => head.x + head.w * restU(n * step / w, row / h, breadth);
+    bands.push([column(Math.ceil(left / step)), column(Math.floor(right / step))]);
+  }
+  if (!bands.some(([a, b]) => b > a)) return;
+  return (x: number, y: number, yaw: number) => {
+    const row = ((y - head.y) * h) / (head.h * step);
+    if (row < 0 || row >= h / step) return 0;
+    const i = Math.floor(row), t = row - i;
+    const left = bands[i][0] + (bands[i + 1][0] - bands[i][0]) * t;
+    const right = bands[i][1] + (bands[i + 1][1] - bands[i][1]) * t;
+    if (x <= left || x >= right) return 0;
+    const brow = (y - head.y) / (mid - head.y);
+    const chin = 1 + (lips - y) / chinDepth;
+    const v = Math.max(0, Math.min(1, brow, chin));
+    // Project the near and far sides together. With a peak travel of
+    // one eighth of the painted width, horizontal scale stays above 0.6.
+    const span = right - left;
+    const depth = Math.sin((Math.PI * (x - left)) / span);
+    return yaw * (span / 8) * depth * v * v * (3 - 2 * v);
+  };
+}
+
 // Measure the horizontal room beside the painted texels, including
 // transparent cuts inside the face. Padding in either layer is not skin.
 export function bindEyeSurfaces(parts: Surface[], head: Layer) {
   const parent = parts.find((p) => p.layer === head)!;
   const face = pixels(head.texture);
   const texel = head.w / face.width;
+  const cheek = parent.joint.follow || parent.joint.gain === 0
+    ? undefined
+    : cheekProjection(parts, head, face, parent.joint.width ?? 1);
+  if (cheek) for (const { joint } of parts) joint.cheek = cheek;
   for (const dir of [-1, 1]) {
     const eye = parts.filter(
       (p) => p.joint.dir === dir && ['eye', 'white', 'lash', 'blink'].includes(p.joint.role),

@@ -60,7 +60,7 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
-import { canTiltGaze, gazeStudy } from './agent/gaze-study';
+import { canTiltGaze, canYaw, gazeStudy } from './agent/gaze-study';
 import { authorIntent, requirementSummary } from './agent/requirements';
 import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
@@ -1661,6 +1661,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const first = !panel.childElementCount;
     const controls = [
       ['turn', '转头', -1],
+      ['yaw', '脸部朝向', -1],
       ['gaze', '左右视线', -1],
       ['gazeY', '上下视线', -1],
       ['openEyes', '睁眼幅度', 0],
@@ -1682,7 +1683,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const control = slider(
         panel,
         label,
-        motion[key] ?? (key === 'gazeY' ? 0 : 1),
+        motion[key] ?? (key === 'gazeY' || key === 'yaw' ? 0 : 1),
         min,
         key === 'blinkMs' ? 420 : key === 'hairFlow' || key === 'clothFlow' ? 1.5 : 1,
         key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
@@ -1692,7 +1693,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           const at =
             key === 'blink' || key === 'blinkMs' || key === 'leftCorrection' || key === 'openEyes'
               ? blinkReviewTime(next, key)
-              : key === 'gaze' || key === 'gazeY'
+              : key === 'gaze' || key === 'gazeY' || key === 'yaw'
                 ? gazeReviewTime(next)
                 : key === 'arm'
                   ? 1460
@@ -1705,6 +1706,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       );
       if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
       if (key === 'gazeY') control.parentElement!.hidden = !canTiltGaze(current.figure);
+      if (key === 'yaw') control.parentElement!.hidden = !canYaw(current.figure);
       if (key === 'blinkMs') {
         let pace = panel.querySelector<HTMLDetailsElement>('.blink-pace');
         if (!pace) {

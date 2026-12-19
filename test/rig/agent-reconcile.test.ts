@@ -47,16 +47,17 @@ const motion = (w: Active, changes: Partial<Motion>): Operation => ({
   motion: { ...w.figure.structure.motion, ...changes },
 });
 const draft = (w: Active) => ({ ...w, doc: { ...w.doc, id: crypto.randomUUID() } });
-async function drawing() {
+async function drawing(source = page) {
   const file = await start(Uint8Array.of(1, 2, 3), '放映员', 'psd');
-  const original = buildFigure(page, structure(page, []));
-  return revise({ ...file, page, original, figure: original, basis: original.basis, textures: new Map() }, [
+  const original = buildFigure(source, structure(source, []));
+  return revise({ ...file, page: source, original, figure: original, basis: original.basis, textures: new Map() }, [
     bind('p4', { role: 'stationary' }),
     bind('p2', { role: 'arm', gain: 0.8 }),
   ]);
 }
 async function reopen(w: Active): Promise<Active> {
   const file = await unpack(pack(w));
+  const page = w.original.page;
   const original = buildFigure(page, structure(page, [], matchBasis(page, file.basis)), file.basis);
   const figure = buildRevision(original, file.doc.past, w.textures);
   return { ...file, original, figure, page: figure.page, textures: w.textures };
@@ -147,6 +148,41 @@ test('a late change to eye direction protects the latest look and allows an inde
     assert.deepEqual(choices.filter((c) => c.conflict).map((c) => c.id), ['motion.' + Object.keys(theirs)[0]]);
     const next = await applyChoices(base, proposal, current, choices.filter((c) => !c.conflict).map((c) => c.id));
     assert.deepEqual(next.figure.structure.motion, { ...current.figure.structure.motion, hairFlow: 0.2 });
+  }
+});
+
+test('face direction can be accepted without the proposed gaze, then reopened, undone and replayed', async () => {
+  const base = await drawing({
+    ...page,
+    layers: [
+      ...page.layers,
+      layer('p5', 'eye_L_sclera', 96, 28, 9, 5),
+      layer('p6', 'eye_R_sclera', 75, 28, 9, 5),
+      layer('p7', 'mouth_closed', 84, 43, 12, 2),
+      layer('p8', 'mouth_open', 84, 43, 12, 5),
+    ],
+  });
+  const proposal = await reopen(await revise(draft(base), [motion(base, { yaw: 0.75, gaze: 0.25, hairFlow: 0.4 })]));
+  const current = await reopen(await revise(base, [motion(base, { gazeY: -0.35 })]));
+  const { choices } = propose(base, proposal, current);
+  assert.deepEqual(choices.filter((c) => c.conflict).map((c) => c.id).sort(), ['motion.gaze', 'motion.yaw']);
+  const face = choices.find((c) => c.id === 'motion.yaw')!;
+  assert.equal(face.label, '脸部朝向');
+  assert.equal(face.before, '0');
+  const next = await reopen(await applyChoices(base, proposal, current, [face.id]));
+  assert.deepEqual(next.figure.structure.motion, { ...current.figure.structure.motion, yaw: 0.75 });
+  assert.deepEqual(directionContext(next).at(-1)?.changes, { yaw: [0, 0.75] });
+  const at = (w: Active) => {
+    const { layer, joint, mesh } = w.figure.parts.find((p) => p.joint.role === 'face')!;
+    return poseMesh(mesh, layer, joint, sample(w.figure.structure.motion, 1460), 0);
+  };
+  assert.notDeepEqual(at(next), at(current));
+  const undo = await reopen({ ...next, doc: edit(next.doc, 'undo') });
+  assert.deepEqual(at(undo), at(current));
+  assert.deepEqual(at(await reopen({ ...undo, doc: edit(undo.doc, 'redo') })), at(next));
+  for (const change of [{ turn: -0.2 }, { gaze: 0.7 }, { centerGaze: 1 }]) {
+    const later = await revise(draft(current), [motion(current, change)]);
+    assert.equal(propose(current, later, next).choices[0].conflict, true);
   }
 });
 

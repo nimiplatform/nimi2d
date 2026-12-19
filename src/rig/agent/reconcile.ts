@@ -27,6 +27,7 @@ export type Choice = {
 
 const labels: Record<string, string> = {
   turn: '转头',
+  yaw: '脸部朝向',
   gaze: '左右视线',
   gazeY: '上下视线',
   centerGaze: '眼神回中',
@@ -270,8 +271,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       authored.some((op) => op.kind === 'motion' && (op.motion[key] ?? defaults[key]) !== original);
   };
   const conflict = (key: keyof Motion) => {
-    if (key === 'gaze' || key === 'centerGaze' || key === 'gazeY')
-      return touched('gaze') || touched('centerGaze') || touched('gazeY');
+    // A late rotation changes the look the artist just chose, even
+    // when the pupil path itself would be untouched.
+    if (key === 'turn') return touched('turn') || touched('yaw');
+    if (key === 'yaw' || key === 'gaze' || key === 'centerGaze' || key === 'gazeY')
+      return touched('yaw') || (key === 'yaw' && touched('turn')) ||
+        touched('gaze') || touched('centerGaze') || touched('gazeY');
     if (key === 'reduceLipOverlap' || key === 'preserveLipShape')
       return touched('reduceLipOverlap') || touched('preserveLipShape');
     return touched(key);

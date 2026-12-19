@@ -58,7 +58,7 @@ import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
-import { canTiltGaze, gazeComparison, gazeStudy } from './gaze-study';
+import { canTiltGaze, canYaw, gazeComparison, gazeStudy } from './gaze-study';
 import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { eyeEvidence } from './eye-evidence';
@@ -394,6 +394,7 @@ export function plots(figure: Active['figure']) {
       ),
     ),
     motion: motionValues(figure.structure.motion),
+    canYaw: canYaw(figure),
     blinkTiming: blinkTiming(figure.structure.motion),
     breeze: figure.parts.flatMap(({ layer, joint }) =>
       joint.breeze ? [{ layer: layer.id, ...joint.breeze, ...joint.breezeReview }] : [],
@@ -1127,12 +1128,12 @@ export function productionTools(
     name: 'inspect_gaze',
     replay: 'safe',
     description:
-      'Compare whole-face gaze trials at the same head angle, source eyes, iris selection, current turn and return. Use inspect_portrait for coordinates before marking eyes again.',
+      'Compare whole-face gaze trials at the same head angle, then local face turns with the current gaze. Check the source, current turn and return. Use inspect_portrait for coordinates before marking eyes again.',
     parameters: obj({ reason }),
     execute: ({ reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
-        const study = gazeStudy(work, source);
+        const study = gazeStudy(work, source, true);
         const sample = new Uint8Array(await (await encodePNG(gazeComparison(study))).arrayBuffer());
         job.faceInView = false;
         show?.(sample, '眼神对照');
@@ -1642,7 +1643,16 @@ export function productionTools(
     description:
       'Change only the listed animation controls. Preserve the original intent and unrequested timing. The result shows the complete new clip.',
     parameters: obj({
-      turn: opt(signed),
+      turn: opt(num({
+        minimum: -1,
+        maximum: 1,
+        description: 'Turn with the upper body, hands and hair swing. Keep unchanged for local face turns.',
+      })),
+      yaw: opt(num({
+        minimum: -1,
+        maximum: 1,
+        description: 'Local face turn when canYaw is true. Negative faces screen left, positive right. Zero keeps the existing turn alone. Compare inspect_gaze trials before changing an approved look.',
+      })),
       gaze: opt(signed),
       gazeY: opt(num({
         minimum: -1,
@@ -1723,7 +1733,9 @@ export function productionTools(
         const motion = { ...w.figure.structure.motion, ...patch };
         const valid = motionSpec.safeParse(motion);
         if (!valid.success) throw new ToolProblem(valid.error.issues[0].message);
-        if (JSON.stringify(motion) === JSON.stringify(w.figure.structure.motion))
+        if (patch.yaw && !canYaw(w.figure))
+          throw new ToolProblem('目前无法单独转脸。请检查脸部、眼睛和嘴唇的绑定，保留现有动作。');
+        if (JSON.stringify(motionValues(motion)) === JSON.stringify(motionValues(w.figure.structure.motion)))
           throw new ToolProblem('These controls already have these values. Use check_face or finish_take.');
         const next = await revise(w, [{ kind: 'motion', motion }]);
         if (patch.gazeY && !canTiltGaze(next.figure))

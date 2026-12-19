@@ -45,6 +45,9 @@ test('unresolved locks require the artist while a captured local curve permits i
   assert.ok(readyIssues('锁定画面左侧衣袖', defaultMotion, { motion: defaultMotion }).length);
   assert.equal(changedLock(brief, defaultMotion, { ...defaultMotion, turn: 1, gaze: -1 }), undefined);
   assert.ok(changedLock(brief, defaultMotion, { ...defaultMotion, arm: 0.9 }));
+  assert.ok(changedLock('锁定转头曲线', defaultMotion, { ...defaultMotion, yaw: 0.4 }));
+  assert.ok(changedLock('锁定转头轨道', { ...defaultMotion, yaw: -0.4 }, defaultMotion));
+  assert.equal(changedLock('锁定转头曲线', defaultMotion, { ...defaultMotion, yaw: 0 }), undefined);
   assert.ok(changedLock('锁定眨眼曲线', defaultMotion, { ...defaultMotion, blinkMs: 240 }));
   assert.ok(changedLock('锁定注视曲线', defaultMotion, { ...defaultMotion, centerGaze: 1 }));
   assert.ok(changedLock('锁定注视曲线', defaultMotion, { ...defaultMotion, gazeY: -0.5 }));

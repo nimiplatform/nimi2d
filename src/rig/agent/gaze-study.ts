@@ -156,7 +156,11 @@ export function canTiltGaze(figure: Figure) {
   return eyes.length > 0 && eyes.every(p => p.joint.verticalReach);
 }
 
-export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
+export function canYaw(figure: Figure) {
+  return figure.parts.some((p) => p.joint.role === 'face' && p.joint.cheek);
+}
+
+export function gazeStudy(work: Active, source?: HTMLCanvasElement, compareYaw = false) {
   const { figure } = work;
   const {
     page,
@@ -180,7 +184,7 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
   const surface = canvas(1, 1);
   const stage = new Stage(surface);
   const resolution = Math.ceil(3 * width * Math.max(page.w / page.h, page.h / page.w));
-  const portraits: { name: string; image: HTMLCanvasElement; setting: { centerGaze: number; gaze: number; gazeY: number } }[] = [];
+  const portraits: { name: string; image: HTMLCanvasElement; setting: { centerGaze: number; gaze: number; gazeY: number; yaw?: number } }[] = [];
   try {
     stage.load(figure, resolution);
     for (const [index, { mask, reference, current, measurement }] of studies.entries()) {
@@ -231,26 +235,30 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
       g.fillText(movement, col(0) + 96, y + height + 25);
       g.fillText('可见面积约  ' + visiblePx2.join(' → ') + ' px²', col(3), y + height + 25);
     }
-    // Keep the pose, camera and other features fixed. The face gives the
+    // Keep one camera for all trials. The face gives the
     // two eyes context that a pair of independently centred crops cannot.
     const face = figure.parts.find((p) => p.joint.role === 'face')?.layer;
     if (face) {
       const a = studies[0].anchor, b = studies.at(-1)!.anchor;
       const left = a.x - a.w / 2, right = b.x + b.w / 2;
-      const span = Math.min(1.12 * Math.max(face.w, face.h), (right - left) * (studies.length === 1 ? 5 : 2.4));
-      const mid = (left + right) / 2;
+      const turn = compareYaw && canYaw(figure);
+      const span = turn
+        ? 1.36 * face.w
+        : Math.min(1.12 * Math.max(face.w, face.h), (right - left) * (studies.length === 1 ? 5 : 2.4));
+      const mid = turn ? face.x + face.w / 2 : (left + right) / 2;
       const eyeY = (a.y + b.y) / 2;
       const box = { x: mid - span / 2, y: eyeY - span * 0.43, w: span, h: span };
-      const capture = (name: string, centerGaze: number, gaze: number, gazeY = motion.gazeY ?? 0) => {
+      const capture = (name: string, centerGaze: number, gaze: number, gazeY = motion.gazeY ?? 0, yaw?: number) => {
         const image = canvas(360, 360);
         stage.focus(box);
-        stage.draw({ ...pose, centerGaze, gaze, gazeY });
+        const at = yaw === undefined ? pose : sample({ ...motion, yaw }, atMs);
+        stage.draw({ ...at, centerGaze, gaze, gazeY });
         if (surface.getContext('webgl2')?.isContextLost()) throw new Error('眼神试放中断。');
         const { view } = stage;
         const sx = surface.width / (view.span * page.w), sy = surface.height / (view.span * page.h);
         image.getContext('2d')!.drawImage(surface, (box.x - view.x * page.w) * sx, (box.y - view.y * page.h) * sy,
           span * sx, span * sy, 0, 0, image.width, image.height);
-        portraits.push({ name, image, setting: { centerGaze, gaze, gazeY } });
+        portraits.push({ name, image, setting: { centerGaze, gaze, gazeY, ...(yaw !== undefined && { yaw }) } });
       };
       capture('当前', motion.centerGaze ?? 0, motion.gaze);
       const trial = (centerGaze: number) => {
@@ -268,11 +276,16 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
       capture('居中', center, 0);
       capture('偏右', center, 0.65);
       const aim = motion.centerGaze ?? 0;
-      if (canTiltGaze(figure)) {
-        stage.load(figure, resolution);
+      const tilt = canTiltGaze(figure);
+      if (turn || tilt) stage.load(figure, resolution);
+      if (tilt) {
         capture('抬眼', aim, motion.gaze, -0.5);
         capture('垂眼', aim, motion.gaze, 0.5);
         if (motion.gazeY) capture('还原高度', aim, motion.gaze, 0);
+      }
+      if (turn) {
+        capture('脸朝左', aim, motion.gaze, motion.gazeY, -0.65);
+        capture('脸朝右', aim, motion.gaze, motion.gazeY, 0.65);
       }
     }
   } finally {

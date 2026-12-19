@@ -119,6 +119,7 @@ const stain = z.object({
 const flow = z.number().min(0).max(1.5);
 const motionFields = z.strictObject({
   turn: z.number().min(-1).max(1),
+  yaw: z.number().min(-1).max(1).optional(),
   gaze: z.number().min(-1).max(1),
   gazeY: z.number().min(-1).max(1).optional(),
   centerGaze: value.optional(),
@@ -396,6 +397,7 @@ export function sample(m: Motion, ms: number): Pose {
       ? { timeMs: ms, swingDrive: { turn: m.drag * m.turn, lift: m.drag * m.arm } }
       : {}),
     turn: m.turn * head,
+    ...(m.yaw && head ? { yaw: m.yaw * head } : {}),
     gaze: m.gaze * looking,
     ...(m.gazeY && looking ? { gazeY: m.gazeY * looking } : {}),
     ...(m.centerGaze && looking ? { centerGaze: m.centerGaze * looking } : {}),
@@ -777,6 +779,7 @@ export function skeleton(page: Page, structure: Structure) {
 }
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   projectedFace?: Joint;
+  cheek?: (x: number, y: number, yaw: number) => number;
   held?: (pose: Pose) => Float32Array;
   gripReview?: GripReview;
   flexReview?: { separationPx: number; travelPx: number; issue?: string };
@@ -1210,6 +1213,7 @@ export function poseMesh(
       axis = px;
     }
     if (isHead) {
+      if (pose.yaw && gain && j.cheek) x += j.cheek(x, y, pose.yaw);
       const u = (x - headX) / head.w;
       const projection = Math.max(0, 1 - curvature * u * u);
       const depth = role === 'hair' ? 0.045 : role === 'face' || j.jaw ? skinDepth : featureDepth;

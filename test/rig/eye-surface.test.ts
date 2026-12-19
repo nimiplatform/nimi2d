@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pixels } from '../../src/rig/artwork';
 import { bindEyeSurfaces } from '../../src/rig/eye-surface';
-import { neutral, poseMesh, skeleton, structure, type Page, type Pose } from '../../src/rig/rig';
+import { defaultMotion, motion, sample, neutral, poseMesh, skeleton, structure, type Page, type Pose } from '../../src/rig/rig';
 import { rasterize } from '../../src/rig/seam';
 import { buildFigure, type Figure } from '../../src/rig/stage';
 
@@ -10,7 +10,7 @@ type Part = Figure['parts'][number];
 
 // The silhouette is inside the face texture, and the lash has padding
 // beyond that silhouette. A bounding-box test would miss both details.
-function portrait(mirrored = false, faceGain = 1) {
+function portrait(mirrored = false, faceGain = 1, complete = false) {
   const page: Page = { w: 200, h: 128, layers: [], warnings: [] };
   function add(
     name: string,
@@ -54,6 +54,14 @@ function portrait(mirrored = false, faceGain = 1) {
   );
   add('eye_R_sclera', 61, 48, 20, 9);
   add('eye_R_closed', 61, 51, 20, 3);
+  if (complete) {
+    add('mouth_closed', 93, 79, 22, 4);
+    add('mouth_open', 93, 78, 22, 10);
+    add('body', 37, 98, 100, 28);
+    add('collar', 51, 99, 50, 23);
+    add('arm_L', 141, 97, 10, 31);
+    add('hair', 46, 8, 92, 55);
+  }
   const settings = structure(page, [
     { kind: 'bind', layer: 'p0', settings: { role: 'face', gain: faceGain } },
   ]);
@@ -151,5 +159,46 @@ test('the iris still travels across the clipped aperture; gaze cannot pull a ful
       right = draw(eye, look(-1));
     const xs = eye.mesh.rest.flatMap((x, i) => (i % 2 === 0 && x === 153 ? [left[i] - right[i]] : []));
     assert.ok(xs.length > 0 && xs.every((difference) => difference > pupil.w / 2));
+  }
+});
+
+
+test('local yaw moves features relative to the cheeks without dragging the neck or shoulders', () => {
+  assert.throws(() => motion.parse({ ...defaultMotion, yaw: 1.1 }));
+  for (const mirrored of [true, false]) {
+    const { parts } = portrait(mirrored, 1, true);
+    for (const turn of [0, -1, 1]) {
+      const prior = { ...defaultMotion, turn };
+      const next = { ...prior, yaw: mirrored ? -1 : 1 };
+      for (const ms of [0, 470, 950, 1460, 2120, 3200]) {
+        const old = sample(prior, ms), pose = sample(next, ms);
+        assert.deepEqual(old, sample({ ...prior, yaw: 0 }, ms));
+        for (const part of parts) {
+          const actual = draw(part, pose);
+          const original = draw(part, old);
+          if (ms === 0 || ms === 3200 || ['arm', 'body', 'collar'].includes(part.joint.role))
+            assert.deepEqual(actual, original);
+          if (part.joint.role === 'face')
+            for (let i = 0; i < actual.length; i += 2)
+              if (part.mesh.rest[i + 1] >= 112) assert.equal(actual[i], original[i]);
+          if (ms === 1460 && (part.joint.role === 'white' || part.joint.role === 'hair'))
+            assert.ok(actual.some((x, i) => !(i % 2) && (x - original[i]) * next.yaw > 2));
+        }
+      }
+    }
+  }
+});
+
+test('local projection keeps the far lash and closed ink on the painted cheek', () => {
+  for (const mirrored of [true, false]) {
+    const { parts } = portrait(mirrored, 1, true);
+    for (const turn of [0, -1, 1])
+      for (const yaw of [1, -1])
+        for (const blink of [0, 0.45, 0.85, 1]) {
+          const { counts, outside } = footprint(parts, { ...neutral, yaw, turn, blink });
+          assert.equal(outside, 0, JSON.stringify({ mirrored, yaw, turn, blink }));
+          if (!blink) assert.ok(counts[1] > 0 && counts[2] > 0 && !counts[3]);
+          if (blink === 1) assert.ok(!counts[1] && !counts[2] && counts[3] > 0);
+        }
   }
 });
