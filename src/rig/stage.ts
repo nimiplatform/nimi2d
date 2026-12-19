@@ -638,7 +638,7 @@ export function bakePart(part: Pick<Part, 'mesh' | 'layer' | 'joint'>, motion: S
   const at = (ms: number) =>
     poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
   const times = poseTimes(motion);
-  if (motion.reduceLipOverlap && (part.joint.role === 'mouth' || part.joint.role === 'lips')) {
+  if (motion.reduceLipOverlap && !part.joint.jaw && (part.joint.role === 'mouth' || part.joint.role === 'lips')) {
     for (const key of lipTransitionKeys(motion)) if (!times.includes(key)) times.push(key);
     times.sort((a, b) => a - b);
   }

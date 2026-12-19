@@ -9,7 +9,7 @@ import {
   type Layer,
   type Redraw,
 } from '../../src/rig/rig';
-import { bakeSurface, buildFigure } from '../../src/rig/stage';
+import { bakePart, bakeSurface, buildFigure } from '../../src/rig/stage';
 import { rasterize } from '../../src/rig/seam';
 import { refillFace, restoreLipInk } from '../../src/rig/agent/portrait';
 import type { Active } from '../../src/rig/project';
@@ -496,7 +496,14 @@ function closedFace(line = false): Layer {
 test('a closed painted lip keeps its original thickness and corners through a partial opening', () => {
   const face = closedFace();
   const pieces = mouthLayers(face.texture, smile, { face });
-  const { at } = movingJaw(face, pieces);
+  const { at, mobile, fig } = movingJaw(face, pieces);
+  for (const part of mobile) {
+    const motion = fig.structure.motion;
+    assert.deepEqual(
+      bakePart(part, { ...motion, reduceLipOverlap: true }),
+      bakePart(part, { ...motion, reduceLipOverlap: false }),
+    );
+  }
   const read = (mouth: number) => {
     const data = at(mouth);
     return (x: number, y: number) => data[4 * (y * 96 + x)];

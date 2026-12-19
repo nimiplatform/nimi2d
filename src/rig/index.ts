@@ -1384,7 +1384,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         heading.textContent = '身体与跟随';
         panel.append(heading);
       }
-      slider(
+      const control = slider(
         panel,
         label,
         motion[key],
@@ -1408,6 +1408,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           if (!playing && !trial && !input('original').checked) draw({ ...motion, [key]: n });
         },
       );
+      if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
       if (key === 'mouth') {
         let check = panel.querySelector<HTMLInputElement>('input[type="checkbox"]');
         if (!check) {
@@ -1418,6 +1419,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           option.append(check, ' 轻微张口时避免双唇线');
           panel.append(option);
         }
+        // An articulated jaw moves the original lower lip. There is no
+        // second replacement stroke for this switch to suppress.
+        check.parentElement!.hidden = current.figure.structure.jaw.size > 0;
         check.checked = !!motion.reduceLipOverlap;
         check.onchange = () => {
           commit({ kind: 'motion', motion: { ...motion, reduceLipOverlap: check.checked } });

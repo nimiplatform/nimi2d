@@ -252,6 +252,7 @@ export function plots(figure: Active['figure']) {
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
     motion: figure.structure.motion,
+    articulatedJaw: !!figure.structure.jaw.size,
     armControlTravelPx: armResponse(figure),
   };
 }
@@ -995,14 +996,23 @@ export function productionTools(
       leftInward: opt(unit),
       rightInward: opt(unit),
       drag: opt(unit),
-      reduceLipOverlap: opt(bool()),
-      leftCorrection: opt(signed),
+      reduceLipOverlap: opt(
+        bool({ description: 'For replacement mouth layers only. Omit for an articulated jaw.' }),
+      ),
+      leftCorrection: opt(num({ minimum: -1, maximum: 1, description: 'Omit if the left eye is covered.' })),
       reason,
     }),
     execute: ({ reason, ...patch }, api) =>
       act(api.taskId, reason, async () => {
         if (!Object.keys(patch).length) throw new ToolProblem('未指定要调整的动作。');
         const w = await current();
+        if (patch.reduceLipOverlap !== undefined && w.figure.structure.jaw.size)
+          throw new ToolProblem('下颌已经带动原来的下唇，不能再叠加替换唇线。请直接调张口幅度。');
+        if (
+          patch.leftCorrection !== undefined &&
+          w.figure.parts.some((p) => p.joint.role === 'face' && p.joint.coveredEye?.side === 'left')
+        )
+          throw new ToolProblem('左眼已被遮挡，不能检查左眼补偿效果。请保留该项。');
         const motion = { ...w.figure.structure.motion, ...patch };
         if (JSON.stringify(motion) === JSON.stringify(w.figure.structure.motion))
           throw new ToolProblem('These controls already have these values. Use check_face or finish_take.');
