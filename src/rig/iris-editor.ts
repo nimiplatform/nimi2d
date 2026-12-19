@@ -1,4 +1,5 @@
 import { faceOf, featureEdits, SelectionProblem } from './agent/portrait';
+import { recutEye } from './agent/recut-eye';
 import { canvas } from './artwork';
 import { irisPreview, reviewIrises, type IrisReview } from './iris-review';
 import { paintedEye, revise, type Active } from './project';
@@ -67,7 +68,12 @@ export async function chooseIris(
   const compare = at<HTMLButtonElement>('irisCompare');
   const status = at('irisMessage');
   const box = eye.layer;
-  const side = eye.joint.dir > 0 ? 'viewerRightIris' : 'viewerLeftIris';
+  const side = eye.joint.dir > 0 ? 'viewerRight' : 'viewerLeft';
+  const whole = at<HTMLButtonElement>('wholeEye');
+  const pupil = at<HTMLButtonElement>('irisOnly');
+  const reset = at<HTMLButtonElement>('irisReset');
+  const fromStudy = paintedEye(work, eye.layer.id);
+  at('irisTools').hidden = fromStudy || !!work.figure.structure.motion.closedAtRest;
   const frame = {
     x: box.x - box.w * 0.25,
     y: box.y - box.h * 0.5,
@@ -86,12 +92,22 @@ export async function chooseIris(
   consent.append(acknowledge, ' 我已核对调色范围');
   const bounds = eye.lens!.find((p) => p.joint.role === 'iris')!.layer;
   let selection: Box = bounds;
+  let full = false,
+    opening: Box | undefined;
   let start: Point | undefined, candidate: Active | undefined, review: IrisReview | undefined;
   let revision = 0;
 
   function mark() {
     ctx.clearRect(frame.x, frame.y, frame.w, frame.h);
     ctx.drawImage(source, 0, 0, work.page.w, work.page.h);
+    if (opening && !full) {
+      ctx.save();
+      ctx.strokeStyle = '#ffe2a6';
+      ctx.lineWidth = (3 * frame.w) / input.width;
+      ctx.setLineDash([7, 4].map((n) => (n * frame.w) / input.width));
+      ctx.strokeRect(opening.x, opening.y, opening.w, opening.h);
+      ctx.restore();
+    }
     const { x, y, w, h } = selection;
     for (const [color, width] of [
       ['#20282f', 6],
@@ -134,18 +150,28 @@ export async function chooseIris(
     preview();
   }
   async function propose() {
+    if (full) opening = irisPixels(selection);
     change('正在核对虹膜与眼白…');
     const token = revision;
     try {
-      const edits = await featureEdits(work, source, { [side]: irisPixels(selection) });
-      const next = await revise(work, edits);
+      const next = opening
+        ? await recutEye(work, source, side, opening, full ? undefined : irisPixels(selection))
+        : await revise(work, await featureEdits(work, source, { [side + 'Iris']: irisPixels(selection) }));
       if (revision !== token || !dialog.open) return;
       review = reviewIrises(work.figure, next.figure).find((p) => p.id === box.id);
-      if (!review) throw new SelectionProblem('虹膜分层没有变化。');
+      if (!opening && !review) throw new SelectionProblem('虹膜分层没有变化。');
       candidate = next;
-      if (review.gazeChanged && slider.valueAsNumber === 0)
+      if (review?.gazeChanged && slider.valueAsNumber === 0)
         slider.value = String(work.figure.structure.motion.gaze || 1);
       if (!preview()) return;
+      if (opening) {
+        status.textContent = full
+          ? '已重选这只眼睛和睫缘。需要细调瞳仁时，切回「虹膜」继续框选。'
+          : '将一起采用新眼睑和虹膜。请拖动滑杆核对眼神。';
+        compare.disabled = confirm.disabled = false;
+        return;
+      }
+      if (!review) return;
       const hint = review.layerOnly
         ? '只改变分层，眼神保持原样。'
         : review.gazeChanged
@@ -165,7 +191,9 @@ export async function chooseIris(
       status.textContent =
         e instanceof SelectionProblem && !e.message.startsWith('viewer')
           ? e.message
-          : '请框住完整的虹膜，避开眼白、眼角和眉毛。';
+          : full
+            ? '请框住整只眼睛和睫缘，避开眉毛。'
+            : '请框住完整的虹膜，避开眼白、眼角和眉毛。';
     }
   }
   function point(e: PointerEvent): Point {
@@ -188,6 +216,44 @@ export async function chooseIris(
   }
   const events = new AbortController();
   const options = { signal: events.signal };
+  function selectPart(entire: boolean) {
+    full = entire;
+    start = undefined;
+    selection = full ? (opening ?? box) : bounds;
+    pupil.setAttribute('aria-pressed', String(!full));
+    whole.setAttribute('aria-pressed', String(full));
+    const part = full ? '整眼' : '虹膜';
+    input.setAttribute('aria-label', '框选' + origin + '中的' + part);
+    change(
+      full
+        ? '框住这只眼睛和睫缘，避开眉毛。只重选这一侧。'
+        : opening
+          ? '在虚线框里选虹膜。点「还原选区」可撤回这次整眼重选。'
+          : '框线标出了当前会移动的部分。请在睁眼图上拖框选中虹膜。',
+    );
+  }
+  pupil.addEventListener(
+    'click',
+    () => {
+      if (full) selectPart(false);
+    },
+    options,
+  );
+  whole.addEventListener(
+    'click',
+    () => {
+      if (!full) selectPart(true);
+    },
+    options,
+  );
+  reset.addEventListener(
+    'click',
+    () => {
+      opening = undefined;
+      selectPart(false);
+    },
+    options,
+  );
   input.addEventListener(
     'pointerdown',
     (e) => {
@@ -215,7 +281,7 @@ export async function chooseIris(
     () => {
       if (!start) return;
       start = undefined;
-      selection = bounds;
+      selection = full ? (opening ?? box) : bounds;
       change('已取消框选。');
     },
     options,
@@ -261,11 +327,10 @@ export async function chooseIris(
     options,
   );
   at('irisTitle').textContent = '校准角色的' + (eye.joint.dir > 0 ? '左眼' : '右眼') + ' · ' + origin;
-  input.setAttribute('aria-label', '框选' + origin + '中的虹膜');
   dialog.returnValue = '';
   try {
     dialog.showModal();
-    change('框线标出了当前会移动的部分。请在睁眼图上拖框选中虹膜。');
+    selectPart(false);
     await new Promise<void>((resolve) => dialog.addEventListener('close', () => resolve(), { once: true }));
     if (dialog.returnValue === 'apply' && !confirm.disabled && (!review?.shadeChanged || acknowledge.checked))
       return candidate;

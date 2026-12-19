@@ -678,8 +678,9 @@ export function refillFace(
   repaired = original,
   displayed = layer.texture,
   closedAtRest = false,
+  writable?: Uint8ClampedArray,
 ) {
-  const jaw = parts.find((p) => p.jaw && classify(p.name) === 'lips');
+  const jaw = !writable && parts.find((p) => p.jaw && classify(p.name) === 'lips');
   if (
     !previous.length &&
     !jaw &&
@@ -718,6 +719,10 @@ export function refillFace(
     }
   }
   for (let i = 0; i < actual.length; i += 4) {
+    if (writable && !writable[i + 3]) {
+      corrected.data.set(actual.subarray(i, i + 4), i);
+      continue;
+    }
     if (diff(actual, painted, i) && diff(corrected.data, prior, i))
       throw new SelectionProblem('眼口选区与已调整的脸部颜色重叠，请作者检查。');
     if (!diff(prior, actual, i)) continue;
@@ -801,6 +806,7 @@ export async function featureEdits(
   work: Active,
   source: HTMLCanvasElement,
   hints: Marks | Irises,
+  recut?: { side: 'viewerLeft' | 'viewerRight'; eye: Box; layers: ReadonlySet<string> },
 ): Promise<Redraw[]> {
   const { layer, crop, plate } = portraitInput(work, source);
   const binding = work.figure.structure.bindings;
@@ -821,7 +827,7 @@ export async function featureEdits(
   const gap = 'mouth' in hints && hints.mouthGap ? gapPoint(crop, hints.mouthGap) : undefined;
   const correcting = extracted.size > 0 && (hints.viewerLeftIris || hints.viewerRightIris || gap);
   const full = !correcting && 'viewerLeft' in hints ? hints : undefined;
-  if (!full && !correcting) throw new SelectionProblem('请先分别框选完整的眼睛和嘴唇。');
+  if (!full && !correcting && !recut) throw new SelectionProblem('请先分别框选完整的眼睛和嘴唇。');
   const lip = (full || gap) && 'mouth' in hints && featureBox(crop, hints.mouth);
   if (gap && lip && !full && previous.some((p) => classify(p.name) === 'white' && lip.y < p.y + p.h))
     throw new SelectionProblem('口部选区覆盖原有眼部，请重新框选嘴唇。');
@@ -837,13 +843,15 @@ export async function featureEdits(
     ['viewerLeft', 'R', hints.viewerLeftIris],
     ['viewerRight', 'L', hints.viewerRightIris],
   ] as const) {
-    if (hidden === name) continue;
-    if (!full && !hint) continue;
+    if (hidden === name || (recut ? recut.side !== name : !full && !hint)) continue;
     try {
       const placement = Array.isArray(hint) ? featureBox(crop, hint) : hint;
+      const box = full ? featureBox(crop, full[name]) : recut?.eye;
       let cut: Piece[];
-      if (full) {
-        cut = eyeLayers(plate, featureBox(crop, full[name]), side, placement);
+      if (box) {
+        // A recut first needs an independently supported opening. Calibrate
+        // on that new aperture, never on the eyelid mask being replaced.
+        cut = eyeLayers(plate, box, side, recut ? undefined : placement);
         const [white] = cut;
         if (
           layer.x === original.x &&
@@ -863,6 +871,11 @@ export async function featureEdits(
           );
           cut = completeSclera(plate, cut, samples);
         }
+        if (recut && placement) {
+          const [opening] = assertEyeOwnership(work, cut);
+          const lids = cut.filter((p) => ['lash', 'blink'].includes(classify(p.name)));
+          cut = [...irisLayers(plate, opening, placement, side), ...lids];
+        }
       } else if (placement) {
         // The last eye and lip boxes may be stale. Use only the original
         // aperture on this side and keep the face, lids and lips intact.
@@ -879,6 +892,7 @@ export async function featureEdits(
         (error instanceof Error && /^(无法分清|需要完整)/.test(error.message))
       ))
         throw error;
+      if (recut) throw new SelectionProblem(error.message);
       const iris = error instanceof EyeSelectionIssue ? error.target === 'iris' : !!hint;
       if (full && hint && error instanceof EyeSelectionIssue && error.maxWidth)
         irisLimit = {
@@ -913,24 +927,56 @@ export async function featureEdits(
     if (!parts.some((p) => p.name === prev.name))
       throw new SelectionProblem('新选区没有保留原有眼部高光，请检查对应的眼角和瞳孔。');
   }
-  if (full || gap) {
-    const next = full
-      ? parts
-      : [
-          ...previous.filter((p) => !['mouth', 'lips'].includes(classify(p.name))),
-          ...parts.filter((p) => p.jaw),
-        ];
+  if (full || gap || recut) {
+    let next = parts;
+    if (gap && !full)
+      next = [
+        ...previous.filter((p) => !['mouth', 'lips'].includes(classify(p.name))),
+        ...parts.filter((p) => p.jaw),
+      ];
     const displayed = work.figure.parts.find((p) => p.layer.id === layer.id)?.map;
-    const base = refillFace(layer, original, previous, next, repaired, displayed);
+    // Fill depth depends on the whole face. Reproduce it, then commit
+    // only under the old and new ink of the chosen open eye.
+    let writable: Uint8ClampedArray | undefined;
+    if (recut) {
+      next = [...previous.filter((p) => !recut.layers.has(p.id)), ...parts];
+      const mask = canvas(layer.texture.width, layer.texture.height);
+      const ctx = mask.getContext('2d')!;
+      ctx.scale(mask.width / layer.w, mask.height / layer.h);
+      const prior = previous.filter((p) => recut.layers.has(p.id));
+      for (const p of [...prior, ...parts])
+        if (classify(p.name) !== 'blink') ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
+      writable = pixels(mask).data;
+    }
+    const base = refillFace(layer, original, previous, next, repaired, displayed, false, writable);
     const settings = binding.get(layer.id)!;
-    edits.push(
-      await makeRedraw(base, layer, cover ? { ...settings, coveredEye: cover } : settings, true, true),
-    );
+    if (!recut || !sameInk(layer, base))
+      edits.push(
+        await makeRedraw(base, layer, cover ? { ...settings, coveredEye: cover } : settings, true, true),
+      );
   }
-  await appendFeatures(work, edits, parts, extracted, !!full);
+  const prior = edits.length;
+  await appendFeatures(work, edits, parts, extracted, !!full, recut?.layers);
+  if (recut && edits.length === prior) throw new SelectionProblem('这次框选没有改变眼睛。');
   if (gap && edits.length === 1) throw new SelectionProblem('下颌选区与当前工程相同，未改动工程。');
   if (!edits.length) throw new SelectionProblem('选中的虹膜已在当前位置，未改动工程。');
   return edits;
+}
+
+// Re-encoding a reopened canvas can change PNG bytes without changing
+// any sampled ink. An unchanged cut must not become an author revision.
+function sameInk(a: Piece, b: Piece) {
+  if (
+    a.x !== b.x ||
+    a.y !== b.y ||
+    a.w !== b.w ||
+    a.h !== b.h ||
+    a.texture.width !== b.texture.width ||
+    a.texture.height !== b.texture.height
+  )
+    return false;
+  const right = pixels(b.texture).data;
+  return pixels(a.texture).data.every((n, i) => n === right[i]);
 }
 
 async function appendFeatures(
@@ -939,6 +985,7 @@ async function appendFeatures(
   parts: Piece[],
   extracted: Map<string, Redraw>,
   full: boolean,
+  recut?: ReadonlySet<string>,
 ) {
   const binding = work.figure.structure.bindings;
   let anchor = faceOf(work).id;
@@ -953,6 +1000,10 @@ async function appendFeatures(
     );
     if (prior.length > 1) throw new Error('该部位包含多层手稿，请分层审阅。');
     const found = prior[0]?.layer;
+    if (found && recut?.has(found.id) && sameInk(found, p)) {
+      anchor = found.id;
+      continue;
+    }
     const piece = { ...p, id: found?.id ?? 'p' + ++last };
     const patch = await makeRedraw(
       piece,

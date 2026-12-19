@@ -285,6 +285,13 @@ export const layout = `
   <form method="dialog">
     <div class="iris-pick">
       <h2 id="irisTitle"></h2>
+      <div id="irisTools">
+        <div class="segments" role="group" aria-label="框选部位">
+          <button type="button" id="irisOnly">虹膜</button>
+          <button type="button" id="wholeEye">整眼</button>
+        </div>
+        <button type="button" id="irisReset">还原选区</button>
+      </div>
       <canvas id="irisSource" tabindex="0" aria-label="框选原稿中的虹膜" aria-describedby="rig-irisKeys"></canvas>
       <small id="irisKeys">拖动框选，或用方向键移动。按住 Shift 和方向键调整大小。</small>
       <p id="irisMessage" role="status"></p>

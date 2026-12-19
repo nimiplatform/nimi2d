@@ -285,6 +285,16 @@
   overflow: auto;
 }
 .rig-workspace .iris-pick h2 { margin: 0; font-size: 18px; }
+.rig-workspace #rig-irisTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rig-workspace #rig-irisReset {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
 .rig-workspace .iris-pick .row { margin-top: auto; justify-content: end; }
 .rig-workspace #rig-irisSource {
   width: 100%;

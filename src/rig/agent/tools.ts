@@ -42,6 +42,7 @@ import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
 import { gazeStudy } from './gaze-study';
+import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { trailSites, repairTrail } from './trail';
 import { recoverOpenings } from './openings';
@@ -161,6 +162,8 @@ export function available(job: Production, name: string, choice?: Choice) {
   }
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
   if (name === 'inspect_gaze') return !!r.candidate?.fitted && remaining >= 3;
+  if (name === 'recut_eye')
+    return job.faceInView && !job.closedAtRest && !job.unbound.length && remaining >= 4;
   if (name === 'mark_features') return job.faceInView && !job.closedAtRest;
   if (name === 'inspect_portrait')
     return !job.closedAtRest && !!r.candidate?.fitted && !r.guide && !job.faceInView;
@@ -791,6 +794,54 @@ export function productionTools(
     }),
   );
   const eyeFields = { viewerLeft: mark, viewerRight: mark };
+  const recut = defineTool({
+    name: 'recut_eye',
+    description:
+      'Preview reselecting ONE open eye when the aperture or upper lashes took pupil ink. Use the same original face crop. Select the full opening and upper lash without brows. An optional iris box must be inside. Protect the other eye, lips and existing edits.',
+    parameters: obj({ side: oneOf(['viewerLeft', 'viewerRight']), eye: mark, iris: opt(mark), reason }),
+    execute: ({ side, eye, iris, reason }, api) =>
+      act(api.taskId, reason, async () => {
+        job.paintReview = undefined;
+        const w = await current();
+        let next: Active;
+        try {
+          next = await recutEye(w, source, side, eye, iris);
+        } catch (e) {
+          if (!(e instanceof SelectionProblem)) throw e;
+          const view = await portrait({ [side]: eye, ...(iris && { [side + 'Iris']: iris }) });
+          return {
+            ...view,
+            text: { ...view.text, message: e.message },
+            error: true,
+            preview:
+              'No layers changed. Check the highlighted selection on the original. Leave the eye to the artist if the detail is ambiguous.',
+          };
+        }
+        const dir = side === 'viewerLeft' ? -1 : 1;
+        const layer = next.figure.parts.find((p) => p.joint.role === 'white' && p.joint.dir === dir)!.layer
+          .id;
+        const board = irisComparison(w.figure, next.figure, [layer], ['当前', '重选后']);
+        const sample = new Uint8Array(await (await encodePNG(board)).arrayBuffer());
+        signal.throwIfAborted();
+        job.faceInView = false;
+        const previewId = offerPatch(api.taskId, layer, w, next);
+        show?.(sample, '单眼重选对照');
+        return {
+          sample,
+          text: {
+            take: job.current.candidate!.number,
+            layer,
+            previewId,
+            applied: false,
+            eyes: reviewIrises(w.figure, next.figure),
+            problems: next.figure.issues,
+            rows: 'Current and proposed. Isolated iris, gaze left, gaze right. This adjusts the selected eye and its backing on the face only.',
+          },
+          preview:
+            'Only if the selected eye improves, use keep_patch next with this layer and previewId. Inspect actual motion after applying.',
+        };
+      }),
+  });
   const drawEyes = defineTool({
     name: 'paint_open_eyes',
     replay: 'safe',
@@ -1802,6 +1853,7 @@ export function productionTools(
         align,
         inspectFace,
         gaze,
+        recut,
         drawEyes,
         extract,
         inspect,
