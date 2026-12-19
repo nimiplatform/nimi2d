@@ -1,6 +1,7 @@
 import { readPsd, type Layer as PsdLayer } from 'ag-psd';
 import type { Basis } from './document';
-import { classify, type Layer, type Page, type Stain } from './rig';
+import { classify, restU, triangulate, type Layer, type Page, type Stain } from './rig';
+import { paintedTriangles, rasterize } from './seam';
 
 export function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
@@ -140,21 +141,92 @@ export async function decodeCanvas(blob: Blob) {
     await img.decode();
     checkExtent(img.naturalWidth, img.naturalHeight);
     const c = canvas(img.naturalWidth, img.naturalHeight);
-    c.getContext('2d')!.drawImage(img, 0, 0);
+    // Use the same CPU raster path for SVG imports and reopens. Hardware
+    // multisampling can drop an entire thin tip from a translucent curve.
+    const ctx =
+      blob.type === 'image/svg+xml' ? c.getContext('2d', { willReadFrequently: true }) : c.getContext('2d');
+    ctx!.drawImage(img, 0, 0);
     return c;
   } finally {
     URL.revokeObjectURL(src);
   }
 }
 
+const solidAlpha = 100;
+type SvgLayer = Basis['layers'][number];
+type Raster = Pick<ImageData, 'width' | 'height' | 'data'>;
+
+// Every rest vertex must still point to its authored position in the crop.
+function aligned({ mesh: { rest, uv }, bounds: [x, y, w, h], binding }: SvgLayer) {
+  for (let i = 0; i < uv.length; i += 2) {
+    const u = restU(uv[i], uv[i + 1], binding.width ?? 1);
+    if (rest[i] !== x + w * u || rest[i + 1] !== y + h * uv[i + 1]) return false;
+  }
+  return true;
+}
+
+function includesFaces(all: number[], required: number[]) {
+  let next = 0;
+  for (let i = 0; i < all.length && next < required.length; i += 3)
+    if (all[i] === required[next] && all[i + 1] === required[next + 1] && all[i + 2] === required[next + 2])
+      next += 3;
+  return next === required.length;
+}
+
+// A subpixel tip can extend along a diagonal by several texels. Require
+// a path back to the retained ink within the source pixel neighbourhood.
+// This runs only when the entire fringe is below one solid sample.
+function supportedTip(image: Raster, scale: number, saved: SvgLayer, fringe: Set<number>) {
+  const { data, width, height } = image;
+  while (fringe.size) {
+    const before = fringe.size;
+    for (const p of fringe) {
+      const x = p % width,
+        y = Math.floor(p / width);
+      for (let v = Math.max(0, y - scale); v <= Math.min(height - 1, y + scale); v++) {
+        for (let u = Math.max(0, x - scale); u <= Math.min(width - 1, x + scale); u++) {
+          const q = v * width + u;
+          if (data[q * 4 + 3] && !fringe.has(q)) fringe.delete(p);
+        }
+      }
+    }
+    if (before === fringe.size) return false;
+  }
+  // Reconstruct the grid from the independently rendered original.
+  // Reject any saved triangle with no paint support.
+  const [x, y, w, h] = saved.bounds;
+  const tw = w * scale,
+    th = h * scale;
+  const crop = { width: tw, height: th, data: new Uint8ClampedArray(tw * th * 4) };
+  for (let row = 0; row < th; row++) {
+    const start = 4 * ((row + y * scale) * width + x * scale);
+    crop.data.set(data.subarray(start, start + tw * 4), row * tw * 4);
+  }
+  const grid = triangulate({ x, y, w, h }, crop.data, tw, th, saved.binding.width);
+  const { mesh } = saved;
+  if (grid.uv.length !== mesh.uv.length || grid.uv.some((u, i) => u !== mesh.uv[i])) return false;
+  if (!includesFaces(paintedTriangles(grid, crop), mesh.triangles)) return false;
+  // Two adjacent faces can both touch the same edge pixel. Check the
+  // actual coverage of the saved faces, including every soft sample.
+  const xy = Float32Array.from(mesh.uv, (v, i) => v * (i % 2 ? th : tw));
+  rasterize(
+    { mesh, xy, image: crop },
+    { x: 0, y: 0, w: tw, h: th },
+    tw,
+    th,
+    (_, p) => {
+      crop.data[p * 4 + 3] = 0;
+    },
+    1,
+  );
+  for (let i = 3; i < crop.data.length; i += 4) if (crop.data[i]) return false;
+  return true;
+}
+
 // The immutable SVG and stored mesh share a crop. Rasterizers can disagree on
 // subpixel antialiasing at its edges. Preserve the original pixel origin and UVs,
 // but never crop out solid artwork or accept a shifted or invalid rectangle.
-export function svgLayerBounds(
-  image: Pick<ImageData, 'width' | 'height' | 'data'>,
-  scale: number,
-  saved?: Basis['layers'][number],
-) {
+export function svgLayerBounds(image: Raster, scale: number, saved?: SvgLayer) {
   const { width, height, data } = image;
   const crop = saved?.bounds.map((value) => value * scale);
   if (
@@ -173,6 +245,8 @@ export function svgLayerBounds(
     right = -1,
     bottom = -1;
   let clipped = false;
+  let outsideAlpha = 0;
+  const fringe = new Set<number>();
   for (let i = 3; i < data.length; i += 4) {
     if (!data[i]) continue;
     const col = (i >> 2) % width,
@@ -181,26 +255,24 @@ export function svgLayerBounds(
     right = Math.max(col, right);
     y = Math.min(row, y);
     bottom = row;
-    if (
-      crop &&
-      data[i] >= 100 &&
-      (col < crop[0] || col >= crop[0] + crop[2] || row < crop[1] || row >= crop[1] + crop[3])
-    )
-      clipped = true;
+    if (crop && (col < crop[0] || col >= crop[0] + crop[2] || row < crop[1] || row >= crop[1] + crop[3])) {
+      if (data[i] >= solidAlpha) clipped = true;
+      outsideAlpha += data[i];
+      if (outsideAlpha < solidAlpha) fringe.add(i >> 2);
+    }
   }
   if (right < 0) return null;
-  if (!crop) return { x, y, w: right - x + 1, h: bottom - y + 1 };
+  if (!crop || !saved) return { x, y, w: right - x + 1, h: bottom - y + 1 };
   const [cx, cy, w, h] = crop;
+  const inward = Math.max(x - cx, y - cy, cx + w - right - 1, cy + h - bottom - 1);
+  const outward = Math.max(cx - x, cy - y, right + 1 - cx - w, bottom + 1 - cy - h);
   if (
     clipped ||
-    Math.max(
-      Math.abs(x - cx),
-      Math.abs(y - cy),
-      Math.abs(right + 1 - cx - w),
-      Math.abs(bottom + 1 - cy - h),
-    ) > scale
+    inward > scale ||
+    !aligned(saved) ||
+    (outward > scale && (outsideAlpha >= solidAlpha || !supportedTip(image, scale, saved, fringe)))
   )
-    throw new Error('原稿与已保存的绑定错位，请核对 ' + saved!.name);
+    throw new Error('原稿与已保存的绑定错位，请核对 ' + saved.name);
   return { x: cx, y: cy, w, h };
 }
 
@@ -223,7 +295,7 @@ async function readSvgLayers(source: string, basis?: Basis): Promise<Page> {
     area += tw * th;
     if (area > 36e6) throw new Error('图层总像素过多，请分组精简');
     const texture = canvas(tw, th);
-    texture.getContext('2d')!.drawImage(image, -x, -y);
+    texture.getContext('2d', { willReadFrequently: true })!.drawImage(image, -x, -y);
     image.width = 0;
     layers.push({
       id: 'p' + layers.length,
