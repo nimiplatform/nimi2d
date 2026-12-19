@@ -8,9 +8,9 @@ import { sha256 } from '../../src/glb';
 import { choices, produce } from '../../src/rig/agent/run';
 import { Production } from '../../src/rig/agent/record';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { belongsTo, briefing, recentFeedback, unanswered } from '../../src/rig/agent/direction';
+import { belongsTo, briefing, considered, recentFeedback, unanswered } from '../../src/rig/agent/direction';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
-import { edit, start } from '../../src/rig/document';
+import { edit, start, unpack } from '../../src/rig/document';
 import { prepare, revise, type Active } from '../../src/rig/project';
 import { structure, type Motion } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
@@ -326,6 +326,44 @@ test('the next answer carries the actual unanswered exchange but only the artist
   await assert.rejects(saved.checkpoint(altered, true), /注视曲线已锁定/);
   await saved.update({ status: 'review', result: '想要更轻还是慢一点？' });
   assert.equal(unanswered(work, saved.current)?.length, 2);
+  assert.equal(state.requests, 0);
+});
+
+test('keeping the original leaves a review question answerable without adopting the rejected candidate', async () => {
+  const { scope, state } = local();
+  const config = await choices(scope, false);
+  const work = await take();
+  const before = work.doc.revision;
+  const feedback = { at: 1600, stageReference: false };
+  const request = '笑起来有点奇怪。';
+  const response = '想保留原来的笑容，还是换个口型？';
+  const job = await Production.start(scope, file, request, config, limits, noop, { take: work, feedback });
+  const trial = await revise(work, [
+    { kind: 'motion', motion: { ...work.figure.structure.motion, mouth: 0.22 } },
+  ]);
+  await job.checkpoint(trial, true);
+  await job.update({ status: 'review', result: response });
+  assert.notEqual(job.current.candidate!.digest, job.current.editBase!.digest);
+  assert.equal(unanswered(work, job.current), undefined);
+  await job.update({ keptCurrent: true });
+  const review = await Production.read(scope, job.current.id, noop);
+  assert.equal(considered(work, review.current), true);
+  const dialogue = unanswered(work, review.current);
+  assert.deepEqual(dialogue, [{ request, response }]);
+  assert.equal(unanswered(await take(), review.current), undefined);
+  const next = await Production.start(scope, file, '第一个。', config, limits, noop, {
+    take: work, feedback: { ...feedback, dialogue },
+  });
+  assert.equal(next.current.candidate!.digest, next.current.editBase!.digest);
+  const nextSource = await unpack(await next.takeBytes());
+  assert.equal(next.current.editBase!.project, work.doc.id);
+  assert.equal(nextSource.doc.original, work.doc.original);
+  assert.deepEqual(nextSource.doc.past, work.doc.past);
+  assert.notDeepEqual(nextSource.doc.past, trial.doc.past);
+  assert.ok(briefing(next.current).includes(response));
+  assert.equal(work.doc.revision, before);
+  await review.update({ dismissed: true });
+  assert.equal(unanswered(work, (await Production.read(scope, job.current.id, noop)).current), undefined);
   assert.equal(state.requests, 0);
 });
 

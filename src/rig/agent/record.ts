@@ -53,6 +53,7 @@ const receipt = z
     intent: z.string().max(1600),
     editBase: editBase.optional(),
     dismissed: z.literal(true).optional(),
+    keptCurrent: z.literal(true).optional(),
     lockBaseline: lockedMotion.optional(),
     created: count,
     source: digest,
@@ -676,6 +677,7 @@ export class Production {
       undoable: undefined,
       ...patch,
       dismissed: undefined,
+      keptCurrent: undefined,
       cut:
         patch.needsFace && !editing && !patch.editBase && !this.current.editBase && !patch.undoable
           ? (patch.cut ?? review?.current.cut)

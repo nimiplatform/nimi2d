@@ -31,7 +31,7 @@ export async function recentFeedback(
   return { latest, submitted: false };
 }
 
-export function considered(work: Active, record: Receipt) {
+function closed(work: Active, record: Receipt) {
   return (
     record.dismissed ||
     [...work.doc.past, ...work.doc.future].some(
@@ -40,12 +40,18 @@ export function considered(work: Active, record: Receipt) {
   );
 }
 
-// A question can finish a turn without making a single edit. Its answer
-// needs the actual exchange, not a guess based on the last accepted pose.
+export function considered(work: Active, record: Receipt) {
+  return record.keptCurrent || closed(work, record);
+}
+
+// A review can include a rejected trial and a useful question. Only an
+// explicit choice can set the trial aside and continue on the author's work.
 export function unanswered(work: Active, record: Receipt) {
-  if (!record.editBase || !belongsTo(work, record) || considered(work, record) ||
+  if (!record.editBase || !record.candidate || !belongsTo(work, record) || closed(work, record) ||
       !['ready', 'review'].includes(record.status) || record.waiting || record.painting ||
-      record.candidate?.digest !== record.editBase.digest || !record.result.trim()) return;
+      !record.result.trim()) return;
+  if (record.candidate.digest !== record.editBase.digest &&
+      !(record.keptCurrent && record.status === 'review')) return;
   return [...(record.editBase.dialogue ?? []), { request: record.intent, response: record.result }];
 }
 

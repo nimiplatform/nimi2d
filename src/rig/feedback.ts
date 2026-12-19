@@ -250,7 +250,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
           (receipt.status === 'review' ? '这一版还需要你看过再决定。' : '这轮还没有完成。');
     warning.hidden = !warning.textContent;
     button('keepChange').hidden = button('watchChange').hidden = !items.length;
-    button('passChange').textContent = items.length ? '保留当前版' : '继续说';
+    button('passChange').textContent = !items.length ? '继续说'
+      : receipt.status === 'review' && receipt.result.trim() ? '保留当前版，接着说' : '保留当前版';
     compared = work;
   }
   function refresh() {
@@ -400,7 +401,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (!here()) return;
       editor.link(work, async () => png);
     }
-    if (!considered(work, source.current)) await receive(state, source);
+    if (!considered(work, source.current) || unanswered(work, source.current)) await receive(state, source);
     else state.reply = undefined;
   }
   function open() {
@@ -510,7 +511,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       state.unfinished = r.id;
       return;
     }
-    if (!r.editBase || !r.candidate || r.candidate.digest === r.editBase.digest) {
+    if (r.keptCurrent || !r.editBase || !r.candidate || r.candidate.digest === r.editBase.digest) {
       const work = editor.current();
       const turns = work && isHere(state) && unanswered(work, r);
       if (turns) {
@@ -649,14 +650,18 @@ export function feedback(root: HTMLElement, editor: Editor) {
   };
   button('passChange').onclick = async () => {
     const state = shown,
-      p = state?.suggestion;
-    if (!state || !p) return;
+      p = state?.suggestion, work = editor.current();
+    if (!state || !p || !work || !isHere(state)) return;
+    const turns = unanswered(work, { ...p.job.current, keptCurrent: true });
     try {
-      await p.job.update({ dismissed: true });
-      if (p === state.suggestion) state.suggestion = undefined;
+      await p.job.update(turns ? { keptCurrent: true } : { dismissed: true });
+      if (p !== state.suggestion) return;
+      state.suggestion = undefined;
+      if (turns) state.reply = { job: p.job, turns };
       if (isHere(state)) editor.reviewEdited();
       report(state, '保留了当前版本。');
       refresh();
+      if (turns && isHere(state)) input.focus();
     } catch (e) {
       report(state, editor.message(e), true);
     }
