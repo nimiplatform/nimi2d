@@ -335,6 +335,10 @@ export class Production {
     const { editBase, intent } = this.current;
     return editBase ? editBase.firstRequest : intent.trim() || undefined;
   }
+  get firstResponse() {
+    const { editBase, status, result } = this.current;
+    return !editBase && status === 'ready' ? result.trim() || undefined : undefined;
+  }
   constructor(scope: NimiAppScope, current: Receipt, onChange: Change, previous?: string) {
     this.scope = scope;
     this.archive = new Archive(scope.client.storage.assets);

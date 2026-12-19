@@ -284,6 +284,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     name = '试放画面',
     details?: HTMLCanvasElement,
     detailName?: string,
+    making = false,
   ) {
     if (lifetime.signal.aborted || current || !reference) return;
     button('frames').hidden = false;
@@ -293,7 +294,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       reviewing && !viewport.hidden && name === '试放画面'
         ? 'motionView'
         : !sheet
-          ? 'frames'
+          ? making ? 'still' : 'frames'
           : !el('comparison').hidden
             ? 'still'
             : details && !el('detailsView').hidden
@@ -360,12 +361,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   studio.classList.add('empty');
   function inspect(next: string) {
     if (next !== 'layer') cancelSample();
+    const talking = next === 'feedback';
+    const switching = talking !== studio.classList.contains('directing');
+    studio.classList.toggle('directing', talking);
     for (const b of studio.querySelectorAll<HTMLButtonElement>('[data-pane]')) {
       b.setAttribute('aria-pressed', String(b.dataset.pane === next));
       el(b.dataset.pane!).hidden = b.dataset.pane !== next;
     }
     studio.querySelector('.scroll')!.scrollTop = 0;
-    if (next==='feedback') directions.open();
+    if (talking) directions.open();
+    if (switching && current) draw();
   }
   function editTool(next: string) {
     if (next !== 'shadeTool' || !selected.size) cancelSample();
@@ -390,8 +395,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return selected.size === 1 ? current?.page.layers.find((l) => selected.has(l.id)) : undefined;
   }
   function draw(preview?: Motion) {
+    const directing = studio.classList.contains('directing');
     const figure = current
-      ? input('original').checked
+      ? !directing && input('original').checked
         ? current.original
         : (trial?.figure ?? current.figure)
       : reviewing;
@@ -426,16 +432,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const t = timeline.valueAsNumber;
     stage.draw(
       sample(preview ?? figure.structure.motion, t),
-      current && input('wire').checked && !picking ? part?.layer.id : undefined,
-      current && input('solo').checked ? part?.layer.id : undefined,
-      current && !playing && !picking && !trial && !input('original').checked && !input('wire').checked
+      current && !directing && input('wire').checked && !picking ? part?.layer.id : undefined,
+      current && !directing && input('solo').checked ? part?.layer.id : undefined,
+      current && !directing && !playing && !picking && !trial && !input('original').checked && !input('wire').checked
         ? part && selected.size === 1
           ? new Set([part.layer.id])
           : selected
         : undefined,
     );
     el('cursor').style.left = (100 * t) / duration + '%';
-    el('timecode').textContent = reviewing
+    el('timecode').textContent = reviewing || directing
       ? (t / 1000).toFixed(2) + ' / ' + (duration / 1000).toFixed(2) + ' 秒'
       : t + ' ms';
     timeline.ariaValueText = t + ' 毫秒';
@@ -478,12 +484,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     timeline.valueAsNumber = ms;
     draw();
   }
-  function togglePlay() {
+  function togglePlay(once = false) {
     if (playing) {
       seek(timeline.valueAsNumber);
       return;
     }
-    if (current) clearRange();
+    if (current && !studio.classList.contains('directing')) clearRange();
+    if (current && input('compare').checked) {
+      input('compare').checked = false;
+      showReference();
+    }
     clearLocation();
     playing = true;
     button('play').textContent = '暂停';
@@ -491,8 +501,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     function tick(time: number) {
       if (!playing) return;
       const elapsed = Math.max(0, time - start);
-      if (reviewing && elapsed >= duration) {
-        seek(duration);
+      if ((once || reviewing) && elapsed >= duration) {
+        seek(once ? 0 : duration);
         return;
       }
       timeline.valueAsNumber = Math.round(elapsed % duration);
@@ -501,7 +511,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     frame = requestAnimationFrame(tick);
   }
-  button('play').onclick = togglePlay;
+  button('play').onclick = () => togglePlay();
   button('reset').onclick = () => seek(0);
 
   timeline.oninput = () => seek(timeline.valueAsNumber);
@@ -526,6 +536,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     select('focus').focus();
   };
   input('compare').onchange = () => {
+    if (input('compare').checked && playing) seek(timeline.valueAsNumber);
     cancelSample();
     clearTrial();
     showReference();
@@ -1510,25 +1521,51 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return findings;
   }
   function hasIris(work: Active) {
-    return (
-      artwork.has(work.original) &&
-      work.figure.parts.some((p) => p.lens?.some((c) => c.joint.role === 'iris'))
-    );
+    return work.figure.parts.some((p) => p.lens?.some((c) => c.joint.role === 'iris'));
   }
   button('reviewGaze').onclick = button('eyeStudy').onclick = () =>
     void run(async () => {
       const work = current ?? selectedTake();
-      const source = work && artwork.get(work.original);
-      if (!work || !source) return;
+      if (!work) return;
+      const source = artwork.get(work.original);
       if (playing) seek(timeline.valueAsNumber);
       const place = epoch;
-      const original = await decodeCanvas(await source());
+      const original = source ? await decodeCanvas(await source()) : undefined;
       if (place !== epoch || (current ?? selectedTake()) !== work || root.hidden || lifetime.signal.aborted)
         return;
-      const { sheet } = gazeStudy(work, original);
+      const { sheet, measurements, portraits } = gazeStudy(work, original);
       const target = el('gazeSheet');
+      const settings = el('eyeLooks');
+      const editable = current === work && !trial;
+      const detail = el<HTMLDetailsElement>('eyeDetail');
+      detail.open = !portraits.length;
+      const motion = work.figure.structure.motion;
+      el('eyeHint').textContent = !portraits.length ? '' : editable
+        ? '选择转头时的眼神。只改这段动作，随时可以撤销。'
+        : '在同一时刻对照眼神。打开工程后可以修改。';
+      settings.replaceChildren();
+      for (const [i, { name, image, setting }] of portraits.entries()) {
+        const same = (motion.centerGaze ?? 0) === setting.centerGaze && motion.gaze === setting.gaze;
+        const item = document.createElement(editable && i ? 'button' : 'div');
+        if (item instanceof HTMLButtonElement) {
+          item.type = 'button';
+          item.disabled = same;
+          item.onclick = () => {
+            if (current !== work || !gazeDialog.open || root.hidden || trial || lifetime.signal.aborted) return;
+            if (!commit({ kind: 'motion', motion: { ...motion, ...setting } })) return;
+            gazeDialog.close();
+            offerFrame('眼神', measurements.atMs);
+          };
+        }
+        image.setAttribute('aria-hidden', 'true');
+        item.append(image, name);
+        settings.append(item);
+      }
       target.replaceChildren(sheet);
-      gazeDialog.addEventListener('close', () => target.replaceChildren(), { once: true });
+      gazeDialog.addEventListener('close', () => {
+        target.replaceChildren();
+        settings.replaceChildren();
+      }, { once: true });
       gazeDialog.showModal();
     });
   function refresh() {
@@ -1911,6 +1948,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   viewport.onpointerdown = (e) => {
     if (!current) return;
+    if (studio.classList.contains('directing')) {
+      if (e.button === 0 && e.isPrimary) togglePlay();
+      return;
+    }
     if (picking) {
       const [x, y] = screen(e);
       const c = canvas(1, 1);
@@ -2180,11 +2221,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
       if (reference) {
         ready.firstRequest = reference.firstRequest;
+        ready.firstResponse = reference.firstResponse;
         artwork.set(ready.original, async () => reference.image);
       }
       display(ready);
       if (reference) setReference(reference.image);
-      else if (ready.sourceLink) status('原画缺失或已改变。分层和动作仍可编辑，暂时无法对照原画或补画。', true);
+      else if (ready.sourceLink) status('原画缺失或已改变。仍可编辑分层和动作，在「一起改」里可以找回原画。', true);
     });
   function atEditor(work: Active): Active {
     const focus = select('focus').value;
@@ -2614,6 +2656,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     if (work && record?.current.candidate?.fitted && !record.current.editBase?.stageReference) {
       work.firstRequest = record.firstRequest;
+      work.firstResponse = record.firstResponse;
       artwork.set(work.original, source ? async () => source : () => record.source());
     }
     candidate = work;
@@ -3121,7 +3164,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         signal,
         progress,
         pause: () => paused,
-        show: showFilm,
+        show: (frame, name, details, title) => showFilm(frame, name, details, title, true),
         clarification,
         priorMarks: previousStudy && active.current.opening?.digest === previousStudy.digest
           ? priorMarks
@@ -3136,9 +3179,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       // Never offer an editable copy without its pending local write receipt.
       if (work?.digest && canShow() && active.current.status === 'ready' && !paused) {
         work.firstRequest = active.firstRequest;
+        work.firstResponse = active.firstResponse;
         artwork.set(work.original, () => active.source());
         display(work, true);
-        status('已保存「' + work.doc.name + '」。播放看看效果。');
+        inspect('feedback');
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches && document.visibilityState === 'visible')
+          togglePlay(true);
       } else offer(work, active);
       outcome(active.current);
       if(active.current.editBase)directions.returned(active);
@@ -3350,6 +3396,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     time: () => timeline.valueAsNumber,
     source: (work) => artwork.get(work.original),
     link: (work, source) => artwork.set(work.original, source),
+    pair: (work, image) => {
+      current = work;
+      artwork.set(work.original, async () => image);
+      // A separate creation brief still owns its own submitted PNG.
+      if (!selectedPNG && !production) setReference(image);
+      refreshTitle();
+      status('已添加参考图。保存工程后，重开就能继续使用。');
+    },
     resume: async (id) => {
       const work = current;
       if (!work || jobAbort || directions.running()) return;

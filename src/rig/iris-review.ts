@@ -1,4 +1,5 @@
 import { canvas, pixels, tint } from './artwork';
+import { lensPaint } from './iris-motion';
 import { gazeTravel, neutral } from './rig';
 import { Stage, type Figure } from './stage';
 
@@ -30,15 +31,10 @@ function sclera(figure: Figure, eye: Eye) {
   return paint;
 }
 
-function unshaded(eye: Eye) {
-  const { layer } = eye;
-  const raw = canvas(eye.map.width, eye.map.height);
-  const ctx = raw.getContext('2d')!;
-  ctx.drawImage(layer.texture, 0, 0);
-  ctx.globalCompositeOperation = 'source-atop';
-  ctx.scale(raw.width / layer.w, raw.height / layer.h);
-  for (const { layer: p } of eye.lens!) ctx.drawImage(p.texture, p.x - layer.x, p.y - layer.y, p.w, p.h);
-  return pixels(raw).data;
+function unshaded(eye: Eye, figure: Figure) {
+  const children = eye.lens!.map((child) => ({ ...child, map: child.layer.texture }));
+  const inferred = figure.structure.redraws.get(eye.layer.id)?.fromSelection;
+  return pixels(lensPaint(eye.layer, eye.layer.texture, children, !!eye.joint.pupil, inferred)).data;
 }
 
 // A different editable mask can have exactly the same composite and motion.
@@ -69,11 +65,15 @@ export function reviewIrises(current: Figure, proposed: Figure): IrisReview[] {
       appearanceChanged &&
       current.structure.stains.some((s) => s.layers.some((key) => layers.includes(key)))
     ) {
-      const prior = unshaded(before);
-      const fresh = unshaded(eye);
+      const prior = unshaded(before, current);
+      const fresh = unshaded(eye, proposed);
       shadeChanged = resized || prior.some((value, i) => a[i] - value !== b[i] - fresh[i]);
     }
-    const gazeChanged = gazeTravel(before.joint) !== gazeTravel(eye.joint);
+    const prev = before.joint.pupil?.travel, next = eye.joint.pupil?.travel;
+    const gazeChanged =
+      gazeTravel(before.joint) !== gazeTravel(eye.joint) ||
+      prev?.length !== next?.length ||
+      !!prev?.some((v, i) => v !== next?.[i]);
     const glint = (e: Eye) => e.lens!.some((p) => p.joint.role === 'light');
     result.push({
       id,
@@ -160,7 +160,7 @@ export function irisPreview(board: HTMLCanvasElement, labels: [string, string] =
         const rx = surface.width / (view.span * figure.page.w);
         const ry = surface.height / (view.span * figure.page.h);
         for (const [k, value] of gazes.entries()) {
-          stage.draw({ ...neutral, gaze: value });
+          stage.draw({ ...neutral, gaze: value, centerGaze: figure.structure.motion.centerGaze });
           if (surface.getContext('webgl2')?.isContextLost()) throw new Error('画面中断，请重新核对眼神。');
           title(label + (gaze === undefined ? (value < 0 ? ' · 向左看' : ' · 向右看') : '眼神'), k + 1);
           ctx.drawImage(

@@ -28,15 +28,17 @@ export function lensSource(part: Part, ink: Ink) {
   if (!part.lens) return;
   const layer = part.layer;
   const marks = new Uint8Array(ink.width * ink.height);
+  const height = part.joint.pupil ? layer.texture.height : ink.height;
+  const offset = (ink.height - height) * ink.width;
   const base = pixels(layer.texture).data;
   for (const child of part.lens) {
     const image = pixels(child.map),
       c = child.layer;
     const left = ((c.x - layer.x) * ink.width) / layer.w,
-      top = ((c.y - layer.y) * ink.height) / layer.h;
+      top = ((c.y - layer.y) * height) / layer.h;
     const w = (c.w * ink.width) / layer.w,
-      h = (c.h * ink.height) / layer.h;
-    for (let y = Math.max(0, Math.ceil(top - 0.5)); y < Math.min(top + h - 0.5, ink.height); y++) {
+      h = (c.h * height) / layer.h;
+    for (let y = Math.max(0, Math.ceil(top - 0.5)); y < Math.min(top + h - 0.5, height); y++) {
       const row = Math.floor(((y + 0.5 - top) * image.height) / h);
       for (let x = Math.max(0, Math.ceil(left - 0.5)); x < Math.min(left + w - 0.5, ink.width); x++) {
         const col = Math.floor(((x + 0.5 - left) * image.width) / w);
@@ -46,7 +48,8 @@ export function lensSource(part: Part, ink: Ink) {
         // A white glint on the white of the eye has no visual contribution.
         const distinct = [0, 1, 2].some((j) => Math.abs(base[to + j] - image.data[from + j]) > 12);
         const glint = child.joint.role === 'light';
-        marks[to / 4] = distinct && (!glint || marks[to / 4] === 1) ? (glint ? 2 : 1) : 0;
+        const at = offset + to / 4;
+        marks[at] = distinct && (!glint || marks[at] === 1) ? (glint ? 2 : 1) : 0;
         for (let channel = 0; channel < 3; channel++) base[to + channel] = image.data[from + channel];
       }
     }

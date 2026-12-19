@@ -219,7 +219,7 @@
   #rig-comment {
     display:block;
     width:100%;
-    min-height:104px;
+    min-height:72px;
     resize:vertical;
     line-height:1.6;
     margin:10px 0 12px;
@@ -227,6 +227,26 @@
     border-radius:10px;
   }
   #rig-paintOption { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); margin-bottom:12px; }
+  #rig-pairReference { color:var(--accent); background:none; border:0; padding:0; margin:0 0 12px; font-size:13px; }
+  #rig-pairReference:hover { text-decoration:underline; }
+}
+#rig-pairDialog {
+  width: min(960px,94vw);
+  max-width: none;
+  padding: 20px;
+  h2 { margin:0 0 14px; font-size:18px; }
+  .pairFrames { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  figure { margin:0; display:grid; gap:8px; }
+  figcaption, .row span { color:var(--muted); }
+  canvas {
+    width:100%;
+    height:min(56vh,580px);
+    object-fit:contain;
+    border-radius:10px;
+    background:radial-gradient(ellipse at center,#32383f,#1d2026);
+  }
+  p { margin:14px 0; }
+  .row span { flex:1; min-width:180px; }
 }
 #rig-processView {
   width: 100%;
@@ -354,8 +374,19 @@
   max-width: none;
   padding: clamp(12px, 2vw, 24px);
   .row { justify-content: space-between; margin-bottom: 12px; }
-  #rig-gazeSheet { overflow: auto; max-height: 72vh; }
-  canvas { display: block; width: 100%; min-width: 820px; }
+  #rig-gazeSheet { overflow: auto; max-height: 60vh; }
+  canvas { display: block; width: 100%; }
+  #rig-gazeSheet canvas { min-width: 820px; }
+  #rig-eyeLooks {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: repeat(5,minmax(0,1fr));
+    margin: 15px 0 20px;
+    > * { padding: 5px 5px 10px; text-align: center; height: auto; display: block; }
+    canvas { background: #232832; border-radius: 8px; margin-bottom: 8px; }
+    > :first-child { font-weight: 600; }
+    @media (max-width: 800px) { grid-template-columns: repeat(auto-fit,minmax(142px,1fr)); }
+  }
 }
 #rig-irisDialog, #rig-holdDialog {
   width: min(940px,94vw);
@@ -867,15 +898,14 @@
 .rig-workspace.empty .stage-area {
   grid-template-rows: 1fr;
 }
-.rig-workspace.empty.reviewing {
+.rig-workspace:is(.empty.reviewing, .directing) {
   .stage-area {
     grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto;
   }
   .viewport {
     grid-area: 1 / 1 / 2 / -1;
-    padding: 58px 14px 14px;
+    padding: 14px;
   }
-  .viewport > canvas { cursor: default; }
   .view-tools {
     grid-area: 2 / 2;
     display: flex;
@@ -905,10 +935,55 @@
     accent-color: var(--accent);
   }
 }
+.rig-workspace.empty #rig-eyeStudy { display: none; }
+.rig-workspace.empty.reviewing .viewport { padding-top: 58px; }
+.rig-workspace.empty.reviewing .viewport > canvas { cursor: default; }
+.rig-workspace.directing {
+  grid-template-columns: minmax(0,1fr) clamp(296px,30vw,412px);
+  .source-layers, #rig-frame { display: none; }
+  .viewport {
+    background: radial-gradient(ellipse at 50% 42%, #333941, #1d2025 78%);
+  }
+  .viewport > canvas { cursor: pointer; }
+  .view-tools { gap: 10px; }
+  .view-tools label:has(#rig-compare) { display: flex; align-items: center; gap: 4px; }
+  #rig-eyeStudy { border-radius: 8px; }
+  #rig-feedback {
+    padding: clamp(16px, 2vw, 26px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #rig-feedback:has(#rig-composer:not([hidden])) {
+    height: 100%;
+    > * { flex: none; }
+    #rig-conversation:not(:empty) {
+      flex: 1;
+      min-height: 102px;
+      margin-bottom: 0;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+  }
+  #rig-conversation p { font-size: 14px; line-height: 1.75; color: var(--text); }
+  #rig-conversation .request { color: #cdf4e8; }
+  #rig-comment { height: 94px; }
+  #rig-composer { padding-top: 14px; border-top: 1px solid var(--border); }
+  #rig-conversation:empty ~ #rig-composer { border: 0; padding-top: 0; }
+  .timecode { min-width: 84px; }
+  .status { bottom: 72px; }
+}
 @media (max-width: 950px) {
-  .rig-workspace.empty.reviewing {
+  .rig-workspace:is(.empty.reviewing, .directing) {
     .stage-area { grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); }
     .view-tools { grid-area: 3 / 1; border: 0; padding: 0 8px 9px; gap: 8px; }
+  }
+}
+@media (max-height: 660px) {
+  .rig-workspace.directing {
+    #rig-feedback { padding: 12px 16px; }
+    #rig-comment { height: 76px; }
+    #rig-conversation p { font-size: 13px; line-height: 1.6; }
   }
 }
 .rig-workspace .intro {

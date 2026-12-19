@@ -5,7 +5,7 @@ import { CutIssue } from '../cut';
 import type { Active } from '../project';
 import { supportsSide } from '../rig';
 import { compareInk, mapReview, reviewedInk } from './map-review';
-import { assembleInk, assignInk, assemblySchema, readMap, restoreRegions } from './partition';
+import { assembleInk, assignInk, assemblySchema, readMap, regionOwners, restoreRegions } from './partition';
 import { applyReferencePaint, referencePaint, type ReferenceSelection } from './reference-paint';
 
 const region = z.int().min(1).max(16);
@@ -23,6 +23,7 @@ const part = assemblySchema.element
   .extend({
     side: z.enum(['left', 'right']).optional(),
     region: region.optional(),
+    additionalRegions: z.array(region).min(1).max(15).optional(),
     detachedIds: ids.optional(),
   })
   .refine(
@@ -40,6 +41,7 @@ export const cutRecipe = z.strictObject({
     .max(32)
     .refine(
       (parts) =>
+        !!regionOwners(parts) &&
         assemblySchema.safeParse(parts.map(({ label, role, overlap }) => ({ label, role, overlap }))).success,
     ),
   sceneIds: ids.optional(),

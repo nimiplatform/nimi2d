@@ -11,6 +11,7 @@ import { mountBreeze } from './breeze';
 import { mountGrips } from './grip';
 import { articulateJaw } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
+import { bindPupil, lensPaint } from './iris-motion';
 import { checkCoveredMotion } from './eye-cover';
 import { checkVisibleFeatures } from './visibility';
 import {
@@ -362,18 +363,20 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       (p) => (p.joint.role === 'iris' || p.joint.role === 'light') && p.joint.white === part.layer,
     );
     if (!children.length) continue;
-    const lens = canvas(part.map.width, part.map.height);
-    const ctx = lens.getContext('2d')!;
-    ctx.drawImage(part.map, 0, 0);
-    ctx.globalCompositeOperation = 'source-atop';
-    ctx.scale(lens.width / part.layer.w, lens.height / part.layer.h);
-    for (const child of children) {
-      const { x, y, w, h } = child.layer;
-      ctx.drawImage(child.map, x - part.layer.x, y - part.layer.y, w, h);
-      merged.add(child);
-    }
+    for (const child of children) merged.add(child);
     part.lens = children;
-    part.map = lens;
+    if (structure.motion.centerGaze && children.some((c) => c.joint.role === 'iris')) {
+      const inferred = structure.redraws.get(part.layer.id)?.fromSelection;
+      const map = lensPaint(part.layer, part.map, children, true, inferred);
+      const bound = bindPupil({ ...part, map });
+      if (bound) {
+        part.map = map;
+        part.mesh = bound.mesh;
+        part.joint.pupil = bound.pupil;
+        continue;
+      }
+    }
+    part.map = lensPaint(part.layer, part.map, children, false);
   }
   const figure: Figure = {
     page,
@@ -570,13 +573,20 @@ export class Stage {
     if (!this.figure) return;
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), this.camera);
+    let backing: string | undefined;
     for (const { object, uv } of ray.intersectObjects<Surface>(this.meshes)) {
+      if (backing && object.name !== backing) return backing;
       if (!object.visible || !uv) continue;
-      const { layer, map, lens } = this.figure.parts[this.meshes.indexOf(object)];
+      const { layer, map, lens, joint } = this.figure.parts[this.meshes.indexOf(object)];
       const hit = (image: HTMLCanvasElement, u: number, v: number) =>
         image.getContext('2d')!.getImageData(Math.floor(u * image.width), Math.floor(v * image.height), 1, 1)
           .data[3] > 30;
       if (!hit(map, uv.x, uv.y)) continue;
+      if (joint.pupil && uv.y < 0.5) {
+        backing = object.name;
+        continue;
+      }
+      const v = joint.pupil ? 1 - ((1 - uv.y) * map.height) / layer.texture.height : uv.y;
       const child = lens
         ?.slice()
         .reverse()
@@ -584,11 +594,12 @@ export class Stage {
           hit(
             p.map,
             (layer.x + uv.x * layer.w - p.layer.x) / p.layer.w,
-            (layer.y + uv.y * layer.h - p.layer.y) / p.layer.h,
+            (layer.y + v * layer.h - p.layer.y) / p.layer.h,
           ),
         );
       return child?.layer.id ?? object.name;
     }
+    return backing;
   }
 
   draw(pose: Pose, wire?: string, solo?: string, selected?: ReadonlySet<string>) {
@@ -896,9 +907,12 @@ function cover(f: Figure) {
       size,
       size,
       (index, source) => {
-        // Shared triangle edges must not composite a translucent pixel twice.
-        if (painted[index] === i + 1) return;
-        painted[index] = i + 1;
+        // Shared triangle edges paint once per surface. A moving iris and
+        // its backing have distinct surfaces in the same draw call.
+        const pupil = joint.pupil && source >= (image.height - layer.texture.height) * image.width;
+        const surface = 2 * i + (pupil ? 2 : 1);
+        if (painted[index] === surface) return;
+        painted[index] = surface;
         const d = 4 * index,
           s = 4 * source;
         const alpha = src[s + 3],

@@ -7,17 +7,18 @@ import type { Exposure } from './exposure';
 import type { Opening } from './openings';
 
 export type Contact = SeamRisk | MatteRisk | Exposure | Opening;
+export type RevealDetail = Exposure & { detail: number; reveal: number };
 
 // Compare the same place at a fixed scale. Recentring on the hand at each
 // time would hide exactly how far it travels relative to a held object.
-export function contactCrop(contact: Contact) {
+export function contactCrop(contact: Contact, close = false) {
   const [x, y, w, h] = contact.bounds;
   const [rx, ry, rw, rh] = 'restBounds' in contact ? contact.restBounds : contact.bounds;
   const left = Math.min(x, rx),
     top = Math.min(y, ry);
   const right = Math.max(x + w, rx + rw),
     bottom = Math.max(y + h, ry + rh);
-  const side = Math.max(right - left, bottom - top) * 1.8;
+  const side = Math.max(right - left, bottom - top) * (close ? 1.2 : 1.8);
   return { x: (left + right - side) / 2, y: (top + bottom - side) / 2, side };
 }
 
@@ -57,11 +58,15 @@ export function contactSheet(
   stage: Stage,
   surface: HTMLCanvasElement,
   original: HTMLCanvasElement,
-  contacts: Contact[],
+  selection: Contact[] | { trails: RevealDetail[] },
 ) {
-  const size = 192,
+  // An enlarged selection keeps its numbers in the full review.
+  const close = !Array.isArray(selection);
+  const contacts = close ? selection.trails : selection;
+  const perRow = close ? 1 : 2;
+  const size = 384 / perRow,
     height = size + 32;
-  const sheet = canvas(size * 6, Math.ceil(contacts.length / 2) * height);
+  const sheet = canvas(1152, Math.ceil(contacts.length / perRow) * height);
   const ctx = sheet.getContext('2d')!;
   ctx.fillStyle = '#141a22';
   ctx.fillRect(0, 0, sheet.width, sheet.height);
@@ -72,9 +77,9 @@ export function contactSheet(
   const { page, structure } = figure;
   const { x: left, y: top, span } = stage.view;
   function draw(index: number, column: number, label: string) {
-    const x = ((index % 2) * 3 + column) * size;
-    const y = Math.floor(index / 2) * height;
-    const crop = contactCrop(contacts[index]);
+    const x = ((index % perRow) * 3 + column) * size;
+    const y = Math.floor(index / perRow) * height;
+    const crop = contactCrop(contacts[index], close);
     const src = column === 0;
     const image = src ? original : surface;
     const scale = src ? 1 : span;
@@ -96,7 +101,7 @@ export function contactSheet(
     ctx.fillStyle = '#f2f6fa';
     ctx.fillText(label, x + size / 2, y + size + 21);
   }
-  contacts.forEach((_, i) => draw(i, 0, i + 1 + ' · 原画'));
+  contacts.forEach((_, i) => draw(i, 0, (close ? selection.trails[i].detail : i + 1) + ' · 原画'));
   for (const ms of new Set([0, ...contacts.map((c) => c.ms || 1460)])) {
     stage.draw(sample(structure.motion, ms));
     contacts.forEach((c, i) => {

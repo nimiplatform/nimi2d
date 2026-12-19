@@ -133,6 +133,18 @@ test('an accepted request and only its chosen effects travel with the project', 
   assert.deepEqual(directionContext(again), directionContext(current));
 });
 
+test('a late change to either eye direction control protects the latest look and allows an independent edit', async () => {
+  const base = await drawing();
+  for (const [mine, theirs] of [[{ gaze: 0.4 }, { centerGaze: 1 }], [{ centerGaze: 1 }, { gaze: 0.4 }]]) {
+    const current = await reopen(await revise(base, [motion(base, mine)]));
+    const proposal = await revise(draft(base), [motion(base, { ...theirs, hairFlow: 0.2 })]);
+    const { choices } = propose(base, proposal, current);
+    assert.deepEqual(choices.filter((c) => c.conflict).map((c) => c.id), ['motion.' + Object.keys(theirs)[0]]);
+    const next = await applyChoices(base, proposal, current, choices.filter((c) => !c.conflict).map((c) => c.id));
+    assert.deepEqual(next.figure.structure.motion, { ...current.figure.structure.motion, hairFlow: 0.2 });
+  }
+});
+
 test('late edits retain the latest author controls and replay as one undoable change', async () => {
   const base = await drawing();
   const suggestion = await reopen(

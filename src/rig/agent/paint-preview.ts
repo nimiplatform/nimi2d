@@ -108,6 +108,7 @@ export async function previewPaint(
   candidate: Figure,
   layer: string,
   revealed: readonly Site[] = [],
+  contact?: { ms: number; xy?: readonly [number, number] },
 ) {
   const { w, h } = current.page;
   if (candidate.page.w !== w || candidate.page.h !== h) throw new Error('无法对照不同尺寸的画布。');
@@ -133,8 +134,10 @@ export async function previewPaint(
     return ctx.getImageData(0, 0, w, h);
   }
   const brush = paintChanges(texture(current), texture(candidate))?.bounds;
-  const focus = paintFocus(w, h, layer, brush ?? [0, 0, w, h], brush ? revealed : []);
-  const { ms } = focus;
+  const focus = contact?.xy
+    ? paintFocus(w, h, layer, [...contact.xy, 1, 1], [])
+    : paintFocus(w, h, layer, brush ?? [0, 0, w, h], brush ? revealed : []);
+  const ms = contact?.ms ?? focus.ms;
   const sheet = canvas(cell * 3, (header + row) * 3);
   const crops: (Box & { scale: number })[] = [];
   const g = sheet.getContext('2d')!;
@@ -147,7 +150,7 @@ export async function previewPaint(
     const label = time ? time + ' ms' : '原姿态';
     const diff = paintChanges(before, after, focus);
     // A moving hand can travel entirely out of the estimated window.
-    const moved = diff && diff.outside === diff.pixels;
+    const moved = !contact?.xy && diff && diff.outside === diff.pixels;
     const { scale, x, y, w: sw, h: sh } = moved ? paintFocus(w, h, layer, diff.bounds, []) : focus;
     crops.push({ x, y, w: sw, h: sh, scale });
     const dw = sw * scale,

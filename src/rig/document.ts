@@ -122,7 +122,15 @@ const sourceLink = z.strictObject({
   production: z.uuid().optional(),
 });
 export type SourceLink = z.infer<typeof sourceLink>;
-export type Work = { doc: Document; bytes: Uint8Array<ArrayBuffer>; sourceLink?: SourceLink };
+// A file brought in from outside may name an expected illustration. Its
+// checksum can check a file the author chooses, never grant a local lookup.
+const expectedSource = sourceLink.omit({ production: true });
+export type Work = {
+  doc: Document;
+  bytes: Uint8Array<ArrayBuffer>;
+  sourceLink?: SourceLink;
+  expectedSource?: z.infer<typeof expectedSource>;
+};
 
 export async function start(
   bytes: Uint8Array<ArrayBuffer>,
@@ -159,9 +167,14 @@ export function edit(doc: Document, action: Edit | 'undo' | 'redo'): Document {
 
 // A strictly sized JSON section followed by the immutable original. No
 // archive member paths, external references or executable project content.
-export function pack({ doc, bytes, basis, sourceLink }: Work & { basis: Basis }) {
+export function pack({ doc, bytes, basis, sourceLink, expectedSource }: Work & { basis: Basis }) {
   const { format, id, name, kind, revision, original, ...history } = doc;
-  const meta = encode({ doc: { format, id, name, kind, revision, original, ...history }, basis, sourceLink });
+  const meta = encode({
+    doc: { format, id, name, kind, revision, original, ...history },
+    basis,
+    sourceLink,
+    expectedSource,
+  });
   const packed = new Uint8Array(4 + meta.length + bytes.length);
   if (meta.length > 12 * 1024 * 1024 || packed.length > 64 * 1024 * 1024)
     throw new Error('工程超过存档大小限制');
@@ -178,12 +191,22 @@ export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work & { 
     doc,
     basis: saved,
     sourceLink: link,
+    expectedSource: expected,
   } = z
-    .strictObject({ doc: schema, basis, sourceLink: sourceLink.optional() })
+    .strictObject({
+      doc: schema,
+      basis,
+      sourceLink: sourceLink.optional(),
+      expectedSource: expectedSource.optional(),
+    })
     .parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + n))));
   const bytes = packed.slice(4 + n);
   if (doc.original !== (await sha256(bytes))) throw new Error('工程原稿发生变化，不能应用旧绑定');
-  return { doc, bytes, basis: saved, ...(link && { sourceLink: link }) };
+  return {
+    doc, bytes, basis: saved,
+    ...(link && { sourceLink: link }),
+    ...(expected && { expectedSource: expected }),
+  };
 }
 
 // Review choices and unsent words belong to one editor, never a production
@@ -200,7 +223,12 @@ export function portable(work: Work & { basis: Basis }) {
   return pack(detached(work));
 }
 export async function importProject(bytes: Uint8Array<ArrayBuffer>) {
-  const work = detached(await unpack(bytes));
-  work.doc.id = crypto.randomUUID();
-  return work;
+  const original = await unpack(bytes);
+  const work = detached(original);
+  const match = original.sourceLink ?? original.expectedSource;
+  return {
+    ...work,
+    doc: { ...work.doc, id: crypto.randomUUID() },
+    ...(match && { expectedSource: { original: match.original, digest: match.digest } }),
+  };
 }

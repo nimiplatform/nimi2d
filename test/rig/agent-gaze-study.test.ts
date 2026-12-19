@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gazeSamples } from '../../src/rig/agent/gaze-study';
+import { bindPupil, shadeUnderIris } from '../../src/rig/iris-motion';
 import {
   defaultMotion,
+  poseMesh,
+  sample,
   skeleton,
   structure,
   triangulate,
@@ -14,7 +17,7 @@ import type { Figure } from '../../src/rig/stage';
 
 function portrait(
   patch: Partial<Motion>,
-  { mirror = false, indistinct = false, slit = false, partial = false, gain = 1 } = {},
+  { mirror = false, indistinct = false, slit = false, partial = false, gain = 1, offset = 0 } = {},
 ): Figure {
   const layers: Layer[] = [];
   const add = (name: string, x: number, y: number, w: number, h: number, value = 220) => {
@@ -33,8 +36,8 @@ function portrait(
   };
   add('face', 20, 0, 160, 160);
   add('eye_L_sclera', 120, 60, 24, 12);
-  add('eye_L_iris', 128, 62, 8, 8, indistinct ? 220 : 34);
-  add('eye_L_highlight', 130, 64, 2, 2);
+  add('eye_L_iris', 128 + offset, 62, 8, 8, indistinct ? 220 : 34);
+  add('eye_L_highlight', 130 + offset, 64, 2, 2);
   add('eye_L_closed', 120, 66, 24, 2);
   add('cover', 46, 56, 32, 22);
   if (slit || partial) add('screen', 116, 56, 32, 22);
@@ -75,6 +78,62 @@ function portrait(
     missedMasks: new Map(),
   };
 }
+
+test('pupils against either corner slide with the glint, without bending the backing, turning or opening the lid', () => {
+  for (const mirror of [true, false]) {
+    const figure = portrait({ centerGaze: 1 }, { mirror, offset: 8 });
+    const eye = figure.parts[1];
+    const { mesh, layer, joint } = eye;
+    const motion = figure.structure.motion;
+    const w = 24, h = 12;
+    const data = new Uint8ClampedArray(w * 28 * 4);
+    data.fill(255, 0, 4 * w * h);
+    for (let y = 2; y < 10; y++) {
+      const start = (y + 16) * w + (mirror ? 0 : 16);
+      data.fill(255, 4 * start, 4 * (start + 8));
+    }
+    eye.map = {
+      width: w, height: 28,
+      getContext: () => ({ getImageData: () => ({ data: data.slice(), width: w, height: 28 }) }),
+    } as unknown as HTMLCanvasElement;
+    assert.equal(bindPupil({ ...eye, joint: { ...joint, gain: 0 } }), undefined);
+    const slide = bindPupil(eye)!;
+    eye.mesh = slide.mesh;
+    eye.joint = { ...joint, pupil: slide.pupil };
+    const at = (ms: number) => poseMesh(eye.mesh, layer, eye.joint, sample(motion, ms), 0);
+    const first = at(0), held = at(1460);
+    assert.deepEqual(first, at(3200));
+    assert.deepEqual(first.subarray(0, mesh.rest.length), held.subarray(0, mesh.rest.length));
+    for (let i = mesh.rest.length; i < held.length; i += 2) {
+      assert.equal(held[i] - first[i], mirror ? 8 : -8);
+      assert.equal(held[i + 1], first[i + 1]);
+    }
+    assert.equal(new Set(at(900).filter((_, i) => i % 2 === 1)).size, 1);
+    const { measurements, studies } = gazeSamples(figure);
+    assert.equal(measurements.eyes.length, 1);
+    const [{ visiblePx2, deltaPx }] = measurements.eyes;
+    assert.ok(visiblePx2.every((value) => Math.abs(value - 60) < 1));
+    assert.ok(deltaPx && Math.abs(deltaPx[0] - (mirror ? 8 : -8)) < 0.1);
+    assert.ok(studies[0].mask.some(Boolean));
+    const partlyCovered = portrait({ centerGaze: 1 }, { mirror, offset: 8, partial: true });
+    partlyCovered.parts[1] = eye;
+    const visible = gazeSamples(partlyCovered).measurements.eyes[0].visiblePx2;
+    assert.ok(visible[0] < visiblePx2[0] && visible[1] < visiblePx2[1]);
+  }
+});
+
+test('the local backing repair cannot change uncovered, translucent or disconnected paint', () => {
+  const row = [92, 255, 255, 226, 155, 241];
+  const data = Uint8ClampedArray.from(row.flatMap((n) => [n, n, n, 255]));
+  data[15] = 0;
+  const cover = Uint8ClampedArray.from([0, 255, 255, 0, 180, 255].flatMap((a) => [0, 0, 0, a]));
+  const before = data.slice();
+  shadeUnderIris({ width: row.length, height: 1, data } as ImageData, cover);
+  assert.deepEqual(data.subarray(0, 4), before.subarray(0, 4));
+  assert.deepEqual(data.subarray(12), before.subarray(12));
+  assert.ok(data[4] < before[4] && data[8] < before[8]);
+  assert.equal(data[7], 255);
+});
 
 test('the same painted iris moves relative to the aperture, with reflections excluded', () => {
   for (const gaze of [-1, 1]) {

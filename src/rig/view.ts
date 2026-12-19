@@ -3,7 +3,7 @@ export const layout = `
   <button id="undo" aria-label="撤销" title="撤销" disabled><svg viewBox="0 0 24 24"><path d="M10 4 4 10l6 6M4 10h9q7 0 7 8"/></svg></button>
   <button id="redo" aria-label="重做" title="重做" disabled><svg viewBox="0 0 24 24"><path d="m14 4 6 6-6 6M20 10h-9q-7 0-7 8"/></svg></button>
   <button class="name" id="title" title="更改工程名称">原画</button>
-  <span id="saved"></span>
+  <span id="saved" role="status"></span>
   <button id="save" disabled>保存</button>
   <button id="copy" disabled>另存副本</button>
   <button id="export" class="primary" popovertarget="rig-exports">导出 <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
@@ -35,6 +35,7 @@ export const layout = `
     <label><input id="solo" type="checkbox"/>隔离</label>
     <label><input id="crop" type="checkbox"/>框选</label>
     <label hidden><input id="compare" type="checkbox" disabled/>参考图</label>
+    <button id="eyeStudy" hidden aria-haspopup="dialog">对照眼神</button>
   </div>
   <div class="viewport">
     <div class="intro" id="intro">
@@ -84,7 +85,6 @@ export const layout = `
       <h2>头部与眼口</h2>
       <label id="restEyes" hidden><input type="checkbox" id="closedAtRest" /> 闭眼开始，睁眼后眨一次，再闭眼</label>
       <div id="motion"></div>
-      <button id="eyeStudy" hidden aria-haspopup="dialog">对照眼神</button>
       <details><summary>动作信息</summary><p id="info"></p><p>发梢与袖摆随转头和摆臂变化。左眼补偿只影响转头时的半闭眼。</p></details>
     </div>
     <section class="block" id="layer" hidden>
@@ -213,6 +213,8 @@ export const layout = `
         <button id="newTopic" hidden>另提要求</button>
       </div>
       <textarea id="comment" rows="3" maxlength="1600" placeholder="比如，眼睛睁小一点，保留现在的笑容。"></textarea>
+      <button id="pairReference" type="button" hidden>添加 PNG 参考图</button>
+      <input id="pairFile" type="file" accept="image/png" aria-label="为当前工程选择 PNG 参考图" hidden />
       <label id="paintOption"><input type="checkbox" id="allowPaint"/> 必要时补画一处遮挡</label>
       <button id="askForChange" class="primary">试做一版</button>
     </div>
@@ -321,6 +323,21 @@ export const layout = `
     </div>
   </form>
 </dialog>
+<dialog id="pairDialog" aria-labelledby="rig-pairTitle" aria-describedby="rig-pairHint">
+  <form method="dialog">
+    <h2 id="pairTitle">用这张图继续修改？</h2>
+    <div class="pairFrames">
+      <figure><figcaption>分层原稿</figcaption></figure>
+      <figure><figcaption>所选参考图</figcaption></figure>
+    </div>
+    <p id="pairHint"></p>
+    <div class="row">
+      <span>参考图会留在本机。确认试做后才会发给助手。</span>
+      <button value="cancel" autofocus>取消</button>
+      <button value="use" class="primary">使用这张图</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="processDialog" aria-labelledby="rig-processTitle">
   <form method="dialog">
     <div class="row"><h2 id="processTitle"></h2><button autofocus>关闭</button></div>
@@ -352,7 +369,12 @@ export const layout = `
 <dialog id="gazeDialog" aria-labelledby="rig-gazeTitle">
   <form method="dialog">
     <div class="row"><h2 id="gazeTitle">眼神对照</h2><button autofocus>关闭</button></div>
-    <div id="gazeSheet" tabindex="0"></div>
+    <p id="eyeHint"></p>
+    <div id="eyeLooks"></div>
+    <details id="eyeDetail">
+      <summary>逐眼检查选区、移动和回正</summary>
+      <div id="gazeSheet" tabindex="0"></div>
+    </details>
   </form>
 </dialog>
 <dialog id="irisDialog" aria-labelledby="rig-irisTitle">

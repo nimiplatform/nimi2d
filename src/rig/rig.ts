@@ -120,6 +120,7 @@ const flow = z.number().min(0).max(1.5);
 const motionFields = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
+  centerGaze: value.optional(),
   mouth: value,
   singleOpening: z.boolean().optional(),
   reduceLipOverlap: z.boolean().optional(),
@@ -368,6 +369,7 @@ function swing(pose: Pose, { role, swayDelayMs }: Binding) {
 
 export function sample(m: Motion, ms: number): Pose {
   const head = turn(ms);
+  const looking = windowed(ms, 60, 310, 1610, 650);
   // The source expression and the later blink are independent. Setting
   // blink to zero must not expose the hidden eyes at rest.
   const { start, closeMs, openMs } = blinkTiming(m);
@@ -378,7 +380,8 @@ export function sample(m: Motion, ms: number): Pose {
       ? { timeMs: ms, swingDrive: { turn: m.drag * m.turn, lift: m.drag * m.arm } }
       : {}),
     turn: m.turn * head,
-    gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
+    gaze: m.gaze * looking,
+    ...(m.centerGaze && looking ? { centerGaze: m.centerGaze * looking } : {}),
     blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
     ...(m.openEyes === undefined ? {} : { openEyes: m.openEyes }),
     mouth: aperture(m, ms),
@@ -760,6 +763,7 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   hem?: { bottom: number; origin: Float32Array; step: number; min: number; max: number };
   seam?: Float32Array;
   eyelid?: Float32Array;
+  pupil?: { start: number; travel: Float32Array };
   eyeSurface?: {
     left: number;
     right: number;
@@ -1120,6 +1124,11 @@ export function poseMesh(
     if (isEye && eye) {
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
       if (white && iris && (role === 'white' || role === 'lash')) {
+        if (pose.centerGaze && j.pupil && i >= j.pupil.start) {
+          const k = i - j.pupil.start;
+          x += j.pupil.travel[k] * pose.centerGaze;
+          y += j.pupil.travel[k + 1] * pose.centerGaze;
+        }
         const u = clamp((x - white.x) / white.w);
         x += pose.gaze * travel * 4 * u * (1 - u);
       }

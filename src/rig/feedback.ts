@@ -13,7 +13,8 @@ import type { FeedbackDraft } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
 import { authorIntent, requirementSummary } from './agent/requirements';
 import { encodePNG } from './agent/eye-art';
-import { canvas } from './artwork';
+import { canvas, decodeCanvas } from './artwork';
+import { inspectReference } from './reference';
 import { compareTakes } from './compare-takes';
 import { restPose, type Dialogue } from './rig';
 import type { Active } from './project';
@@ -24,6 +25,7 @@ type Editor = {
   scope: () => Promise<NimiAppScope>;
   source: (work: Active) => (() => Promise<Blob>) | undefined;
   link: (work: Active, source: () => Promise<Blob>) => void;
+  pair: (work: Active, image: Blob) => void;
   time: () => number;
   unavailable: () => boolean;
   apply: (work: Active) => void;
@@ -62,16 +64,16 @@ type Session = {
 
 // Projects started from layered artwork may have no linked PNG. In this
 // case the displayed project is the reference, not a new illustration.
-async function reference(work: Active) {
+function reference(figure: Figure) {
   const view = canvas(1, 1),
     stage = new Stage(view);
   try {
-    stage.load(work.figure);
+    stage.load(figure);
     stage.focus('page');
-    stage.draw(restPose(work.figure.structure.motion));
-    const out = canvas(work.page.w, work.page.h);
+    stage.draw(restPose(figure.structure.motion));
+    const out = canvas(figure.page.w, figure.page.h);
     out.getContext('2d')!.drawImage(view, 0, 0, out.width, out.height);
-    return await encodePNG(out);
+    return out;
   } finally {
     stage.dispose();
   }
@@ -87,6 +89,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
   const progress = el('turnProgress'),
     approve = button('approveChange');
   const dialog = el<HTMLDialogElement>('duet');
+  const pairing = el<HTMLDialogElement>('pairDialog');
+  const pair = button('pairReference');
+  const file = el<HTMLInputElement>('pairFile');
+  let picking: Active | undefined;
   const sheet = el<HTMLDialogElement>('processDialog');
   const look = button('processView');
   let frame: string | undefined;
@@ -151,6 +157,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     button('newTopic').disabled = !!state?.reading;
     el('turnQuote').hidden = !quoted;
     button('askForChange').disabled = !state?.draft?.text.trim() || !!active || !!state.reading;
+    pair.disabled = !!active || !!state?.reading;
     button('endTurn').hidden = !running;
     button('resumeChange').hidden = !state?.unfinished || running;
     button('endTurn').disabled = !!state?.pause;
@@ -246,7 +253,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const pending = state.reply?.turns ?? state.suggestion?.job.current.editBase?.dialogue;
     if (pending?.length) prior.push(pending);
     const old = document.createElement('details');
-    if (work.firstRequest || prior.length > 1) {
+    if (work.firstRequest || prior.length > 1 || (work.firstResponse && prior.length)) {
       const summary = document.createElement('summary');
       summary.textContent = prior.length > 1 ? '更早的要求' : '初稿要求';
       old.open = expanded;
@@ -254,6 +261,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (work.firstRequest) textBlock(old, work.firstRequest, 'request');
       conversation.append(old);
     }
+    if (work.firstResponse) textBlock(prior.length ? old : conversation, '助手 · ' + work.firstResponse);
     for (const [i, group] of prior.entries()) {
       const parent = i === prior.length - 1 ? conversation : old;
       for (const note of group) {
@@ -269,9 +277,75 @@ export function feedback(root: HTMLElement, editor: Editor) {
         report(state, editor.message(e), true);
       }
     }
-    el('paintOption').hidden = !editor.source(work);
+    const hasSource = !!editor.source(work);
+    pair.hidden = hasSource;
+    pair.textContent = work.sourceLink || work.expectedSource ? '找回原画 PNG' : '添加 PNG 参考图';
+    el('paintOption').hidden = !hasSource;
     controls();
   }
+  pair.onclick = () => {
+    if (editor.unavailable()) {
+      if (shown) report(shown, '请先结束当前试放或制作。', true);
+      return;
+    }
+    picking = editor.current();
+    file.click();
+  };
+  file.oncancel = () => {
+    picking = undefined;
+  };
+  file.onchange = async () => {
+    const work = picking,
+      state = shown,
+      selected = file.files?.[0];
+    file.value = '';
+    if (!selected || !state || !work || state.reading) return;
+    const valid = () =>
+      picking === work &&
+      editor.current() === work &&
+      isHere(state) &&
+      !el('feedback').hidden &&
+      !editor.source(work) &&
+      !editor.unavailable() &&
+      !state.suggestion &&
+      !active &&
+      !quoted;
+    if (!valid()) return;
+    state.reading = true;
+    controls();
+    try {
+      const { image, matched, keep } = await inspectReference(work, selected);
+      const preview = await decodeCanvas(image).catch(() => {
+        throw new Error('无法打开这张 PNG，请检查文件是否完整。');
+      });
+      if (!valid()) return;
+      const [first, next] = pairing.querySelectorAll('figure');
+      first.append(reference(work.original));
+      next.append(preview);
+      el('pairHint').textContent = matched
+        ? '这张图与工程记录的参考图一致。'
+        : '工程没有原画记录。请核对两边的人物、姿势和位置。';
+      pairing.returnValue = 'cancel';
+      pairing.showModal();
+      await new Promise<void>((resolve) => pairing.addEventListener('close', () => resolve(), { once: true }));
+      if (pairing.returnValue !== 'use' || !valid()) return;
+      const scope = await editor.scope();
+      if (!valid()) return;
+      const paired = await keep(scope).catch(() => {
+        throw new Error('参考图未能保存到本机，工程没有改变。请检查本机存储后重试。');
+      });
+      if (!valid()) return;
+      editor.pair(paired, image);
+      report(state, '');
+    } catch (error) {
+      if (valid()) report(state, editor.message(error), true);
+    } finally {
+      if (picking === work) picking = undefined;
+      if (!pairing.open) pairing.querySelectorAll('canvas').forEach((c) => c.remove());
+      state.reading = false;
+      if (isHere(state)) refresh();
+    }
+  };
   async function recover(work: Active, state: Session) {
     const draft = state.draft;
     const s = await editor.scope();
@@ -284,7 +358,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
     const source = await Production.read(s, history.latest.id, () => {});
     if (!here()) return;
-    if (!editor.source(work) && !work.sourceLink && !source.current.editBase?.stageReference) {
+    if (
+      !editor.source(work) &&
+      !work.sourceLink &&
+      !work.expectedSource &&
+      !source.current.editBase?.stageReference
+    ) {
       const png = await source.source();
       if (!here()) return;
       editor.link(work, async () => png);
@@ -372,11 +451,11 @@ export function feedback(root: HTMLElement, editor: Editor) {
         ' 最多看图和修改 ' +
         (withPaint ? 10 : 6) +
         ' 次。' +
-        (source ? '发送原画' : '发送当前工程的画面') +
+        (source ? '发送参考图' : '发送当前工程的画面') +
         (source && work.firstRequest ? '、初稿要求' : '') +
         (reply ? '、试放、近期修改、上面的问答和这次回复。' : '、试放、近期修改和这次意见。') +
         (withPaint
-          ? models.illustrator!.provider + ' 最多补画一次，会收到原画、要求和选区。'
+          ? models.illustrator!.provider + ' 最多补画一次，会收到参考图、要求和选区。'
           : '不调用绘图模型。') +
         '按实际用量计费，停止后仍可能计费。' +
         requirementSummary(authorIntent(request, reply?.turns)).join('');
@@ -463,7 +542,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
         )
           throw new Error('上次问答已改变，请重新打开「一起改」核对。');
       }
-      const source = q.source ? await q.source() : await reference(q.work);
+      const source = q.source ? await q.source() : await encodePNG(reference(q.work.figure));
       if (q.work !== editor.current() || !isHere(state) || state.pause || editor.unavailable())
         throw new Error('工程或编辑状态已变化，未提交。');
       const limits = { maxCalls: drawing ? 10 : 6, maxDrawings: drawing ? 1 : 0 };
@@ -629,6 +708,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
       .catch((error) => report(state, editor.message(error), true));
   }
   function close() {
+    picking = undefined;
+    pairing.close('cancel');
     sheet.close();
     releaseFrame();
     dialog.close();

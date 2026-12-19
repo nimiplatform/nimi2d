@@ -3,7 +3,7 @@ import { pack } from './document';
 import { extendInk } from './occlusion';
 import { revise, type Active } from './project';
 import { makeRedraw } from './redraw';
-import { canFollow, poseMesh, restPose, type Role } from './rig';
+import { canFollow, poseMesh, restPose, sample, type Operation, type Role } from './rig';
 import { rasterize } from './seam';
 import type { Figure } from './stage';
 
@@ -81,15 +81,21 @@ function checkPieces(
   figure: Figure,
   queue: Uint32Array,
   follow?: string,
+  inFrontOf?: string,
 ) {
   const { data, width: w, height: h } = scene;
   const front = new Uint8Array(w * h);
+  const depth = figure.structure.order.indexOf(inFrontOf ?? '');
+  if (inFrontOf !== undefined && depth < 0) throw new Error('请指定静物要挡住的现有图层。');
+  const lower = new Set(figure.structure.order.slice(0, depth + 1));
+  const protect = inFrontOf ? new Uint8Array(w * h) : undefined;
   const occluded = 1,
     actor = 2,
     visited = 3;
   atRest(figure, (p, rgba, j, role, id) => {
     const parent = follow ? follow === id : role !== 'stationary' && role !== 'fixed';
     front[p] = parent && rgba[j + 3] >= 128 && ink[4 * p + 3] >= 128 ? actor : occluded;
+    if (protect) protect[p] = lower.has(id) || rgba[j + 3] !== 255 ? 1 : 0;
   });
   for (let i = 0; i < front.length; i++) {
     if (front[i] === visited) continue;
@@ -106,7 +112,10 @@ function checkPieces(
       // Moving ink must never carry a copy of an eye, a prior touch-up
       // or a stroke that the artist removed from the original.
       if (front[p] || ink[4 * p + 3]) {
-        if (follow) data.fill(0, 4 * p, 4 * p + 4);
+        // A foreground piece may extend behind an opaque hand above it.
+        // Never cover visible lower paint at rest or borrow a character pixel.
+        if (follow || (protect && (!front[p] || protect[p]))) data.fill(0, 4 * p, 4 * p + 4);
+        else if (protect) ink[4 * p + 3] = 255;
       } else if (data[4 * p + 3] >= 128) visible = true;
       front[p] = visited;
       queue[count++] = p;
@@ -142,13 +151,13 @@ function matchesSubject({ data }: ImageData, ink: Uint8ClampedArray) {
   return match * 2 > solid;
 }
 
-function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure) {
+function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure, inFrontOf?: string) {
   const { width: w, height: h, data } = scene;
   const distance = new Int16Array(w * h).fill(-1),
     queue = new Uint32Array(w * h);
   const alpha = (i: number) => ink[4 * i + 3];
-  if (piece) checkPieces(scene, ink, piece, queue);
   const aligned = matchesSubject(scene, ink);
+  if (piece) checkPieces(scene, ink, piece, queue, undefined, inFrontOf);
   let end = 0;
   for (let i = 0; i < distance.length; i++) {
     if (!data[4 * i + 3]) {
@@ -215,10 +224,99 @@ export async function addScenePiece(
   source: HTMLCanvasElement,
   name: string,
   path: string,
+  inFrontOf?: string,
 ): Promise<Active> {
   const scene = cutSource(work, source, name, path);
-  completeScene(scene, subject(work.original), work.figure);
-  return insertScene(work, scene, name.trim());
+  completeScene(scene, subject(work.original), work.figure, inFrontOf);
+  return insertScene(work, scene, name.trim(), undefined, inFrontOf);
+}
+
+// Sample only the support and its one-pixel contact line, in artwork pixels.
+// A hand passing over a rail can be intentional. Report the actual crossing
+// and the earlier contact that went empty, so the artist can see the difference.
+export function propContact(figure: Figure, id: string, times: number[]) {
+  const { parts, page, structure } = figure;
+  const { motion } = structure;
+  const rank = parts.findIndex((p) => p.layer.id === id);
+  const layer = parts[rank].layer;
+  const x = Math.max(0, layer.x - 1),
+    y = Math.max(0, layer.y - 1);
+  const w = Math.min(page.w, layer.x + layer.w + 1) - x;
+  const h = Math.min(page.h, layer.y + layer.h + 1) - y;
+  const images = parts.map((p) => pixels(p.map));
+  const actor = [false, ...parts.map((p) => p.joint.role !== 'stationary')];
+  const prop = new Uint8Array(w * h);
+  function frame(ms: number) {
+    const pose = ms ? sample(motion, ms) : restPose(motion);
+    const owner = new Uint8Array(prop.length);
+    for (const [k, { layer, joint, mesh }] of parts.entries()) {
+      if (k === rank && ms) continue;
+      const xy = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
+      rasterize(
+        { mesh, xy, image: images[k] },
+        { x, y, w, h },
+        w,
+        h,
+        (p) => {
+          if (k === rank) prop[p] = 1;
+          else owner[p] = k + 1;
+        },
+        128,
+      );
+    }
+    return owner;
+  }
+  const rest = frame(0);
+  const visible = (p: number) => prop[p] && rest[p] <= rank;
+  const contact: number[] = [];
+  for (let p = 0; p < rest.length; p++) {
+    if (!actor[rest[p]] || visible(p)) continue;
+    const side = (p % w && visible(p - 1)) || (p % w < w - 1 && visible(p + 1));
+    if (side || visible(p - w) || visible(p + w)) contact.push(p);
+  }
+  const frames = times.map((ms) => {
+    const now = frame(ms);
+    let retreatPx = 0,
+      gapPx = 0,
+      overPx = 0,
+      behindPx = 0,
+      revealedPx = 0;
+    let gap, over, reveal, behind;
+    for (const p of contact) {
+      if (!actor[now[p]] || (prop[p] && now[p] <= rank)) retreatPx++;
+      if (!prop[p] && !now[p]) {
+        gapPx++;
+        gap ??= p;
+      }
+    }
+    for (let p = 0; p < prop.length; p++) {
+      if (!prop[p]) continue;
+      if (visible(p) && actor[now[p]]) {
+        if (now[p] > rank) {
+          overPx++;
+          over ??= p;
+        } else {
+          behindPx++;
+          behind ??= p;
+        }
+      } else if (rest[p] > rank && now[p] <= rank) {
+        revealedPx++;
+        reveal ??= p;
+      }
+    }
+    const spot = gap ?? over ?? reveal ?? behind;
+    const xy = spot === undefined ? undefined : ([x + (spot % w), y + Math.floor(spot / w)] as const);
+    return { ms, retreatPx, gapPx, overPx, behindPx, revealedPx, xy };
+  });
+  const [peak] = frames.sort(
+    (a, b) =>
+      b.gapPx - a.gapPx ||
+      b.overPx - a.overPx ||
+      b.revealedPx - a.revealedPx ||
+      b.behindPx - a.behindPx ||
+      b.retreatPx - a.retreatPx,
+  );
+  return { contactPx: contact.length, sampledMs: times, ...peak };
 }
 
 export async function addAccessory(
@@ -265,7 +363,13 @@ function cutSource(work: Active, source: HTMLCanvasElement, name: string, path: 
   return scene;
 }
 
-async function insertScene(work: Active, scene: ImageData, name?: string, follow?: string): Promise<Active> {
+async function insertScene(
+  work: Active,
+  scene: ImageData,
+  name?: string,
+  follow?: string,
+  inFrontOf?: string,
+): Promise<Active> {
   const box = svgLayerBounds(scene, 1);
   if (!box) throw new Error('选区内没有可见的原画笔触。');
   const { x, y, w, h } = box;
@@ -287,7 +391,9 @@ async function insertScene(work: Active, scene: ImageData, name?: string, follow
   );
   if (follow) addition.accessory = true;
   else if (name) addition.scenePiece = true;
-  const next = await revise(work, [addition]);
+  const changes: Operation[] = [addition];
+  if (inFrontOf) changes.push({ kind: 'stack', layer: id, inFrontOf });
+  const next = await revise(work, changes);
   pack(next);
   return next;
 }

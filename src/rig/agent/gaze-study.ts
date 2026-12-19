@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
-import type { Active } from '../project';
-import { duration, neutral, poseMesh, sample, type Box, type Point, type Pose } from '../rig';
+import { buildRevision, type Active } from '../project';
+import { duration, neutral, poseMesh, restPose, sample, type Box, type Point, type Pose } from '../rig';
 import { rasterize, type Raster } from '../seam';
 import { Stage, type Figure } from '../stage';
 import { lensSource } from '../visibility';
@@ -15,12 +15,13 @@ const round = (n: number) => Math.round(n * 100) / 100;
 
 // A shared crop scale, centred on each posed eye. Whole-head translation
 // cannot count as movement within the aperture.
-function extent({ mesh, xy }: Raster) {
+function extent({ mesh, xy }: Raster, pupilStart = xy.length) {
   let left = Infinity,
     top = Infinity,
     right = -Infinity,
     bottom = -Infinity;
   for (const i of mesh.triangles) {
+    if (i * 2 >= pupilStart) continue;
     left = Math.min(left, xy[i * 2]);
     top = Math.min(top, xy[i * 2 + 1]);
     right = Math.max(right, xy[i * 2]);
@@ -112,8 +113,9 @@ export function gazeSamples(figure: Figure) {
   const studies = eyes.map(({ p, index, iris, side }) => {
     const i = index - start;
     const marks = lensSource(p, images[i])!;
-    const a = extent(baseline[i]),
-      b = extent(held[i]);
+    const rim = p.joint.pupil?.start;
+    const a = extent(baseline[i], rim),
+      b = extent(held[i], rim);
     const scale = Math.max((1.4 * Math.max(a.w, b.w)) / width, (1.8 * Math.max(a.h, b.h)) / height);
     const crop = ({ x, y }: Box) => ({
       x: x - (width * scale) / 2,
@@ -132,7 +134,14 @@ export function gazeSamples(figure: Figure) {
       visiblePx2: [before.area, after.area] as Point,
       deltaPx: travel(before.centers, after.centers, reference),
     };
-    return { reference, current, mask: before.mask, measurement };
+    const { mesh, layer, joint } = p;
+    // Frame all variants from the same unsteered opening. Using the
+    // current gaze here would move the camera as the artist tried a look.
+    const straight = { ...pose, gaze: 0, centerGaze: 0 };
+    const anchor = extent({
+      mesh, image: images[i], xy: poseMesh(mesh, layer, joint, straight, motion.leftCorrection),
+    }, rim);
+    return { reference, current, anchor, mask: before.mask, measurement };
   });
   const measurements = {
     restClosed,
@@ -144,7 +153,7 @@ export function gazeSamples(figure: Figure) {
   return { measurements, studies, pose };
 }
 
-export function gazeStudy(work: Active, source: HTMLCanvasElement) {
+export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
   const { figure } = work;
   const {
     page,
@@ -161,14 +170,16 @@ export function gazeStudy(work: Active, source: HTMLCanvasElement) {
   g.font = '600 17px system-ui, sans-serif';
   g.fillStyle = '#f4f6f9';
   g.textAlign = 'center';
-  const titles = ['原画', '可见虹膜选区', '睁眼基准', '动作 · ' + atMs + ' ms', '回正 · ' + returnMs + ' ms'];
+  const titles = [source ? '原画' : '起始画面', '可见虹膜选区', '睁眼基准', '动作 · ' + atMs + ' ms', '回正 · ' + returnMs + ' ms'];
   titles.forEach((s, i) => g.fillText(s, col(i) + width / 2, 27));
   g.textAlign = 'left';
   const sideName = (side: Side) => (side === 'viewerRight' ? '画面右眼' : '画面左眼');
   const surface = canvas(1, 1);
   const stage = new Stage(surface);
+  const resolution = Math.ceil(3 * width * Math.max(page.w / page.h, page.h / page.w));
+  const portraits: { name: string; image: HTMLCanvasElement; setting: { centerGaze: number; gaze: number } }[] = [];
   try {
-    stage.load(figure, Math.ceil(3 * width * Math.max(page.w / page.h, page.h / page.w)));
+    stage.load(figure, resolution);
     for (const [index, { mask, reference, current, measurement }] of studies.entries()) {
       const y = 43 + index * rowHeight;
       function frame(n: number, box: Box, at: Pose) {
@@ -190,19 +201,10 @@ export function gazeStudy(work: Active, source: HTMLCanvasElement) {
           height,
         );
       }
-      const sx = source.width / page.w,
-        sy = source.height / page.h;
-      g.drawImage(
-        source,
-        reference.x * sx,
-        reference.y * sy,
-        reference.w * sx,
-        reference.h * sy,
-        col(0),
-        y,
-        width,
-        height,
-      );
+      if (source) {
+        const sx = source.width / page.w, sy = source.height / page.h;
+        g.drawImage(source, reference.x * sx, reference.y * sy, reference.w * sx, reference.h * sy, col(0), y, width, height);
+      } else frame(0, reference, restPose(motion));
       frame(2, reference, neutral);
       g.drawImage(sheet, col(2), y, width, height, col(1), y, width, height);
       const overlay = canvas(cols, rows);
@@ -226,6 +228,43 @@ export function gazeStudy(work: Active, source: HTMLCanvasElement) {
       g.fillText(movement, col(0) + 96, y + height + 25);
       g.fillText('可见面积约  ' + visiblePx2.join(' → ') + ' px²', col(3), y + height + 25);
     }
+    // Keep the pose, camera and other features fixed. The face gives the
+    // two eyes context that a pair of independently centred crops cannot.
+    const face = figure.parts.find((p) => p.joint.role === 'face')?.layer;
+    if (face) {
+      const a = studies[0].anchor, b = studies.at(-1)!.anchor;
+      const left = a.x - a.w / 2, right = b.x + b.w / 2;
+      const span = Math.min(1.12 * Math.max(face.w, face.h), (right - left) * (studies.length === 1 ? 5 : 2.4));
+      const mid = (left + right) / 2;
+      const eyeY = (a.y + b.y) / 2;
+      const box = { x: mid - span / 2, y: eyeY - span * 0.43, w: span, h: span };
+      const capture = (name: string, centerGaze: number, gaze: number) => {
+        const image = canvas(360, 360);
+        stage.focus(box);
+        stage.draw({ ...pose, centerGaze, gaze });
+        if (surface.getContext('webgl2')?.isContextLost()) throw new Error('眼神试放中断。');
+        const { view } = stage;
+        const sx = surface.width / (view.span * page.w), sy = surface.height / (view.span * page.h);
+        image.getContext('2d')!.drawImage(surface, (box.x - view.x * page.w) * sx, (box.y - view.y * page.h) * sy,
+          span * sx, span * sy, 0, 0, image.width, image.height);
+        portraits.push({ name, image, setting: { centerGaze, gaze } });
+      };
+      capture('当前', motion.centerGaze ?? 0, motion.gaze);
+      const trial = (centerGaze: number) => {
+        if (!!motion.centerGaze === !!centerGaze) return figure;
+        return buildRevision(work.original, [...work.doc.past, {
+          kind: 'motion', motion: { ...motion, centerGaze },
+        }], work.textures);
+      };
+      if (motion.centerGaze) stage.load(trial(0), resolution);
+      capture('沿用原眼神', 0, 0);
+      const aimed = trial(1);
+      stage.load(aimed, resolution);
+      const center = aimed.parts.some((part) => part.joint.pupil) ? 1 : 0;
+      capture('偏左', center, -0.65);
+      capture('居中', center, 0);
+      capture('偏右', center, 0.65);
+    }
   } finally {
     stage.dispose();
   }
@@ -238,5 +277,24 @@ export function gazeStudy(work: Active, source: HTMLCanvasElement) {
     col(0),
     sheet.height - 17,
   );
-  return { sheet, measurements };
+  return { sheet, measurements, portraits };
+}
+
+export function gazeComparison(study: ReturnType<typeof gazeStudy>) {
+  const { sheet, portraits } = study;
+  if (!portraits.length) return sheet;
+  const all = canvas(sheet.width, sheet.height + 268);
+  const g = all.getContext('2d')!;
+  g.fillStyle = '#19212a';
+  g.fillRect(0, 0, all.width, all.height);
+  g.fillStyle = '#f4f6f9';
+  g.textAlign = 'center';
+  g.font = '600 17px system-ui, sans-serif';
+  portraits.forEach(({ name, image }, i) => {
+    const x = 14 + i * (width + 6);
+    g.drawImage(image, x, 8, width, width);
+    g.fillText(name, x + width / 2, 254);
+  });
+  g.drawImage(sheet, 0, 268);
+  return all;
 }

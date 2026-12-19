@@ -1,7 +1,8 @@
 import { canvas, pixels, tint } from '../artwork';
+import { lensPaint } from '../iris-motion';
 import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
-import { compositionStrip, contactSheet, type Contact } from './contacts';
+import { compositionStrip, contactSheet, type Contact, type RevealDetail } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
 import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
@@ -58,26 +59,18 @@ function isolate(figure: Figure, ids: Set<string>): Figure {
     // Preserve the original eye mesh, lid and gaze. A selected child still
     // needs its parent's alpha mask when the white itself is hidden.
     const { width, height } = layer.texture;
-    const map = canvas(width, height);
-    const ctx = map.getContext('2d')!;
-    if (visible) {
+    let backing: HTMLCanvasElement | undefined;
+    if (visible && part.joint.pupil) {
+      backing = canvas(width, height);
+      backing.getContext('2d')!.drawImage(part.map, 0, 0);
+    } else if (visible) {
+      backing = canvas(width, height);
       const image = pixels(layer.texture);
       for (const stain of figure.structure.stains)
         if (stain.layers.includes(layer.id)) tint(image.data, width, height, layer, figure.page, stain);
-      ctx.putImageData(image, 0, 0);
-      ctx.globalCompositeOperation = 'source-atop';
+      backing.getContext('2d')!.putImageData(image, 0, 0);
     }
-    ctx.scale(width / layer.w, height / layer.h);
-    for (const child of children) {
-      const { x, y, w, h } = child.layer;
-      ctx.drawImage(child.map, x - layer.x, y - layer.y, w, h);
-    }
-    if (!visible) {
-      ctx.resetTransform();
-      ctx.globalCompositeOperation = 'destination-in';
-      ctx.drawImage(layer.texture, 0, 0);
-    }
-    return { ...part, map };
+    return { ...part, map: lensPaint(layer, backing, children, !!part.joint.pupil) };
   });
   return { ...figure, parts };
 }
@@ -159,7 +152,11 @@ export function motionDetails(work: Active, original: HTMLCanvasElement) {
   const overlaps: Overlap[] = [];
   const seams = inspectSeams(work.figure, overlaps);
   const matte = inspectMatte(work.figure, original);
-  const { revealed } = inspectTrails(work);
+  const revealed: RevealDetail[] = inspectTrails(work).revealed.map((area, i) => ({
+    ...area,
+    detail: seams.length + matte.length + i + 1,
+    reveal: i + 1,
+  }));
   const contacts: Contact[] = [...seams, ...matte, ...revealed];
   const cuts = inspectOpenings(work, original);
   const openings: Opening[] = cuts.map(({ layer, bounds, texels }, i) => ({
@@ -235,7 +232,10 @@ export async function filmstrip(
   times: number[],
   layers?: string[],
   bounds?: [number, number, number, number],
-  review?: { original: HTMLCanvasElement; contacts: Contact[]; show?: Preview },
+  review?: { original: HTMLCanvasElement; show?: Preview } & (
+    | { contacts: Contact[] }
+    | { trails: RevealDetail[] }
+  ),
   reference?: HTMLCanvasElement,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (
@@ -322,6 +322,8 @@ export async function filmstrip(
       stage.focus('page');
       stage.draw(restPose(figure.structure.motion));
       details = referenceDetail(reference, surface, bounds);
+    } else if (review && 'trails' in review) {
+      details = contactSheet(figure, stage, surface, review.original, review);
     } else if (review) {
       stage.focus('page');
       const overview = compositionStrip(

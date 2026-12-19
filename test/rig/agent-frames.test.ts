@@ -72,6 +72,10 @@ test('local comparisons keep the neutral and moving marks in one view at the sam
   assert.ok(crop.x < 7 && crop.y < 11);
   assert.ok(crop.x + crop.side > 62 && crop.y + crop.side > 88);
   assert.deepEqual(contactCrop({ ...paint, restBounds: paint.bounds, bounds: paint.restBounds }), crop);
+  const close = contactCrop(paint, true);
+  assert.ok(close.side < crop.side);
+  assert.ok(close.x < 7 && close.y < 11);
+  assert.ok(close.x + close.side > 62 && close.y + close.side > 88);
   const seam = contactCrop({
     kind: 'gap',
     ms: 890,

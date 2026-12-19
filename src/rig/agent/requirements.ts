@@ -10,6 +10,7 @@ import {
 } from '../rig';
 
 export const motionDefaults = {
+  centerGaze: 0,
   openEyes: 1,
   hairFlow: 1,
   clothFlow: 1,
@@ -26,7 +27,7 @@ export function motionValues(m: Motion) {
 
 const curves = {
   转头: ['turn'],
-  注视: ['gaze'],
+  注视: ['gaze', 'centerGaze'],
   眨眼: ['blink', 'blinkMs', 'blinkCloseMs', 'blinkOpenMs', 'closedAtRest', 'leftCorrection'],
   睁眼: ['openEyes'],
   发梢: ['hairFlow', 'drag'],

@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
-import { addAccessory, addBackdrop, hasBackdrop } from '../../src/rig/backdrop';
+import { paintOwners } from '../../src/rig/agent/paint-owners';
+import { addAccessory, addBackdrop, addScenePiece, hasBackdrop, propContact } from '../../src/rig/backdrop';
 import { edit, pack, start, unpack } from '../../src/rig/document';
 import { pixels } from '../../src/rig/artwork';
 import { buildRevision, revise } from '../../src/rig/project';
@@ -88,7 +89,7 @@ test.after(() => {
   for (const key of ['CSS', 'Path2D', 'document', 'Image']) Reflect.deleteProperty(globalThis, key);
 });
 const path = 'M36 12H60V27H36Z M43 13H59V26H43Z';
-async function setup() {
+async function setup(prop = rim, hand = false) {
   const layer = (id: string, name: string, x: number, y: number, w: number, h: number): Layer => ({
     id,
     name,
@@ -104,11 +105,12 @@ async function setup() {
     layers: [layer('p0', 'body', 12, 31, 28, 26), layer('p1', 'face', 16, 5, 25, 28)],
     warnings: [],
   };
+  if (hand) page.layers.push(layer('p2', 'hand_L', 42, 31, 8, 23));
   const original = buildFigure(page, structure(page, []));
   const source = new Sheet(width, height).paint((x, y) =>
     page.layers.some((l) => x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h)
       ? skin
-      : rim(x, y)[3]
+      : prop(x, y)[3]
         ? metal
         : [65, 82, 100, 255],
   );
@@ -126,6 +128,85 @@ const at = (f: Figure, id: string, t: number) => {
   const p = f.parts.find((p) => p.layer.id === id)!;
   return poseMesh(p.mesh, p.layer, p.joint, sample(f.structure.motion, t), 0);
 };
+
+function owners(figure: Figure, ms: number) {
+  const { labels } = paintOwners(figure, ms, { x: 0, y: 0, w: width, h: height }, width, height);
+  return (x: number, y: number) => figure.parts[labels[y * width + x] - 1]?.layer.id;
+}
+
+test('a foreground rail stops the torso crossing its rim and exposes the retreating edge for review', async (t) => {
+  selection = (x, y) => (x >= 3 && x < 59 && y >= 34 && y < 45 ? metal : transparent);
+  t.after(() => {
+    selection = rim;
+  });
+  const { work, source } = await setup(selection);
+  const outline = 'M3 34H59V45H3Z';
+  const behind = await addScenePiece(work, source, 'rail', outline);
+  const next = await addScenePiece(work, source, 'rail', outline, 'p0');
+  assert.deepEqual(next.figure.structure.order, ['p0', 'p2', 'p1']);
+  const review = propContact(next.figure, 'p2', [60, 950, 1460, 2200]);
+  assert.ok(review.gapPx > 0 && review.retreatPx >= review.gapPx);
+  assert.ok(review.behindPx > 0);
+  assert.equal(review.overPx, 0);
+  const old = owners(behind.figure, review.ms),
+    moved = owners(next.figure, review.ms);
+  const rest = owners(next.figure, 0);
+  const [x, y] = review.xy!;
+  assert.equal(rest(x, y), 'p0');
+  assert.equal(moved(x, y), undefined);
+  let stopped = 0;
+  for (let v = 34; v < 45; v++)
+    for (let u = 3; u < 59; u++) {
+      if (old(u, v) === 'p0' && moved(u, v) === 'p2') stopped++;
+      assert.equal(rest(u, v), u >= 12 && u < 40 ? 'p0' : 'p2');
+    }
+  assert.equal(stopped, review.behindPx);
+  await assert.rejects(addScenePiece(work, source, 'rail', outline, 'p9'), /现有图层/);
+  const saved = await unpack(pack(next));
+  const textures = await readRedraws(work.page, saved.doc.past);
+  const undo = edit(saved.doc, 'undo');
+  assert.deepEqual(buildRevision(work.original, undo.past, textures).structure.order, ['p0', 'p1']);
+  const again = buildRevision(work.original, edit(undo, 'redo').past, textures);
+  assert.deepEqual(again.structure.order, next.figure.structure.order);
+  assert.deepEqual(propContact(again, 'p2', review.sampledMs), review);
+  const [choice] = propose(work, next, work).choices;
+  const kept = await applyChoices(work, next, work, [choice.id]);
+  assert.deepEqual(kept.figure.structure.order, next.figure.structure.order);
+});
+
+test('a support behind a moving hand fills only its own paint and keeps a real opening', async (t) => {
+  selection = (x, y) =>
+    ((x >= 35 && x < 68 && y >= 40 && y < 49) || (x >= 38 && x < 47 && y >= 16 && y < 40)) &&
+    !(x >= 57 && x < 61 && y >= 43 && y < 46)
+      ? metal
+      : transparent;
+  t.after(() => {
+    selection = rim;
+  });
+  const { work, source } = await setup(selection, true);
+  const original = pack(work),
+    before = pixels(source).data;
+  const outline = 'M35 40H38V16H47V40H68V49H35Z M57 43H61V46H57Z';
+  const next = await addScenePiece(work, source, 'handle', outline, 'p0');
+  assert.deepEqual(next.figure.structure.order, ['p0', 'p3', 'p1', 'p2']);
+  const rest = owners(next.figure, 0);
+  assert.equal(rest(39, 24), 'p1');
+  assert.equal(rest(45, 44), 'p2');
+  assert.equal(rest(58, 44), undefined);
+  const review = propContact(next.figure, 'p3', [60, 950, 1460, 2200]);
+  assert.ok(review.overPx > 0 && review.revealedPx > 0);
+  const moved = owners(next.figure, review.ms);
+  assert.equal(moved(58, 44), undefined);
+  const piece = next.figure.parts[1].layer,
+    data = pixels(piece.texture).data;
+  for (let i = 0; i < data.length; i += 4)
+    if (data[i + 3]) assert.deepEqual([...data.subarray(i, i + 4)], metal);
+  for (const ms of review.sampledMs)
+    for (const layer of work.page.layers)
+      assert.deepEqual(at(next.figure, layer.id, ms), at(work.figure, layer.id, ms));
+  assert.deepEqual(pack(work), original);
+  assert.deepEqual(pixels(source).data, before);
+});
 test('the author can restore a separate background without disturbing later motion edits', async () => {
   const { work, source } = await setup();
   const before = pixels(source).data;

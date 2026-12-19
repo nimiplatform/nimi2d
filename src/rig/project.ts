@@ -15,6 +15,7 @@ export type Active = Work & {
   original: Figure;
   // From this device's verified source receipt, never from a portable project.
   firstRequest?: string;
+  firstResponse?: string;
   digest?: string;
   saved?: number;
 };

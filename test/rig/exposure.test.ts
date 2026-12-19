@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspectExposure } from '../../src/rig/agent/exposure';
+import { motionDetails } from '../../src/rig/agent/frames';
 import { inspectTrails, trailSites, trailPaint } from '../../src/rig/agent/trail';
 import { protectInk } from '../../src/rig/agent/patch';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
@@ -121,6 +122,20 @@ async function repairedSeam(retouch: 'line' | 'dot' | false = false, supported =
   slide(work.figure, [0, 20]);
   return work;
 }
+
+test('a moving repair has separate close-up and paint numbers, and a pose can remove it', async () => {
+  const work = await repairedSeam();
+  work.figure.parts[1].joint.role = 'arm';
+  const source = work.original.page.layers[0].texture;
+  const { revealed, contacts } = motionDetails(work, source);
+  const trail = revealed.find((area) => area.repairedUnder?.includes('p1'))!;
+  assert.equal(trail.reveal, 1);
+  assert.ok(trail.detail > trail.reveal);
+  assert.equal(contacts[trail.detail - 1], trail);
+  assert.equal(revealed[trail.reveal - 1], trail);
+  slide(work.figure, [0, 0]);
+  assert.deepEqual(motionDetails(work, source).revealed, []);
+});
 
 test('only a revealed inner edge takes the local repair by default, leaving the filtering rim and the rest of the patch alone', async () => {
   const work = await repairedSeam();

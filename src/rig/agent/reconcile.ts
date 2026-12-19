@@ -28,6 +28,7 @@ export type Choice = {
 const labels: Record<string, string> = {
   turn: '转头',
   gaze: '注视',
+  centerGaze: '眼神回中',
   blink: '闭眼',
   blinkMs: '闭眼停顿',
   blinkCloseMs: '合上眼睛',
@@ -259,6 +260,11 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
   const edits: Operation[] = [];
   const motion = { ...c.motion };
   const defaults: Partial<Motion> = motionDefaults;
+  const touched = (key: keyof Motion) => {
+    const original = a.motion[key] ?? defaults[key];
+    return original !== (c.motion[key] ?? defaults[key]) ||
+      authored.some((op) => op.kind === 'motion' && (op.motion[key] ?? defaults[key]) !== original);
+  };
   for (const k of new Set([...Object.keys(a.motion), ...Object.keys(b.motion)] as (keyof typeof motion)[])) {
     const before = a.motion[k] ?? defaults[k],
       target = b.motion[k] ?? defaults[k],
@@ -271,9 +277,8 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         before: display(before, k),
         current: display(now, k),
         proposed: display(target, k),
-        conflict:
-          before !== now ||
-          authored.some((op) => op.kind === 'motion' && (op.motion[k] ?? defaults[k]) !== before),
+        // Steering an eye and choosing its centre both change where it looks.
+        conflict: k === 'gaze' || k === 'centerGaze' ? touched('gaze') || touched('centerGaze') : touched(k),
       })
     ) {
       if (b.motion[k] === undefined) delete motion[k];

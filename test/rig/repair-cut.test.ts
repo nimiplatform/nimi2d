@@ -71,7 +71,7 @@ test.after(() => {
   for (const key of ['Image', 'ImageData', 'document']) Reflect.deleteProperty(globalThis, key);
 });
 
-async function picture(extra = false) {
+async function picture(extra = false, splitFace = false) {
   const source = canvas(w, h),
     raw = bitmap(w, h),
     map = bitmap(w, h);
@@ -95,6 +95,7 @@ async function picture(extra = false) {
             : paper;
       raw.data.set([...colour, 255], p);
       map.data.set([face && !gap ? 255 : 0, hair ? 255 : 0, body ? 255 : 0, 255], p);
+      if (splitFace && face && !gap && x < 91) map.data[p + 1] = 255;
     }
   source.getContext('2d')!.putImageData(raw, 0, 0);
   if (extra) {
@@ -108,7 +109,13 @@ async function picture(extra = false) {
   const id = (x: number, y: number) => plate.labels[y * w + x];
   const parts = [
     { label: 'coat', role: 'body', region: id(100, 150), overlap: 0 },
-    { label: 'portrait', role: 'face', region: id(104, 94), overlap: 0 },
+    {
+      label: 'portrait',
+      role: 'face',
+      region: id(104, 94),
+      ...(splitFace && { additionalRegions: [id(72, 57)] }),
+      overlap: 0,
+    },
     { label: 'hair', role: 'hair', region: id(110, 32), overlap: 0 },
   ] as const;
   const recipe = cutRecipe.parse({
@@ -124,6 +131,34 @@ async function picture(extra = false) {
   const cheek = { region: parts[1].region, polygon: [129, 79, 136, 79, 136, 86, 129, 86] };
   return { source, bytes, recipe, work, iris, cheek, raw };
 }
+
+test('a repair inside a second face swatch uses the saved primary after reopening', async () => {
+  const { source, bytes, recipe, work, iris, cheek, raw } = await picture(true, true);
+  const face = recipe.parts[1];
+  assert.ok(face.region && face.additionalRegions);
+  const [other] = face.additionalRegions;
+  assert.notEqual(other, face.region);
+  const first = await previewCut(work, source, bytes, recipe, iris);
+  const reopened = await prepare(await unpack(pack(first.work)));
+  const saved = cutRecipe.parse(JSON.parse(JSON.stringify(first.recipe)));
+  const second = await previewCut(reopened, source, bytes, saved, cheek);
+  assert.deepEqual(second.recipe.parts, recipe.parts);
+  assert.deepEqual(second.recipe.patches, [iris, cheek]);
+  assert.equal(second.work.page.layers.length, 3);
+  for (const [x, y] of [[76, 57], [132, 82]]) {
+    const layer = second.work.page.layers[1];
+    const i = 4 * ((y - layer.y) * layer.w + x - layer.x);
+    const p = 4 * (w * y + x);
+    assert.deepEqual(pixels(layer.texture).data.slice(i, i + 4), raw.data.slice(p, p + 4));
+  }
+  const swapped = { ...iris, region: other };
+  await assert.rejects(previewCut(work, source, bytes, recipe, swapped), /脸部/);
+  for (const bad of [[], [face.region], [16], [other, other]]) {
+    const copy = structuredClone(recipe);
+    copy.parts[1].additionalRegions = bad;
+    assert.equal(cutRecipe.safeParse(copy).success, false);
+  }
+});
 
 test('replay keeps a numbered background exclusion and another layer’s approved repair', async () => {
   const { source, bytes, recipe, work, iris, cheek } = await picture(true);

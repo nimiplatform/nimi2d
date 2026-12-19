@@ -108,10 +108,8 @@ export function canvasOptions(choice: Pick<Choice, 'sizes' | 'ratios'>, width: n
   };
 }
 
-// Confirm the caller's canvas frame from the two IHDRs before either upload.
-async function checkPatchInput(blob: Blob, dimensions: { w: number; h: number }, limit?: number) {
-  if (limit && blob.size > limit) throw new Error('底图或蒙版超过该模型的输入上限。');
-  if (blob.type !== 'image/png' || blob.size < 33) throw new Error('底图和蒙版都需要 PNG 文件。');
+export async function pngSize(blob: Blob) {
+  if (blob.type !== 'image/png' || blob.size < 33) throw new Error('请选择完整的 PNG 文件。');
   const header = new DataView(await blob.slice(0, 24).arrayBuffer());
   if (
     header.getUint32(0) !== 0x89504e47 ||
@@ -119,12 +117,19 @@ async function checkPatchInput(blob: Blob, dimensions: { w: number; h: number },
     header.getUint32(8) !== 13 ||
     header.getUint32(12) !== 0x49484452
   )
-    throw new Error('底图或蒙版的 PNG 文件格式错误。');
+    throw new Error('PNG 文件格式错误。');
+  return { width: header.getUint32(16), height: header.getUint32(20) };
+}
+
+// Confirm the caller's canvas frame from the two IHDRs before either upload.
+async function checkPatchInput(blob: Blob, dimensions: { w: number; h: number }, limit?: number) {
+  if (limit && blob.size > limit) throw new Error('底图或蒙版超过该模型的输入上限。');
+  const { width, height } = await pngSize(blob);
   if (
     dimensions.w <= 0 ||
     dimensions.h <= 0 ||
-    header.getUint32(16) !== dimensions.w ||
-    header.getUint32(20) !== dimensions.h
+    width !== dimensions.w ||
+    height !== dimensions.h
   )
     throw new Error('底图、蒙版和所选画布尺寸必须相同。');
 }

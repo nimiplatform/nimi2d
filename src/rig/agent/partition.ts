@@ -164,8 +164,29 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
   return { image, map, original, crop, ...resolved };
 }
 
-export type Assignment = Plan[number] & { region: number; side?: 'left' | 'right' };
+export type Assignment = Plan[number] & {
+  region: number;
+  additionalRegions?: number[];
+  side?: 'left' | 'right';
+};
 export type PartChoice = Omit<Assignment, 'region'> & { region?: number; detachedIds?: number[] };
+
+// Keep the printed numbers stable for repairs. A D-only layer has no colour
+// number and will receive its own slot after the last measured swatch.
+export function regionOwners(plan: PartChoice[]) {
+  const owners = [0];
+  let count = 0;
+  for (const { region, additionalRegions } of plan) {
+    if (additionalRegions && (!region || !additionalRegions.length)) return;
+    if (region === undefined) continue;
+    for (const id of [region, ...(additionalRegions ?? [])]) {
+      if (!Number.isInteger(id) || id < 1 || id > colours.length || owners[id]) return;
+      owners[id] = region;
+      count++;
+    }
+  }
+  if (count >= 3 && owners.length === count + 1) return owners;
+}
 
 // After four-connected ownership is settled, a fine diagonal stroke can
 // remain unclaimed. Require a single solid neighbour's identity across
@@ -367,10 +388,17 @@ type Piece = Omit<Layer, 'id'>;
 // Never change an independent swatch, a strand connected to its parent,
 // a hole or a decoration deliberately assigned its own binding.
 export function faceDetails(labels: Uint8Array, width: number, parts: Assignment[]) {
-  const face = parts.find((p) => p.role === 'face')?.region;
+  const face = parts.find((p) => p.role === 'face');
   if (!face) return;
-  const eligible = new Set(parts.filter((p) => p.role === 'hair' || p.role === 'body').map((p) => p.region));
-  const count = new Uint32Array(parts.length + 1);
+  const faceRegions = new Set([face.region, ...(face.additionalRegions ?? [])]);
+  // Both the primary and the additional colours of an explicit group are spoken for.
+  const eligible = new Set(
+    parts
+      .filter((p) => !p.additionalRegions && (p.role === 'hair' || p.role === 'body'))
+      .map((p) => p.region),
+  );
+  if (!eligible.size) return;
+  const count = new Uint32Array(colours.length + 1);
   for (const id of labels) count[id]++;
   const seen = new Uint8Array(labels.length);
   const queue = new Uint32Array(labels.length);
@@ -389,7 +417,7 @@ export function faceDetails(labels: Uint8Array, width: number, parts: Assignment
         if (q < 0 || q >= labels.length || Math.abs((q % width) - (p % width)) > 1) {
           surrounded = false;
         } else if (labels[q] !== id) {
-          if (labels[q] !== face) surrounded = false;
+          if (!faceRegions.has(labels[q])) surrounded = false;
         } else if (!seen[q]) {
           seen[q] = 1;
           queue[end++] = q;
@@ -397,7 +425,7 @@ export function faceDetails(labels: Uint8Array, width: number, parts: Assignment
       }
     }
     if (!surrounded || end * 2 >= count[id]) continue;
-    for (let k = 0; k < end; k++) labels[queue[k]] = face;
+    for (let k = 0; k < end; k++) labels[queue[k]] = face.region;
     count[id] -= end;
   }
 }
@@ -437,13 +465,11 @@ export function assignInk(
   sceneIds: number[] = [],
 ) {
   const colors = plan.filter((p): p is PartChoice & { region: number } => p.region !== undefined);
-  const keys = colors.map((p) => p.region);
-  if (
-    keys.length !== plate.regions.length ||
-    new Set(keys).size !== keys.length ||
-    keys.some((k) => !plate.regions[k - 1])
-  )
-    throw new CutIssue('请给每个实测色块指定一个部件。');
+  const owners = regionOwners(plan);
+  if (!owners || owners.length !== plate.regions.length + 1)
+    throw new CutIssue('请将每个实测色号恰好分配一次。合并色号时请指定主色号。');
+  if (!assemblySchema.safeParse(plan.map(({ label, role, overlap }) => ({ label, role, overlap }))).success)
+    throw new CutIssue('请保留至少三个独立部件，包含一张脸和躯干。');
   const actions: DetachedChoice[] = sceneIds.map((id) => ({ id, target: 'scene' }));
   for (const assigned of plan) {
     if (assigned.region === undefined && assigned.detachedIds?.length !== 1)
@@ -452,9 +478,13 @@ export function assignInk(
   }
   const labels = plate.labels.slice();
   faceDetails(labels, width, colors);
-  const result = applyDetached(width, labels, plate.ink, plate.detached, actions, keys.length);
+  const result = applyDetached(width, labels, plate.ink, plate.detached, actions, owners.length - 1, owners);
   const parts = plan.map((p) => ({ ...p, region: p.region ?? result.targets[p.detachedIds![0]] }));
-  const order = [0, ...result.boxes.map((_, index) => parts.findIndex((p) => p.region === index + 1) + 1)];
+  const order = [0];
+  for (const [index, part] of parts.entries()) {
+    order[part.region] = index + 1;
+    for (const id of part.additionalRegions ?? []) order[id] = index + 1;
+  }
   return { ...result, parts, order };
 }
 

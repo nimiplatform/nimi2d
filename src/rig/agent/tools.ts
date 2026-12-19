@@ -13,7 +13,7 @@ import { irisComparison, reviewIrises } from '../iris-review';
 import { edit } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
-import { addAccessory, addBackdrop, addScenePiece } from '../backdrop';
+import { addAccessory, addBackdrop, addScenePiece, propContact } from '../backdrop';
 import {
   type Operation,
   type Point,
@@ -35,7 +35,7 @@ import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
 import type { ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
-import { planSchema, assemblySchema, maskRoles, partition, readMap } from './partition';
+import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
@@ -57,13 +57,14 @@ import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
-import { gazeStudy } from './gaze-study';
+import { gazeComparison, gazeStudy } from './gaze-study';
 import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { eyeEvidence } from './eye-evidence';
 import { previewCut, type CutRecipe } from './repair-cut';
 import { NoRecoverableInk, type ReferenceSelection } from './reference-paint';
 import { trailSites, repairTrail } from './trail';
+import type { Exposure } from './exposure';
 import { recoverOpenings } from './openings';
 import { dimensions, recommendPlacement } from './registration';
 import type { Production } from './record';
@@ -84,6 +85,10 @@ const reason = str({
 });
 
 const drawingTools = new Set(['draw_layers', 'separate_ink', 'paint_open_eyes', 'restore_hidden']);
+
+function hasTrail(area: Exposure) {
+  return !!(area.repairedUnder?.length || area.outlineTo?.length);
+}
 
 function matchesIllustrator(job: Production, choice: Choice) {
   return job.current.illustrator === choice.provider && job.current.illustrationRevision === choice.revision;
@@ -263,7 +268,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       remaining >= 4 &&
       r.candidate.fitted &&
       job.revealed?.digest === r.candidate.digest &&
-      job.revealed.areas.some((area) => area.repairedUnder?.length || area.outlineTo?.length)
+      job.revealed.areas.some(hasTrail)
     );
   if (name === 'refine_edges')
     return (
@@ -456,20 +461,36 @@ export function productionTools(
         throw new ToolProblem('请选择已对齐原画上的一个完整区域，不要同时指定图层或其他细节。');
       crop = [x, y, w, h];
     }
-    const report = review ?? (detail || area ? motionDetails(work, source) : undefined);
+    // A different pose can move or remove a reveal. The previous take
+    // only tells us to look again, never which paint or masks to use.
+    const seen = job.revealed;
+    const watched = candidate?.fitted && !layers && seen?.areas.some(hasTrail) ? seen : undefined;
+    const refresh = watched && watched.digest !== candidate?.digest;
+    const report = review ?? (detail || area || refresh ? motionDetails(work, source) : undefined);
     if (detail) {
       const spot = report?.contacts[detail - 1];
       if (!spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
       crop = spot.bounds;
     }
+    // Enlarge the largest two actionable exposures. Further close-ups
+    // remain available by detail number without resending a full review.
+    const trails = !review && !crop ? report?.revealed.filter(hasTrail).slice(0, 2) : undefined;
     const sample =
       review?.sample ??
-      (await filmstrip(work.figure, focus, times, layers, crop, undefined, area ? source : undefined));
+      (await filmstrip(
+        work.figure,
+        focus,
+        times,
+        layers,
+        crop,
+        trails?.length ? { original: source, trails, show } : undefined,
+        area ? source : undefined,
+      ));
     // Only the successfully rendered version can supply recovery masks.
     if (report && candidate && job.current.candidate?.digest === candidate.digest)
       job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
     job.faceInView = false;
-    if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
+    if (!review && !trails?.length) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
     if (view === 'final' && candidate) {
       lastCheck = { digest: candidate.digest, blockers: checks.blockers };
@@ -498,7 +519,12 @@ export function productionTools(
         repairableGaps: gaps,
         seams: report?.seams ?? inspectSeams(work.figure),
         matte: report?.matte,
-        revealed: report?.revealed,
+        revealed: report?.revealed ?? (!refresh ? watched?.areas : undefined),
+        enlargedDetails: trails?.map((trail) => trail.detail),
+        ...(report?.revealed.some(hasTrail) && available(job, 'repair_trail') && {
+          trailCheck:
+            'Compare original, rest and movement. A revealed area may be intentional. If a duplicate line stays behind, try local repair_trail with this take and reveal before repainting the same mask. Use detail to zoom.',
+        }),
         openings: report?.openings,
         overlaps: report?.overlaps,
         fringe: edgeOptions(job, work, source),
@@ -918,7 +944,7 @@ export function productionTools(
   const assign = defineTool({
     name: 'assign_regions',
     description:
-      'Assign each colour region exactly once in back-to-front order, including one face and a body. For any unassigned strokes marked D use each ID once in a part’s detachedIds or explicitly exclude scenery with sceneIds. The tool returns the original face crop.',
+      'Use every printed colour number once across at least three parts in back-to-front order, including one face and a body. Keep independent props and foreground occluders separate. Use every D group once in detachedIds or exclude scenery with sceneIds. Returns the original face crop.',
     parameters: obj({
       sceneIds: detachedIds,
       originalEyes: oneOf(['open', 'closed', 'obscured'], {
@@ -956,6 +982,14 @@ export function productionTools(
               description: 'The printed colour number. Omit only for a new layer made of a single D group.',
             }),
           ),
+          additionalRegions: opt(
+            arr(int({ minimum: 1, maximum: 16 }), {
+              minItems: 1,
+              maxItems: 15,
+              description:
+                'If one part spans several colours, keep region as its main number and list the others here, e.g. eye or lip strokes belonging to the face. All move together.',
+            }),
+          ),
           detachedIds,
           label: str({
             minLength: 1,
@@ -980,10 +1014,6 @@ export function productionTools(
     ) =>
       act(api.taskId, reason, async () => {
         if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
-        const plan = assemblySchema.safeParse(
-          parts.map(({ label, role, overlap }) => ({ label, role, overlap })),
-        );
-        if (!plan.success) throw new ToolProblem('Assign one face and a torso first.');
         const bytes = await mapBytes(job);
         let cut: CutRecipe;
         try {
@@ -1063,20 +1093,22 @@ export function productionTools(
     name: 'inspect_gaze',
     replay: 'safe',
     description:
-      'Compare the source eyes, selected iris ink, gaze during the turn, and return. Check whether real pupils move toward the intended target. Use inspect_portrait for normalized coordinates before marking either eye again.',
+      'Compare whole-face gaze trials at the same head angle, source eyes, iris selection, current turn and return. Use inspect_portrait for coordinates before marking eyes again.',
     parameters: obj({ reason }),
     execute: ({ reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
-        const { sheet, measurements } = gazeStudy(work, source);
-        const sample = new Uint8Array(await (await encodePNG(sheet)).arrayBuffer());
+        const study = gazeStudy(work, source);
+        const sample = new Uint8Array(await (await encodePNG(gazeComparison(study))).arrayBuffer());
         job.faceInView = false;
         show?.(sample, '眼神对照');
         return {
           sample,
           text: {
             take: job.current.candidate!.number,
-            ...measurements,
+            ...study.measurements,
+            faceTrialsFromLeft: study.portraits.map(({ name, setting }) => ({ name, ...setting })),
+            trialNote: 'Top row: current and alternatives. Only direct_motion changes the take. A centered pupil does not guarantee eye contact. Compare both eyes together and preserve the intended expression.',
             units:
               'Iris ink delta from the open reference relative to the eye aperture, in illustration pixels. Right and down are positive. No shared visible pigment means unknown. Travel alone does not prove eye contact.',
           },
@@ -1469,7 +1501,7 @@ export function productionTools(
     name: 'view_motion',
     replay: 'safe',
     description:
-      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. To zoom a numbered detail in the latest review pass its one-based index and include its ms, zero and return in times. The order is seams, matte, revealed, openings. Use area to compare missing objects with source paint. Omit layers for the composite or isolate IDs.',
+      'Inspect rendered motion. Use face for eyes and lips, chest for cuffs, all for body. Zoom a current detail (seams, matte, revealed, openings) with its detail number and include its ms, zero and return in times. For revealed use detail here, reveal in repair_trail. Use area to compare missing objects with source paint. Omit layers for the composite or isolate IDs.',
     parameters: obj({
       focus,
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
@@ -1507,6 +1539,11 @@ export function productionTools(
     parameters: obj({
       turn: opt(signed),
       gaze: opt(signed),
+      centerGaze: opt(num({
+        minimum: 0,
+        maximum: 1,
+        description: 'Draw each painted pupil toward the middle of its opening before applying gaze. 0 keeps its original placement. Compare inspect_gaze trials on the whole face first.',
+      })),
       blink: opt(unit),
       openEyes: opt(
         num({
@@ -1753,6 +1790,7 @@ export function productionTools(
     requireVisible: boolean,
     action: string,
     alsoChange?: string,
+    contact?: ReturnType<typeof propContact>,
   ): Promise<Result> {
     const revealed = job.revealed;
     const change = await previewPaint(
@@ -1760,6 +1798,7 @@ export function productionTools(
       proposed.figure,
       id,
       revealed?.digest === job.current.candidate?.digest ? revealed?.areas : undefined,
+      contact,
     );
     signal.throwIfAborted();
     if (!change && requireVisible) throw new ToolProblem('试放中未看到这笔修改，未保存。请检查图层和遮挡。');
@@ -1779,6 +1818,11 @@ export function productionTools(
         rest,
         motionChanges: motion,
         ms,
+        ...(contact && {
+          contact,
+          contactGuide:
+            'At the sampled frame shown, retreatPx counts vacated actor-side contact pixels, gapPx those left empty. overPx and behindPx count moving paint crossing above or behind the visible prop, revealedPx newly uncovered estimates. Inspect any gap or crossing at xy before keeping. A crossing may be intentional.',
+        }),
         rows: ['at rest', ms + ' ms', 'visible layers BEFORE editing: rest, motion, key'],
         owners: change.owners,
         source:
@@ -1830,7 +1874,7 @@ export function productionTools(
   const prop = defineTool({
     name: 'extract_prop',
     description:
-      'Preview missing strokes from the original PNG as a separate layer. Set follow to the ID of the moving part an accessory touches. Omit follow ONLY for stationary supports behind the figure. Trace visible paint tightly in unposed document pixels with closed SVG paths. Even-odd fill: nested paths leave holes, overlaps cancel. Preserve clear openings. Compare both poses before keep_patch. No drawing charge.',
+      'Preview one missing object from the original PNG. Use follow for a moving accessory OR inFrontOf to place a still object immediately above that layer. Keep hands passing in front on higher layers. Omit both for a support behind the figure. Trace only this object in unposed pixels with closed SVG paths. Even-odd fill preserves openings. Check motion and estimated hidden paint before keep_patch. No drawing charge.',
     parameters: obj({
       take: int({ minimum: 1 }),
       name: str({
@@ -1840,17 +1884,19 @@ export function productionTools(
       }),
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+[Zz]$', maxLength: 3000 }),
       follow: opt(id),
+      inFrontOf: opt(id),
       reason,
     }),
-    execute: ({ take: version, name, path, follow }, api) =>
+    execute: ({ take: version, name, path, follow, inFrontOf }, api) =>
       act(api.taskId, follow ? '对照原画里的配饰' : '对照原画里的静物', async () => {
+        if (follow && inFrontOf) throw new ToolProblem('静物可以遮挡角色，配饰可以跟随部位，请只选一种。');
         const { candidate, maxCalls, calls, restoreOnly, eyesOnly, painting, partition, needsFace } =
           job.current;
         if (
           !candidate?.fitted ||
           candidate.number !== version ||
           job.revealed?.digest !== candidate.digest ||
-          !(follow ? job.canExtractAccessory : job.canExtractProp) ||
+          !(follow || inFrontOf ? job.canExtractAccessory : job.canExtractProp) ||
           restoreOnly ||
           eyesOnly ||
           painting ||
@@ -1859,18 +1905,24 @@ export function productionTools(
           job.unbound.length ||
           maxCalls - calls < 3
         )
-          throw new ToolProblem('请核对当前动作与原画。配饰要选跟随部位，静物需有对应的布景或裁切。');
+          throw new ToolProblem('请核对当前动作与原画。配饰要选跟随部位，前景要指定被遮挡的图层。');
         const base = await current();
         job.paintReview = undefined;
+        if (inFrontOf && !base.doc.generated) throw new ToolProblem('前景静物需要从当前原画分层的工程提取。');
         let proposed;
         try {
           proposed = follow
             ? await addAccessory(base, source, name, path, follow)
-            : await addScenePiece(base, source, name, path);
+            : await addScenePiece(base, source, name, path, inFrontOf);
         } catch (error) {
           throw new ToolProblem(error instanceof Error ? error.message : '请沿原画上的物件重新圈选。');
         }
-        const layer = proposed.figure.structure.order[0];
+        const layer = proposed.figure.structure.order.find((id) => !base.figure.structure.bindings.has(id))!;
+        const contact = inFrontOf
+          ? propContact(proposed.figure, layer, [
+              ...new Set([950, 1460, 2200, ...playback(proposed.figure.structure.motion).slice(1, -1)]),
+            ])
+          : undefined;
         return comparePatch(
           api.taskId,
           layer,
@@ -1878,6 +1930,8 @@ export function productionTools(
           proposed,
           true,
           follow ? '跟随' + part(base, follow).name : '从原画取回静物',
+          undefined,
+          contact,
         );
       }),
   });
@@ -1916,7 +1970,7 @@ export function productionTools(
   const trail = defineTool({
     name: 'repair_trail',
     description:
-      'Preview a ghost outline repair on one revealed area. Use its base as id. Choose a cover from repairedUnder to extend just the underpainting. With carryOutline true choose a cover from outlineTo instead. This moves a continuous outer stroke to that foreground and fills underneath. Compare both poses, preserve texture and only save an improvement.',
+      'Preview a local ghost outline repair using the current take, reveal and base as id. Try a cover from repairedUnder to extend the existing fill without another drawing. Only for a duplicated contour, carryOutline true and a cover from outlineTo propose moving the line onto the foreground for author review. Compare both poses and keep only an improvement.',
     parameters: obj({
       id,
       take: int({ minimum: 1 }),

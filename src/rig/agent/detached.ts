@@ -133,6 +133,7 @@ export function applyDetached(
   measured: Detached,
   choices: readonly DetachedChoice[],
   regionCount: number,
+  owners?: readonly number[],
 ) {
   checkSize(width, labels, ink);
   const { mask, items } = measured;
@@ -167,12 +168,15 @@ export function applyDetached(
     bottom: 0,
     visible: 0,
   }));
+  // Check coverage on the raw swatches but measure each approved part once.
+  if (owners) for (let i = 1; i <= regionCount; i++) boxes[i - 1] = boxes[owners[i] - 1];
   for (let p = 0; p < labels.length; p++) {
     const id = mask[p],
       a = ink[p * 4 + 3];
     if (id > items.length || labels[p] > regionCount || !!id !== (!labels[p] && !!a))
       throw new CutIssue(stale);
     if (labels[p] && a) existing.add(labels[p]);
+    if (owners) next[p] = owners[labels[p]];
     if (id) {
       next[p] = targets[id];
       if (!next[p]) matte.fill(0, p * 4, p * 4 + 4);

@@ -329,6 +329,93 @@ const threeParts: PartChoice[] = [
   { label: 'body', role: 'body', region: 2, overlap: 0 },
   { label: 'arm', role: 'arm', region: 3, overlap: 0 },
 ];
+
+test('explicit groups preserve the chosen owner, independent foreground, original ink and D numbering', () => {
+  const { map, ink } = strips();
+  for (const [x, y, colour, size] of [
+    [12, 12, 'FFFF00', 5],
+    [12, 22, 'FF00FF', 5],
+    [12, 32, '00FFFF', 5],
+    [28, 12, 'FFFF00', 8],
+    [44, 12, 'FF8000', 5],
+  ] as const)
+    for (let v = y; v < y + size; v++)
+      for (let u = x; u < x + size; u++) map.data.set(rgba(colour), 4 * at(u, v));
+  const detached = at(68, 24);
+  ink.set([100, 110, 120, 157], 4 * detached);
+  const plate = resolveMap(map, ink);
+  const before = plate.labels.slice();
+  const id = (x: number, y: number) => before[at(x, y)];
+  const face = id(19, 12),
+    coat = id(32, 28),
+    arm = id(52, 28),
+    stripe = id(13, 13),
+    eye = id(13, 23),
+    prop = id(13, 33),
+    cuff = id(45, 13);
+  assert.equal(plate.regions.length, 7);
+  const plan: PartChoice[] = [
+    { ...threeParts[1], region: coat, additionalRegions: [stripe] },
+    { ...threeParts[2], region: arm, additionalRegions: [cuff] },
+    { ...threeParts[0], region: eye, additionalRegions: [face] },
+    { label: 'prop', role: 'fixed', region: prop, overlap: 0 },
+    { label: 'pin', role: 'features', detachedIds: [1], overlap: 0 },
+  ];
+  const cut = assignInk(width, plate, plan);
+  assert.deepEqual(
+    cut.parts.map((p) => p.region),
+    [coat, arm, eye, prop, 8],
+  );
+  assert.deepEqual(
+    cut.parts.map((p) => cut.order[p.region]),
+    [1, 2, 3, 4, 5],
+  );
+  assert.equal(cut.labels[detached], 8);
+  assert.equal(cut.labels[at(13, 13)], coat);
+  assert.equal(cut.labels[at(29, 13)], coat);
+  assert.equal(cut.labels[at(45, 13)], arm);
+  assert.equal(cut.labels[at(13, 33)], prop);
+  assert.equal(cut.labels[at(19, 12)], eye);
+  assert.equal(cut.boxes[eye - 1].left, 8);
+  assert.equal(cut.boxes[coat - 1].left, 12);
+  assert.equal(cut.boxes[coat - 1].visible, plate.boxes[coat - 1].visible + plate.boxes[stripe - 1].visible);
+  assert.deepEqual(plate.labels, before);
+  assert.deepEqual(cut.ink, ink);
+  // Reversing the primary must not move a small island inside the face onto it.
+  plan[0] = { ...plan[0], region: stripe, additionalRegions: [coat], detachedIds: [1] };
+  const again = assignInk(width, plate, plan.slice(0, 4));
+  assert.equal(again.labels[at(13, 13)], stripe);
+  assert.equal(again.labels[at(32, 28)], stripe);
+  assert.equal(again.labels[detached], stripe);
+  assert.equal(again.boxes[stripe - 1].right, 69);
+  assert.deepEqual(plate.labels, before);
+  const bundled = assignInk(width, plate, [
+    { ...plan[0], additionalRegions: [coat, cuff] },
+    { ...plan[1], additionalRegions: undefined },
+    ...plan.slice(2, 4),
+  ]);
+  assert.equal(bundled.labels[at(45, 13)], stripe);
+  assert.equal(bundled.labels[at(52, 28)], arm);
+  assert.equal(bundled.labels[at(13, 33)], prop);
+});
+
+test('a group cannot reuse, invent or omit a colour, attach colours to D alone or collapse the rig', () => {
+  const { map, ink } = strips();
+  const plate = resolveMap(map, ink);
+  const [face, body, arm] = threeParts;
+  for (const additionalRegions of [[], [1], [2, 2], [4], [0], [2.5]])
+    assert.throws(() => assignInk(width, plate, [{ ...face, additionalRegions }, body, arm]));
+  assert.throws(() => assignInk(width, plate, [{ ...face, additionalRegions: [3] }, body]));
+  assert.throws(() => assignInk(width, plate, [face, body, { ...arm, role: 'face' }]));
+  assert.throws(() => assignInk(width, plate, [face, { ...body, role: 'hair' }, arm]));
+  ink.set([11, 22, 33, 255], 4 * at(68, 24));
+  const withD = resolveMap(map, ink);
+  const loose = { ...arm, region: undefined, detachedIds: [1] };
+  assert.throws(() => assignInk(width, withD, [face, body, { ...loose, additionalRegions: [3] }]));
+  assert.throws(() => assignInk(width, withD, [face, body, loose]));
+  assert.throws(() => assignInk(width, withD, [{ ...face, additionalRegions: [2] }, body, loose]));
+});
+
 test('a two-part result, a shifted outline or an undecided independent piece cannot enter assembly', () => {
   const merged = strips([black, red, green, green]);
   const shifted = strips(undefined, 12);

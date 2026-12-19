@@ -20,7 +20,7 @@ import {
 import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
 import { available, productionTools } from '../../src/rig/agent/tools';
 import { edit, importProject, pack, portable, start, unpack } from '../../src/rig/document';
-import { keepReference, readReference } from '../../src/rig/reference';
+import { inspectReference, keepReference, readReference } from '../../src/rig/reference';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import { revise, type Active } from '../../src/rig/project';
 import { defaultMotion, eyeTimes, sample, structure, type Page } from '../../src/rig/rig';
@@ -338,11 +338,23 @@ test('a moving object can use a verified paired source without a background perm
   const trace = { name: '饰带', path: 'M1 2H27V34Z', reason: '找回发饰', take: candidateRef.number };
   const invalid = await invoke(job, choice, 41, 'extract_prop', trace);
   assert.ok(invalid.isError);
+  const mixed = await invoke(job, choice, 42, 'extract_prop', { ...trace, follow: 'p1', inFrontOf: 'p0' });
+  assert.ok(mixed.isError);
+  assert.match(JSON.stringify(mixed.output), /只选一种/);
+  assert.equal(job.paintReview, undefined);
+  assert.deepEqual(job.current.candidate, candidateRef);
   await job.checkpoint(work, true, { editing: { stageReference: true, at: 0, project: work.doc.id } });
   job.unbound = [];
   job.revealed = { digest: job.current.candidate!.digest, masks: new Map(), areas: [] };
   assert.equal(available(job, 'extract_prop'), false);
   assert.equal(job.canExtractAccessory, false);
+  const blocked = await invoke(job, choice, 43, 'extract_prop', {
+    ...trace,
+    take: job.current.candidate!.number,
+    inFrontOf: 'p0',
+  });
+  assert.ok(blocked.isError);
+  assert.equal(job.paintReview, undefined);
   assert.deepEqual(submits, []);
 });
 
@@ -1788,5 +1800,44 @@ test('a paired source is stored once for local copies and missing or changed byt
   files.delete(keys[0]);
   await assert.rejects(readReference(job.scope, local));
   assert.equal((await unpack(pack(local))).doc.original, work.doc.original);
+  assert.deepEqual(submits, []);
+});
+
+test('a portable work needs the author’s choice, while an existing checksum can only be restored exactly', async () => {
+  const { job, files, submits } = await session();
+  const work = await candidate();
+  // Two decodable 48 × 64 PNGs, same canvas and name, different pixels.
+  const png = (body: string) => new File([Buffer.from(body, 'base64')], '角色.png', { type: 'image/png' });
+  const first = png('iVBORw0KGgoAAAANSUhEUgAAADAAAABACAAAAAB5S6uaAAAAJElEQVR4nO3LMQEAAAwCIFvav4kZdg9+0qMIgiAIgiAIgvA1DAMEFD2XIx24AAAAAElFTkSuQmCC');
+  const second = png('iVBORw0KGgoAAAANSUhEUgAAADAAAABACAAAAAB5S6uaAAAAJElEQVR4nO3LMQEAAAwCIPunMpoZdg9+0qMIgiAIgiAIgvA1DEdNAIjpfeqQAAAAAElFTkSuQmCC');
+  const unpaired = { ...work, ...(await importProject(portable(work))) };
+  const paths = [...files.keys()];
+  await assert.rejects(inspectReference(unpaired, new File(['bad'], '角色.png', { type: 'image/png' })), /PNG/);
+  await assert.rejects(inspectReference(unpaired, new File([first], '角色.jpg', { type: 'image/jpeg' })), /PNG/);
+  const choice = await inspectReference(unpaired, first);
+  assert.equal(choice.matched, false);
+  assert.equal((await inspectReference(unpaired, second)).matched, false);
+  assert.deepEqual([...files.keys()], paths);
+  const paired = await choice.keep(job.scope);
+  assert.equal(paired.doc, unpaired.doc);
+  assert.equal(paired.figure, unpaired.figure);
+  const local = { ...work, ...(await unpack(pack(paired))) };
+  assert.deepEqual(await (await readReference(job.scope, local))!.image.arrayBuffer(), await first.arrayBuffer());
+  await assert.rejects(inspectReference(local, second), /原画不符/);
+  const external = pack({ ...local, sourceLink: { ...local.sourceLink!, production: job.current.id } });
+  const imported = { ...work, ...(await importProject(external)) };
+  assert.notEqual(imported.doc.id, local.doc.id);
+  assert.equal(await readReference(job.scope, imported), undefined);
+  const reopened = { ...work, ...(await unpack(pack(imported))) };
+  assert.equal(await readReference(job.scope, reopened), undefined);
+  await assert.rejects(inspectReference(reopened, second), /原画不符/);
+  const restored = await inspectReference(reopened, first);
+  assert.equal(restored.matched, true);
+  const linked = await restored.keep(job.scope);
+  assert.equal(linked.sourceLink?.production, undefined);
+  assert.equal(linked.expectedSource, undefined);
+  assert.equal((await readReference(job.scope, linked))?.firstRequest, undefined);
+  assert.equal((await unpack(portable(imported))).expectedSource, undefined);
+  assert.equal((await unpack(portable(linked))).sourceLink, undefined);
   assert.deepEqual(submits, []);
 });
