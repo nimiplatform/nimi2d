@@ -2873,8 +2873,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function resumeOption(r: Receipt) {
     const plate = reviewMap(r);
     const regions = button('useRegions');
-    regions.hidden = !plate;
-    regions.textContent = pickedMap ? '用这份分区图继续' : '用已画好的分区继续';
+    const search = !current && !r.waiting && canReviewMap(r) && noLayerSource(r);
+    regions.hidden = !plate && !search;
+    regions.textContent = !plate ? '查找同一张原画的分区图'
+      : pickedMap ? '用这份分区图继续' : '用已画好的分区继续';
     const needsDrawing = canRequestEyes(r);
     button('underpaint').textContent = r.needsFace ? '另建睁眼候选' : '检查并补画遮挡处';
     button('underpaint').hidden =
@@ -3209,21 +3211,41 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   button('useRegions').onclick = () =>
     void run(async () => {
       const draft = production;
-      const map = draft && reviewMap(draft.current);
-      if (!draft || jobAbort || !map) return;
-      const [source, bytes] = await Promise.all([
-        draft.source(),
-        ai.savedDrawing(draft.scope, 'png', map.partition, map.digest),
-      ]);
-      await readMap(await decodeCanvas(source), bytes);
-      if (production !== draft || jobAbort || map !== reviewMap(draft.current)) return;
+      if (!draft || current || jobAbort || draft.current.id !== runs.value) return;
+      const start = draft.current;
+      const selected = reviewMap(start);
+      const version = latestRead;
+      const stillHere = () => production === draft && !current && !jobAbort && draft.current === start &&
+        runs.value === start.id && latestRead === version && reviewMap(start) === selected;
+      if (!selected) job('正在本机查找这张原画的分区图…');
+      let map: MapResult | undefined, bytes: Uint8Array<ArrayBuffer>;
+      try {
+        map = selected ?? await draft.previousMap();
+        if (!stillHere()) return;
+        if (!map) return job('没有找到同一张原画的可用分区图。未调用模型。');
+        const source = await draft.source();
+        bytes = await ai.savedDrawing(draft.scope, 'png', map.partition, map.digest);
+        await readMap(await decodeCanvas(source), bytes);
+      } catch {
+        if (stillHere()) job('无法核对这份分区图，请检查本机的原画和分区记录。未调用模型。');
+        return;
+      }
+      if (!stillHere()) return;
+      if (!selected) {
+        pickedMap = map;
+        showFilm(bytes, '同一张原画的分区图');
+        resumeOption(start);
+        job('找到了这张原画的分区图。用它继续会另存候选，保留这次记录。');
+        return;
+      }
       await verify(true, map);
     });
   history.onchange = () => {
     if (!pickedMap) return;
     pickedMap = undefined;
     invalidate();
-    button('useRegions').hidden = true;
+    if (production) resumeOption(production.current);
+    else button('useRegions').hidden = true;
     button('raw').hidden = true;
   };
   button('resume').onclick = () => void run(() => verify(true));

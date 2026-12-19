@@ -81,6 +81,8 @@ After separating the layers, the assistant can use a close-up to check whether e
 
 If the first partition is rejected for exceeding the input limit, the assistant may use a smaller reference for another drawing within the approved budget. Fine details may be harder to separate. Studio still takes the paint from the original at full resolution. A new drawing can incur another charge.
 
+If the drawing allowance runs out before any layers are ready, select **查找同一张原画的分区图**. Studio checks local production records for a partition of the same illustration without calling a model. Preview it before deciding whether to continue. Continuing uses the vision model only and saves a separate candidate.
+
 During production, choose **试播草稿** to watch an early draft while the assistant keeps working. Choose **试播新版** when a new version is ready. Previewing makes no additional model calls.
 
 If a smile breaks up during speech, ask the assistant to separate the teeth and lower lip. Check the corners of the mouth before accepting, especially in a small portrait or where reflections are bright.

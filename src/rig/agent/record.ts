@@ -551,6 +551,18 @@ export class Production {
         : source,
     );
   }
+  async previousMap() {
+    const r = this.current;
+    if (r.waiting || !noLayerSource(r) || !canReviewMap(r)) return;
+    for await (const { record } of listProductions(this.scope)) {
+      if (this.current !== r) return;
+      if (
+        record && record.id !== r.id && record.source === r.source &&
+        record.status === 'ready' && !record.editBase && !record.waiting && !record.painting &&
+        !record.guide && !record.partition && record.candidate?.fitted && record.mapResult
+      ) return record.mapResult;
+    }
+  }
   async source() {
     const entry = await this.archive.read(base(this.current.id) + 'source.png');
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');

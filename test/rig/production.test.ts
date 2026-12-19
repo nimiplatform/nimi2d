@@ -707,6 +707,40 @@ test('saved artwork can be inspected on a separate budget without reopening the 
   assert.equal(submits.length, 0);
 });
 
+test('an empty commission can find a local partition only for the same original and an eligible record', async () => {
+  const { job, choice, submits, lookups, reopen } = await session();
+  const source = job.current.source;
+  await job.update({ calls: 2, drawings: 2, maxDrawings: 2, status: 'paused' });
+  const make = async (bytes: string, name: string) => {
+    const owner = await Production.start(job.scope, new File([bytes], name), 'private brief',
+      { director: { provider: '视觉', revision: '1' }, illustrator: choice },
+      { maxCalls: 10, maxDrawings: 2 }, noop);
+    await owner.checkpoint(await candidate(), true);
+    const mapResult = { partition: crypto.randomUUID(), digest: 'b'.repeat(64) };
+    await owner.update({ status: 'ready', mapResult });
+    return owner;
+  };
+  await make('different image', '衣袖.png');
+  assert.equal(await job.previousMap(), undefined);
+  const other = await make('source', '另一个文件名.png');
+  assert.equal(other.current.source, source);
+  const result = other.current.mapResult!;
+  await other.update({ status: 'review' });
+  assert.equal(await job.previousMap(), undefined);
+  await other.update({ status: 'ready', guide: crypto.randomUUID() });
+  assert.equal(await job.previousMap(), undefined);
+  await other.update({ guide: undefined });
+  assert.deepEqual(await job.previousMap(), result);
+  assert.deepEqual((await reopen()).current, job.current);
+  await assert.rejects(job.reviewFrom(result, { director: { provider: '视觉', revision: '1' } }, noop));
+  await job.update({ waiting: true });
+  assert.equal(await job.previousMap(), undefined);
+  const isolated = await session();
+  await isolated.job.update({ calls: 2, drawings: 2, maxDrawings: 2, status: 'paused' });
+  assert.equal(await isolated.job.previousMap(), undefined);
+  assert.equal(submits.length + lookups.length, 0);
+});
+
 test('a new review never grants undo of the author’s history and rejects stale revision numbers', async () => {
   const { job, choice, reopen, submits } = await session();
   const original = await candidate();
