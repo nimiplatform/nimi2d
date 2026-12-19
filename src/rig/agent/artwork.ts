@@ -348,8 +348,15 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
   const plate = await readMap(source, bytes);
   const { image, indices } = numberedMap(plate);
   const review = mapReview(plate);
+  const { items, pixels, components } = plate.detached;
   job.mapReview = review
-    ? { id: job.current.partition!, digest: await sha256(bytes), crop: plate.crop, details: review.details }
+    ? {
+        id: job.current.partition!,
+        digest: await sha256(bytes),
+        crop: plate.crop,
+        details: review.details,
+        onlyDetached: !plate.crop && !review.options.length && !review.areas.length,
+      }
     : undefined;
   return {
     reference: pngPreview(review?.board ?? image),
@@ -366,6 +373,15 @@ export async function regionView(job: Production, source: HTMLCanvasElement) {
           xywh: p.bounds,
         })),
         possibleMissingInk: review.areas,
+        detached: items.length
+          ? {
+              instructions:
+                'Each D row shows original, actual cut, highlighted location. Every D number needs one explicit choice. Put its integer in detachedIds on the owner part, or create an independent part containing a single detachedIds entry and omit region. Use sceneIds only for incidental scenery outside the subject. Preserve ambiguous details on a separate layer. D numbers are separate from colour numbers. Do not request another drawing for these choices.',
+              pixels,
+              components,
+              items,
+            }
+          : undefined,
         crop: plate.crop
           ? 'The automatic background cut disagrees with this outline. Check the FULL original for missing limbs, props and framing. Only set acceptCrop true if the cut preserves the complete subject with the selected recoveries.'
           : undefined,

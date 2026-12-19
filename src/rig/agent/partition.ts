@@ -11,6 +11,8 @@ import { edit, start } from '../document';
 import { prepare, revise } from '../project';
 import { bottomCrop } from '../crop';
 import type { Layer } from '../rig';
+import { applyDetached, measureDetached, type DetachedChoice } from './detached';
+import { CutIssue } from '../cut';
 
 // False colour is only an intermediate selection. The artist's PNG
 // supplies every visible texel, including texture, shading and outlines.
@@ -45,7 +47,7 @@ export const maskRoles = [
   'fixed',
   'stationary',
 ] as const;
-export const planSchema = z
+const partsSchema = z
   .array(
     z.strictObject({
       label: z.string().trim().min(1).max(90),
@@ -53,12 +55,17 @@ export const planSchema = z
       overlap: z.int().min(0).max(100),
     }),
   )
-  .min(3)
-  .max(colours.length)
-  .refine(
-    (p) => p.filter((c) => c.role === 'face').length === 1 && p.some((c) => c.role === 'body'),
-    '需要分开脸部与躯干。',
-  );
+  .min(3);
+function checkedPlan(max: number) {
+  return partsSchema
+    .max(max)
+    .refine(
+      (p) => p.filter((c) => c.role === 'face').length === 1 && p.some((c) => c.role === 'body'),
+      '需要分开脸部与躯干。',
+    );
+}
+export const planSchema = checkedPlan(colours.length);
+export const assemblySchema = checkedPlan(colours.length + 16);
 export type Plan = z.infer<typeof planSchema>;
 
 export function maskBrief(plan: Plan) {
@@ -158,6 +165,7 @@ export async function readMap(source: HTMLCanvasElement, mapBytes: Uint8Array<Ar
 }
 
 export type Assignment = Plan[number] & { region: number; side?: 'left' | 'right' };
+export type PartChoice = Omit<Assignment, 'region'> & { region?: number; detachedIds?: number[] };
 
 // After four-connected ownership is settled, a fine diagonal stroke can
 // remain unclaimed. Require a single solid neighbour's identity across
@@ -313,7 +321,6 @@ export function mapLabels(
     b.bottom = Math.max(b.bottom, y + 1);
     if (ink[i * 4 + 3] >= 128) b.visible++;
   }
-  if (missed > common / 100) throw new MapIssue('分区图漏掉了原画的独立部件。');
   return {
     ink,
     labels,
@@ -347,7 +354,10 @@ export function resolveMap(
   if (visible.length < 3) throw new MapIssue('分区图缺少可独立绑定的脸部、躯干或其他部件。');
   if (visible.length !== regions.length) layout = resolve(visible);
   if (layout.boxes.some((b) => !b.visible)) throw new MapIssue('分区图中有无法对应到原画的颜色。');
-  return { background, regions: visible, ...layout };
+  // Keep the paid map for review even when some ink at any opacity has
+  // no owner. Assignment requires a decision about every missing piece.
+  const detached = measureDetached(map.width, layout.labels, layout.ink);
+  return { background, regions: visible, ...layout, detached };
 }
 
 type Piece = Omit<Layer, 'id'>;
@@ -420,28 +430,53 @@ export function restoreRegions(plate: Awaited<ReturnType<typeof readMap>>, regio
   restoreInk(original, labels, ink, inkOptions(original, labels, ink, registered), regions);
 }
 
+export function assignInk(
+  width: number,
+  plate: ReturnType<typeof resolveMap>,
+  plan: PartChoice[],
+  sceneIds: number[] = [],
+) {
+  const colors = plan.filter((p): p is PartChoice & { region: number } => p.region !== undefined);
+  const keys = colors.map((p) => p.region);
+  if (
+    keys.length !== plate.regions.length ||
+    new Set(keys).size !== keys.length ||
+    keys.some((k) => !plate.regions[k - 1])
+  )
+    throw new CutIssue('请给每个实测色块指定一个部件。');
+  const actions: DetachedChoice[] = sceneIds.map((id) => ({ id, target: 'scene' }));
+  for (const assigned of plan) {
+    if (assigned.region === undefined && assigned.detachedIds?.length !== 1)
+      throw new CutIssue('新图层请选取一组独立部件。');
+    for (const id of assigned.detachedIds ?? []) actions.push({ id, target: assigned.region ?? 'layer' });
+  }
+  const labels = plate.labels.slice();
+  faceDetails(labels, width, colors);
+  const result = applyDetached(width, labels, plate.ink, plate.detached, actions, keys.length);
+  const parts = plan.map((p) => ({ ...p, region: p.region ?? result.targets[p.detachedIds![0]] }));
+  const order = [0, ...result.boxes.map((_, index) => parts.findIndex((p) => p.region === index + 1) + 1)];
+  return { ...result, parts, order };
+}
+
 export async function partition(
   source: HTMLCanvasElement,
   mapBytes: Uint8Array<ArrayBuffer>,
-  parts: Assignment[],
+  plan: PartChoice[],
   name: string,
-  choice?: { acceptCrop?: boolean; restore?: number[]; patches?: ReturnType<typeof referencePaint>[] },
+  choice?: {
+    acceptCrop?: boolean;
+    restore?: number[];
+    patches?: ReturnType<typeof referencePaint>[];
+    sceneIds?: number[];
+  },
 ) {
   const { width: w, height: h } = source;
   const plate = await readMap(source, mapBytes);
   if (plate.crop && !choice?.acceptCrop) throw new Error('请先对照原画，确认分区没有裁掉角色。');
-  const { ink: matte, regions, labels, boxes, original } = plate;
   restoreRegions(plate, choice?.restore);
-  for (const patch of choice?.patches ?? []) applyReferencePaint(original, labels, matte, patch);
-  const keys = parts.map((p) => p.region);
-  if (
-    new Set(keys).size !== regions.length ||
-    keys.length !== regions.length ||
-    keys.some((c) => !regions[c - 1])
-  )
-    throw new Error('请给每个实测分区指定一个部件。');
-  const order = [0, ...regions.map((_, k) => keys.indexOf(k + 1) + 1)];
-  faceDetails(labels, w, parts);
+  for (const patch of choice?.patches ?? [])
+    applyReferencePaint(plate.original, plate.labels, plate.ink, patch);
+  const { ink: matte, labels, boxes, parts, order } = assignInk(w, plate, plan, choice?.sceneIds);
   const composite = canvas(w, h);
   composite.getContext('2d')!.putImageData(new ImageData(matte, w, h), 0, 0);
   const layers: Piece[] = [];

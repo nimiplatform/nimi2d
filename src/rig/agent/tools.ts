@@ -24,7 +24,7 @@ import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
 import type { ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
-import { planSchema, maskRoles, partition, readMap } from './partition';
+import { planSchema, assemblySchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
 import { regionView, mapBytes, afterDrawing } from './artwork';
 import { featureEdits, openEyeEdits, SelectionProblem, suggestLidBounds, type Marks } from './portrait';
@@ -86,6 +86,7 @@ export function available(job: Production, name: string, choice?: Choice) {
     return (
       name === 'separate_ink' &&
       job.mapReview?.id === r.partition &&
+      !job.mapReview.onlyDetached &&
       !r.painting &&
       r.failedDrawing !== 'png' &&
       (!r.smallMap || choice?.role === 'reference') &&
@@ -584,6 +585,8 @@ export function productionTools(
       act(api.taskId, reason, async () => {
         if (job.current.steps.some((s) => s.task === api.taskId))
           return job.current.partition ? palette() : summary('all');
+        if(job.current.partition && job.mapReview?.onlyDetached)
+          throw new ToolProblem('Use the existing map. Choose an owner or scenery for each D group before ordering another drawing.');
         const plan = planSchema.safeParse(parts);
         if (!plan.success)
           throw new ToolProblem(
@@ -662,11 +665,13 @@ export function productionTools(
         };
       }),
   });
+  const detachedIds = opt(arr(int({ minimum: 1, maximum: 16 }), { minItems: 1, maxItems: 16 }));
   const assign = defineTool({
     name: 'assign_regions',
     description:
-      'Map the observed flat colours to moving parts, in back-to-front order. Use each visible region number once. Combine decorations with their owner when they share a colour. No background. Include exactly one face (all eyes and lips still in it) and a body. Last picture returned is the tight face crop of the original.',
+      'Assign each colour region exactly once in back-to-front order, including one face and a body. For any unassigned strokes marked D use each ID once in a part’s detachedIds or explicitly exclude scenery with sceneIds. The tool returns the original face crop.',
     parameters: obj({
+      sceneIds: detachedIds,
       originalEyes: oneOf(['open', 'closed', 'obscured'], {
         description:
           'Inspect the original face. Open requires two visible irises. Closed means two closed eyelids without visible irises. Choose obscured for a missing eye, heavy occlusion or uncertainty.',
@@ -695,11 +700,14 @@ export function productionTools(
       ),
       parts: arr(
         obj({
-          region: int({
-            minimum: 1,
-            maximum: 16,
-            description: 'The number printed on this colour in the last image.',
-          }),
+          region: opt(
+            int({
+              minimum: 1,
+              maximum: 16,
+              description: 'The printed colour number. Omit only for a new layer made of a single D group.',
+            }),
+          ),
+          detachedIds,
           label: str({
             minLength: 1,
             maxLength: 60,
@@ -713,14 +721,17 @@ export function productionTools(
             description: 'Amount to extend this part under occluders in thousandths of canvas width.',
           }),
         }),
-        { minItems: 3, maxItems: 16 },
+        { minItems: 3, maxItems: 32 },
       ),
       reason,
     }),
-    execute: ({ parts, reason, acceptCrop, restore, restoreDetails, originalEyes, inkPreviewId }, api) =>
+    execute: (
+      { parts, reason, acceptCrop, restore, restoreDetails, originalEyes, inkPreviewId, sceneIds },
+      api,
+    ) =>
       act(api.taskId, reason, async () => {
         if (parts.some((p) => p.side && !supportsSide(p.role))) throw new ToolProblem(sideNote);
-        const plan = planSchema.safeParse(
+        const plan = assemblySchema.safeParse(
           parts.map(({ label, role, overlap }) => ({ label, role, overlap })),
         );
         if (!plan.success) throw new ToolProblem('Assign one face and a torso first.');
@@ -728,7 +739,12 @@ export function productionTools(
         try {
           const review = job.mapReview;
           if (
-            (acceptCrop || restore || restoreDetails || inkPreviewId !== undefined) &&
+            (acceptCrop ||
+              restore ||
+              restoreDetails ||
+              inkPreviewId !== undefined ||
+              sceneIds ||
+              parts.some((p) => p.detachedIds)) &&
             (!review || review.id !== job.current.partition || review.digest !== (await sha256(bytes)))
           )
             throw new ToolProblem('Inspect the current plate before accepting repairs.');
@@ -751,6 +767,7 @@ export function productionTools(
             );
           take = await partition(source, bytes, parts, job.current.name, {
             acceptCrop,
+            sceneIds,
             ...(selected
               ? { restore: selected.restore, patches: [selected.patch] }
               : reviewedInk(review?.details, restore, restoreDetails)),

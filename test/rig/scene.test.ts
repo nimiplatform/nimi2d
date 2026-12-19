@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mappedSubject, registeredScene } from '../../src/rig/scene';
-import { resolveMap } from '../../src/rig/agent/partition';
+import { assignInk, resolveMap } from '../../src/rig/agent/partition';
 import { subjectPixels } from '../../src/rig/foreground';
 
 const width = 192,
@@ -129,7 +129,15 @@ test('a registered outline cannot silently remove an independent pale or dark pa
     const at = pixel(15, 55) * 4 + 3;
     assert.equal(registeredScene(src, { regions })?.ink[at], 0);
     assert.equal(mappedSubject(src, { regions })?.ink[at], 255);
-    assert.throws(() => resolveMap(map, src.data, src), /独立部件/);
+    const plate = resolveMap(map, src.data, src);
+    assert.ok(plate.detached.mask[pixel(15, 55)]);
+    const colors = plate.regions.map((_, i) => ({
+      label: 'part' + i,
+      region: i + 1,
+      role: 'arm' as const,
+      overlap: 0,
+    }));
+    assert.throws(() => assignInk(width, plate, colors), /独立部件/);
   }
 });
 

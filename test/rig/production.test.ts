@@ -537,6 +537,8 @@ test('a replacement separation requires a reviewed problem on this plate and a r
   assert.equal(available(job, 'separate_ink', png), false);
   job.mapReview = { id: crypto.randomUUID(), crop: true, digest: 'other' };
   assert.equal(available(job, 'separate_ink', png), false);
+  job.mapReview = { id: partition, crop: false, digest: 'reviewed', onlyDetached: true };
+  assert.equal(available(job, 'separate_ink', png), false);
   job.mapReview = { id: partition, crop: true, digest: 'reviewed' };
   assert.equal(available(job, 'separate_ink', choice), false);
   assert.equal(available(job, 'separate_ink', png), true);
@@ -666,7 +668,11 @@ test('a sampled edge requires the observed cut and a full preview, acceptance an
   await job.update({ calls: job.current.maxCalls - 4 });
   assert.ok(available(job, 'preview_spill'));
   const request = {
-    id: 'p1', area: [2, 3, 11, 14], keep: [3, 4], remove: [11, 10], reason: '核对袖口的底色',
+    id: 'p1',
+    area: [2, 3, 11, 14],
+    keep: [3, 4],
+    remove: [11, 10],
+    reason: '核对袖口的底色',
   };
   const stale = await invoke(job, choice, 1, 'preview_spill', { ...request, take: base.number + 1 });
   assert.ok(stale.isError);

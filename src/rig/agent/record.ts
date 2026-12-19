@@ -199,6 +199,7 @@ export class Production {
     id: string;
     digest: string;
     crop: boolean;
+    onlyDetached?: boolean;
     details?: Map<number, ReturnType<typeof referencePaint>>;
   };
   unbound: string[] = [];

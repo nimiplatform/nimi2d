@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { subjectPixels } from '../../src/rig/foreground';
 import {
   faceDetails,
+  assignInk,
+  type PartChoice,
   MapIssue,
   mapLabels,
   maskBrief,
@@ -322,7 +324,12 @@ test('each printed number falls inside its own region, even around a cutout', ()
   assert.deepEqual(indices.find((r) => r.colour === red)?.xywh, [8, 8, 48, 32]);
 });
 
-test('a two-part result, a shifted outline or a missing independent piece cannot enter assignment', () => {
+const threeParts: PartChoice[] = [
+  { label: 'face', role: 'face', region: 1, overlap: 0 },
+  { label: 'body', role: 'body', region: 2, overlap: 0 },
+  { label: 'arm', role: 'arm', region: 3, overlap: 0 },
+];
+test('a two-part result, a shifted outline or an undecided independent piece cannot enter assembly', () => {
   const merged = strips([black, red, green, green]);
   const shifted = strips(undefined, 12);
   const detached = strips();
@@ -332,11 +339,11 @@ test('a two-part result, a shifted outline or a missing independent piece cannot
     }
   assert.throws(() => resolveMap(merged.map, merged.ink));
   assert.throws(() => resolveMap(shifted.map, shifted.ink), /轮廓/);
-  assert.throws(() => resolveMap(detached.map, detached.ink), /独立部件/);
+  assert.throws(() => assignInk(width, resolveMap(detached.map, detached.ink), threeParts), /独立部件/);
   // A trace of translucent paint must not carry a label back into an
   // unassigned opaque island, even though the overall silhouette matches.
   for (let x = 56; x < 64; x++) detached.ink.set([80, 90, 100, 1], at(x, 22) * 4);
-  assert.throws(() => resolveMap(detached.map, detached.ink), /独立部件/);
+  assert.throws(() => assignInk(width, resolveMap(detached.map, detached.ink), threeParts), /独立部件/);
   for (let y = 20; y < 25; y++)
     for (let x = 64; x < 69; x++) {
       detached.map.data.set(rgba(blue), at(x, y) * 4);
@@ -345,6 +352,38 @@ test('a two-part result, a shifted outline or a missing independent piece cannot
   assert.equal(regions[labels[at(66, 22)] - 1].hex, blue);
   assert.equal(labels[at(61, 21)], 0);
   assert.equal(labels[at(56, 22)], labels[at(55, 22)]);
+});
+
+test('a single detached pixel needs a decision, even below the old area cutoff', () => {
+  for (const alpha of [1, 120, 255]) {
+    const { map, ink } = strips(),
+      k = at(68, 24);
+    ink.set([32, 44, 129, alpha], 4 * k);
+    const copy = ink.slice(),
+      p = resolveMap(map, ink);
+    assert.deepEqual(
+      p.detached.items.map((o) => o.xywh),
+      [[68, 24, 1, 1]],
+    );
+    assert.throws(() => assignInk(width, p, threeParts), /独立部件/);
+    const extra: PartChoice = { label: '额饰', role: 'features', overlap: 0, detachedIds: [1] };
+    const layer = assignInk(width, p, [extra, ...threeParts]);
+    assert.equal(layer.labels[k], 4);
+    assert.equal(layer.parts[0].region, 4);
+    assert.deepEqual(layer.order, [0, 2, 3, 4, 1]);
+    assert.deepEqual(layer.ink, copy);
+    const together = assignInk(
+      width,
+      p,
+      threeParts.map((q) => (q.region === 1 ? { ...q, detachedIds: [1] } : q)),
+    );
+    assert.equal(together.labels[k], 1);
+    assert.equal(together.boxes[0].right, 69);
+    assert.throws(() => assignInk(width, p, [extra, ...threeParts], [1]), /一次/);
+    const scenery = assignInk(width, p, threeParts, [1]);
+    assert.equal(scenery.ink[4 * k + 3], 0);
+    assert.deepEqual(ink, copy);
+  }
 });
 
 test('a decoded map with a different aspect ratio is rejected before resampling', async (t) => {
