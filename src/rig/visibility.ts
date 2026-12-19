@@ -414,9 +414,22 @@ export function checkAlignment(guide: Page, result: Page, closedAtRest = false) 
   }
 }
 
+// A background fills in the outline used to register a cutout. Compare
+// the whole painting only once the fitted scene actually includes it.
+export function comparePainting(before: Ink, composite: Ink, scene: boolean, head?: Box) {
+  if (scene) return comparePixels(before, composite, head);
+  const ink = mappedSubject(before, composite.data)?.ink;
+  if (!ink) return ['无法核对原画与分层稿的轮廓，请对照画幅和角色边界'];
+  return comparePixels({ data: ink, width: before.width, height: before.height }, composite, head);
+}
+
 // Compare at neutral in the source coordinate system, before and after
 // transfer. An unrelated guide must not pass just because we copied the PNG.
-export function compareReference(figure: Figure, reference: HTMLCanvasElement, guidePage?: Page) {
+export function compareReference(
+  figure: Figure,
+  reference: HTMLCanvasElement,
+  { guidePage, scene = false }: { guidePage?: Page; scene?: boolean } = {},
+) {
   const { w, h } = figure.page;
   if (Math.abs((reference.width * h) / (reference.height * w) - 1) > 0.02)
     return ['参考图与分层稿的画布比例不同，请检查裁切和角色比例'];
@@ -436,12 +449,11 @@ export function compareReference(figure: Figure, reference: HTMLCanvasElement, g
     ctx.drawImage(map, layer.x, layer.y, layer.w, layer.h);
   }
   const guide = pixels(plate);
-  const subject = mappedSubject(before, guide.data)?.ink;
-  if (!subject) return ['原画和分层稿的轮廓没有对齐，请核对画幅和角色边界'];
   const head = figure.parts.find((p) => p.joint.role === 'face')?.layer;
-  const notes = comparePixels(
-    { data: subject, width: before.width, height: before.height },
+  const notes = comparePainting(
+    before,
     guide,
+    scene,
     head && {
       x: (head.x * plate.width) / w,
       y: (head.y * plate.height) / h,

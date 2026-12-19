@@ -9,7 +9,7 @@ import {
   structure,
   triangulate,
 } from '../../src/rig/rig';
-import { checkAlignment, comparePixels, reviewFigure } from '../../src/rig/visibility';
+import { checkAlignment, comparePainting, comparePixels, reviewFigure } from '../../src/rig/visibility';
 import { start, edit } from '../../src/rig/document';
 import type { Figure } from '../../src/rig/stage';
 
@@ -222,6 +222,20 @@ test('a different silhouette and a large color replacement require comparison wi
   assert.match(comparePixels(source, ink(12, 12, 20)).join(), /颜色/);
   other.data.fill(0, 0, 12 * 6 * 4);
   assert.match(comparePixels(source, other).join(), /轮廓/);
+});
+
+test('an opaque scene preserves the whole reference while an unverified guide still needs a silhouette', () => {
+  const source = ink(60, 80, 168);
+  const scene = ink(60, 80, 168);
+  assert.match(comparePainting(source, scene, false).join(), /轮廓/);
+  assert.deepEqual(comparePainting(source, scene, true), []);
+  assert.match(comparePainting(source, ink(60, 80, 30), true).join(), /颜色/);
+  const head = { x: 21, y: 10, w: 18, h: 24 };
+  for (let y = head.y; y < head.y + head.h; y++)
+    for (let x = head.x; x < head.x + head.w; x++) scene.data[4 * (y * scene.width + x)] = 98;
+  assert.match(comparePainting(source, scene, true, head).join(), /底色/);
+  scene.data.fill(0, 0, source.data.length / 2);
+  assert.match(comparePainting(source, scene, true).join(), /轮廓/);
 });
 
 test('a local colour cast under the eyes matters even when the silhouette and overall palette match', () => {

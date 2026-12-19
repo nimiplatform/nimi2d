@@ -1,4 +1,5 @@
 import { sourceReview, type Active } from '../project';
+import { hasBackdrop } from '../backdrop';
 import { exportGLB } from '../stage';
 import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
 import { armResponse } from './frames';
@@ -23,7 +24,7 @@ export function takeChecks(
   const observations = [
     ...sourceReview(work),
     ...reviewFigure(figure, exposed),
-    ...compareReference(figure, source),
+    ...compareReference(figure, source, { scene: fitted && hasBackdrop(work) }),
   ];
   const arms = armResponse(figure);
   if (arms.left === 0) observations.push('左臂内收没有带动网格，请结合遮挡和姿势核对。');

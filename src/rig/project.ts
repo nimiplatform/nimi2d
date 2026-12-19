@@ -87,7 +87,7 @@ export async function matchArtwork(guide: Active, source: HTMLCanvasElement) {
   const psd = separateArtwork(guide.page, source);
   if (!psd) return { review: ['部分原画无法与分层稿对齐，请检查轮廓和图层'] };
   const work = await prepare(await start(psd, guide.doc.name, 'psd', guide.doc.generated));
-  return { work, review: compareReference(work.figure, source, guide.page) };
+  return { work, review: compareReference(work.figure, source, { guidePage: guide.page }) };
 }
 export async function revise(work: Active, edits: Operation[]) {
   if (!edits.length) throw new Error('没有可应用的图层修改。');
