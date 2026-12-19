@@ -2917,7 +2917,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     else if (typeof seed === 'object')
       note('用' + (seed === pickedMap ? '你选的分区图' : '这次保存的分区图') + '重新分层并制作动作。另存候选，原记录不变。');
     else if (seed === 'candidate' && prior?.opening)
-      note('沿用这份睁眼试稿继续分开眼睛和嘴唇。另存候选，原记录不变。眼形和瞳色仍由你决定。');
+      note('沿用这份睁眼试稿，重新核对上次的眼口选区。另存候选，原记录不变。眼形和瞳色仍由你决定。');
     else if (seed) note('检查结果另存为新候选，原记录不变。');
     limit('看图和修正', decisions, verified.director.provider);
     if (remaining > 0 && !verified.illustrator) throw new Error('这次修改需要支持补画的绘图模型。');
@@ -3085,6 +3085,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const verified = await choices(s,!!authorized.illustrator);
       if (JSON.stringify(verified) !== JSON.stringify(authorized))
         throw new Error('模型已变化，请重新核对。');
+      // An eye review has its own journal. Give its first inspection the
+      // previous alignment on this same drawing, without applying it.
+      const previousStudy = seed === 'candidate' && prior && !prior.current.waiting
+        ? prior.current.opening
+        : undefined;
+      const priorMarks = prior && previousStudy ? await previousSelection(prior) : undefined;
+      signal.throwIfAborted();
       production = prior
         ? seed
           ? await prior.reviewFrom(seed, verified, showReceipt)
@@ -3116,6 +3123,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         pause: () => paused,
         show: showFilm,
         clarification,
+        priorMarks: previousStudy && active.current.opening?.digest === previousStudy.digest
+          ? priorMarks
+          : undefined,
       });
       if (signal.aborted) return;
       if (work && canShow() && active.current.status === 'ready' && !paused) {

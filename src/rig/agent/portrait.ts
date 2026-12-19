@@ -117,12 +117,18 @@ export async function faceDetail(
   // coordinate guide stays available as a separate view for close inspection.
   const visible = original ? faceComparison(portraitCrop(work, original), image) : image;
   const [sample, frame] = await Promise.all([encode(guide), encode(visible)]);
+  const display: [typeof frame, string, HTMLCanvasElement, string] = [
+    frame,
+    original ? '睁眼对照' : '面部特写',
+    guide,
+    '眼口选区',
+  ];
   const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
   const { x, y, w, h } = crop;
   const study = grid?.toPixels(crop);
   return {
     sample,
-    display: [frame, original ? '睁眼对照' : '面部特写', guide, '眼口选区'] as const,
+    display,
     text: {
       faceSizePx: [w, h],
       ...(study && { studySizePx: [study.w, study.h] }),
@@ -584,7 +590,10 @@ function openingParts(
         (error instanceof Error && /^(无法分清|新的眼孔|没有看到|眼睛与)/.test(error.message))
       ))
         throw error;
-      throw new SelectionProblem(name + ' · ' + error.message);
+      const limit = error instanceof EyeSelectionIssue && error.maxWidth && iris
+        ? { field: side === 'R' ? 'viewerLeftIris' as const : 'viewerRightIris' as const, maxWidth: error.maxWidth }
+        : undefined;
+      throw new SelectionProblem(name + ' · ' + error.message, limit);
     }
   }
   const binding = work.figure.structure.bindings;
@@ -621,7 +630,7 @@ export function checkOpening(
     return { eligible: true, message: '上次的选区可用于分层，尚未应用。' };
   } catch (error) {
     if (error instanceof SelectionProblem)
-      return { eligible: false, message: error.message, evidence: error.lidEvidence };
+      return { eligible: false, message: error.message, evidence: error.lidEvidence, irisLimit: error.irisLimit };
     if (error instanceof Error && error.message.startsWith('无法找到完整唇线'))
       return { eligible: false, message: error.message };
     return { eligible: false, message: '未能核对上次的眼口选区。' };

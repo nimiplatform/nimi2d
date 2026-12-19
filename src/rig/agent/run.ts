@@ -57,6 +57,7 @@ export async function previousSelection(job: Production) {
 
 type Control = {
   show?: Preview;
+  priorMarks?: ReturnType<typeof lastMarks>;
   clarification?: { question: string; answer: string };
   signal: AbortSignal;
   pause: () => boolean;
@@ -66,7 +67,7 @@ type Control = {
 export async function produce(
   job: Production,
   config: Choices,
-  { signal, pause, progress, show, clarification }: Control,
+  { signal, pause, progress, show, clarification, priorMarks }: Control,
 ) {
   let state = job.current;
   if (
@@ -243,7 +244,12 @@ export async function produce(
       }
       const detail =
         work && !regions && state.needsFace
-          ? await portraitPreview(job, work, source, await readMarks(storage))
+          ? await portraitPreview(
+              job,
+              work,
+              source,
+              index === 1 && state.opening && priorMarks ? priorMarks : await readMarks(storage),
+            )
           : undefined;
       if (detail) {
         job.faceInView = true;

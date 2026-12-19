@@ -148,6 +148,15 @@ test('when normalized edges expand, each narrower box preserves one original edg
   ]);
   assert.deepEqual(narrowerBoxes(crop, hint, first.w), []);
   assert.deepEqual(narrowerBoxes({ ...crop, w: 4000 }, hint, 5), []);
+  const study = { x: 52.7, y: 11.2, w: 482.3, h: 732.8 };
+  const initial = featureBox(study, hint);
+  const options = narrowerBoxes(study, hint, 23);
+  assert.equal(options.length, 2);
+  assert.ok(options.every(([t, l, b, r]) => t === hint[0] && l >= hint[1] && b === hint[2] && r <= hint[3]));
+  assert.deepEqual(options.map((b) => featureBox(study, b)), [
+    { ...initial, w: 23 },
+    { ...initial, x: initial.x + initial.w - 23, w: 23 },
+  ]);
 });
 
 test('a bright centre between supported rows gets a position diagnostic, not a request to shrink again', () => {

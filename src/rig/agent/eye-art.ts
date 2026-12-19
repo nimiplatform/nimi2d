@@ -2,6 +2,7 @@ import { canvas, decodeCanvas, pixels } from '../artwork';
 import { savedDrawing } from '../illustrate';
 import type { Active } from '../project';
 import { eyeGrid, type EyeStudy } from './eye-grid';
+import { irisChoices } from './iris-choices';
 import {
   checkOpening,
   eyeOpeningMask,
@@ -150,12 +151,38 @@ export async function portraitPreview(
   const { eyes } = job.current.opening;
   const opened = await readOpening(job, work, source);
   const view = await faceDetail(work, opened.composite, marks ?? eyes, source, opened.grid);
-  view.text.lidCheck = checkOpening(work, source, opened, marks, eyes);
+  const check = checkOpening(work, source, opened, marks, eyes);
+  const choices =
+    check?.irisLimit && marks?.mouth && marks.viewerLeft && marks.viewerRight
+      ? await irisChoices(
+          work,
+          source,
+          { ...marks, viewerLeft: marks.viewerLeft, viewerRight: marks.viewerRight, mouth: marks.mouth },
+          check.irisLimit,
+          { opened, eyes },
+        )
+      : undefined;
+  view.text.lidCheck = check;
   view.text.focus =
     'Open-eye proposal. If it preserves this face, use mark_features on the visible lids, irises and original lips. ' +
     (eyes.covered ? 'Copy covered and the hidden box unchanged. Do not mark a hidden iris. ' : '') +
     'Keep each visible eye inside its original selection [top,left,bottom,right] in 0–1000: ' +
     JSON.stringify(eyes) +
     '. Otherwise finish for review.';
-  return view;
+  if (!choices || !check) return view;
+  const message = check.message + '已按原来的眼口范围试分出可供核对的虹膜。';
+  const lidCheck = { ...check, message, irisChoices: choices.advice };
+  const text = { ...view.text, lidCheck };
+  if (!choices.board) return { ...view, text };
+  const guide = view.display[2],
+    board = choices.board;
+  const sheet = canvas(guide.width + board.width, Math.max(guide.height, board.height));
+  const g = sheet.getContext('2d')!;
+  g.drawImage(guide, 0, 0);
+  g.drawImage(board, guide.width, 0);
+  text.focus += ' The eye comparison is on the right. Coordinates refer to the left face only.';
+  view.sample = new Uint8Array(await (await encodePNG(sheet)).arrayBuffer());
+  view.display[2] = sheet;
+  view.display[3] = '虹膜与眼神对照';
+  return { ...view, text };
 }

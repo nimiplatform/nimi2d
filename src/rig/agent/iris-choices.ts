@@ -1,12 +1,15 @@
 import { irisComparison, reviewIrises } from '../iris-review';
 import { revise, type Active } from '../project';
 import type { Box } from '../rig';
+import type { EyeStudy } from './eye-grid';
 import {
   faceOf,
   faceWindow,
   featureBox,
   featureEdits,
+  openEyeEdits,
   SelectionProblem,
+  type ClosedEyeMarks,
   type IrisLimit,
   type Marks,
 } from './portrait';
@@ -22,21 +25,33 @@ export function narrowerBoxes(crop: Box, hint: number[], width: number) {
     [t, l, b, Math.floor(((offset + width) * 1000) / crop.w)],
     [t, Math.ceil(((offset + w - width) * 1000) / crop.w), b, r],
   ];
-  return boxes.filter((box) => box[3] > box[1] && featureBox(crop, box).w === width);
+  return boxes.filter(
+    (box) => box[1] >= l && box[3] <= r && box[3] > box[1] && featureBox(crop, box).w === width,
+  );
 }
 
 // Only an explicit later mark_features decision can use one of these
 // alternatives. A passing iris test alone says nothing about the lid,
 // source ownership, reflection, or the other features on this face.
-export async function irisChoices(work: Active, source: HTMLCanvasElement, marks: Marks, limit: IrisLimit) {
+export async function irisChoices(
+  work: Active,
+  source: HTMLCanvasElement,
+  marks: Marks,
+  limit: IrisLimit,
+  study?: { opened: EyeStudy; eyes: ClosedEyeMarks },
+) {
   const { field, maxWidth } = limit,
     hint = marks[field];
   if (!hint) return;
-  const crop = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const face = faceWindow(faceOf(work), work.page.w, work.page.h);
+  const crop = study ? study.opened.grid.toPixels(face) : face;
   const valid = [];
   for (const box of narrowerBoxes(crop, hint, maxWidth)) {
     try {
-      const edits = await featureEdits(work, source, { ...marks, [field]: box });
+      const proposed = { ...marks, [field]: box };
+      const edits = study
+        ? await openEyeEdits(work, source, study.opened, proposed, study.eyes)
+        : await featureEdits(work, source, proposed);
       const { figure } = await revise(work, edits);
       if (figure.issues.some((note) => !work.figure.issues.includes(note))) continue;
       valid.push({ box, figure });
@@ -56,7 +71,7 @@ export async function irisChoices(work: Active, source: HTMLCanvasElement, marks
         alternatives: valid.map((v) => v.box),
         gazeChanged: risk.gazeChanged,
         appearanceChanged: risk.appearanceChanged,
-        note: 'Two cuts passed. Rows follow alternatives in order. Compare each isolated iris and its left and right gaze against the original. Choose only a faithful result or reselect the eye.',
+        note: 'Two cuts passed. Rows follow alternatives in order. Compare each isolated iris and its left and right gaze with the visible eye. Choose only a faithful result or reselect the eye.',
       },
     };
   }
@@ -65,7 +80,7 @@ export async function irisChoices(work: Active, source: HTMLCanvasElement, marks
     advice: {
       field,
       suggestion: valid[0].box,
-      note: 'This narrower box passed local face extraction. Inspect it against the original before using it. No changes have been saved.',
+      note: 'This narrower box passed local face extraction. Inspect it against the visible eye before using it. No changes have been saved.',
     },
   };
 }
