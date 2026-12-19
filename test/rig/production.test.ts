@@ -15,7 +15,8 @@ import {
 } from '../../src/rig/agent/record';
 import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
 import { available, productionTools } from '../../src/rig/agent/tools';
-import { edit, pack, start, unpack } from '../../src/rig/document';
+import { edit, importProject, pack, portable, start, unpack } from '../../src/rig/document';
+import { keepReference, readReference } from '../../src/rig/reference';
 import { describe, type Choice } from '../../src/rig/illustrate';
 import { revise, type Active } from '../../src/rig/project';
 import { defaultMotion, eyeTimes, sample, structure, type Page } from '../../src/rig/rig';
@@ -1238,4 +1239,78 @@ test('restoration is a separate candidate with one masked edit, never a new rede
   await review.update({ drawings: 1 });
   assert.equal(available(review, 'restore_hidden', slot), false);
   assert.equal(submits.length, 0);
+});
+
+test('the approved illustration follows a fitted local take, never an imported file or a rendered stage', async () => {
+  const { job, files, submits } = await session();
+  const work = await candidate();
+  work.doc.view = {
+    at: 1170,
+    focus: 'face',
+    pane: 'feedback',
+    selection: ['p0'],
+    skipped: { digest: 'sha256:' + 'c'.repeat(64), ids: ['turn'] },
+  };
+  await job.checkpoint(work, true);
+  const path = 'rig/production/' + job.current.id + '/';
+  const prepared = files.get(path + 'take-1.nrig')!;
+  const local = { ...work, ...(await unpack(prepared)) };
+  assert.deepEqual(await job.takeBytes(), prepared);
+  assert.equal('sha256:' + (await sha256(prepared)), job.current.candidate!.digest);
+  assert.deepEqual((await unpack(pack(local))).sourceLink, local.sourceLink);
+  assert.equal((await readReference(job.scope, local))?.size, 6);
+  const next = await revise(local, [{ kind: 'motion', motion: { ...defaultMotion, blinkMs: 170 } }]);
+  const copy = { ...next, doc: { ...next.doc, id: crypto.randomUUID() } };
+  assert.equal(await (await readReference(job.scope, copy))!.text(), 'source');
+  const out = await unpack(portable(copy));
+  assert.equal(out.sourceLink, undefined);
+  assert.equal(out.doc.view?.skipped, undefined);
+  assert.equal(out.doc.view?.at, 1170);
+  assert.deepEqual(out.doc.past, next.doc.past);
+  const fresh = await importProject(prepared);
+  assert.notEqual(fresh.doc.id, local.doc.id);
+  assert.equal(fresh.sourceLink, undefined);
+  assert.equal(fresh.doc.view?.skipped, undefined);
+  assert.deepEqual(fresh.basis, local.basis);
+  await assert.rejects(
+    readReference(job.scope, { ...local, doc: { ...local.doc, original: 'a'.repeat(64) } }),
+    /不符/,
+  );
+  await assert.rejects(
+    readReference(job.scope, {
+      ...local,
+      sourceLink: { ...local.sourceLink!, digest: 'sha256:' + 'b'.repeat(64) },
+    }),
+    /不符/,
+  );
+  await job.checkpoint(local, false);
+  assert.equal((await unpack(files.get(path + 'take-2.nrig')!)).sourceLink, undefined);
+  await job.checkpoint(local, true, { editing: { stageReference: true, at: 0, project: work.doc.id } });
+  assert.equal((await unpack(files.get(path + 'take-3.nrig')!)).sourceLink, undefined);
+  await assert.rejects(readReference(job.scope, local), /不符/);
+  assert.deepEqual(submits, []);
+});
+
+test('a paired source is stored once for local copies and missing or changed bytes do not become a reference', async () => {
+  const { job, files, submits } = await session();
+  const work = await candidate();
+  const get = async () => new Blob(['reference'], { type: 'image/png' });
+  assert.equal(await keepReference(job.scope, work), work);
+  const local = await keepReference(job.scope, work, get);
+  const copy = await keepReference(
+    job.scope,
+    { ...work, doc: { ...work.doc, id: crypto.randomUUID() } },
+    get,
+  );
+  assert.equal(await (await readReference(job.scope, local))!.text(), 'reference');
+  assert.equal(await (await readReference(job.scope, copy))!.text(), 'reference');
+  const keys = [...files.keys()].filter((n) => n.startsWith('rig/references/'));
+  assert.equal(keys.length, 1);
+  files.set(keys[0], new Uint8Array([1, 2, 3]));
+  await assert.rejects(readReference(job.scope, local), /不符/);
+  await assert.rejects(keepReference(job.scope, work, get), /改变/);
+  files.delete(keys[0]);
+  await assert.rejects(readReference(job.scope, local));
+  assert.equal((await unpack(pack(local))).doc.original, work.doc.original);
+  assert.deepEqual(submits, []);
 });

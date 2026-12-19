@@ -236,7 +236,12 @@ export function feedback(root: HTMLElement, editor: Editor) {
       if (!record || !belongsTo(work, record)) continue;
       const source = await Production.read(s, record.id, () => {});
       if (!isHere(state) || state.sending || state.suggestion) return;
-      if (!editor.source(work) && !record.editBase?.stageReference) editor.link(work, () => source.source());
+      if (!editor.source(work) && !work.sourceLink && !record.editBase?.stageReference) {
+        const png = await source.source();
+        if (!isHere(state) || state.sending || state.suggestion) return;
+        editor.link(work, async () => png);
+        refresh();
+      }
       if (considered(work, source.current)) return;
       await receive(state, source);
       return;
@@ -493,7 +498,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
   }
   function skipped(work: Active) {
     const p = session(work).suggestion;
-    if (!p?.skipped.size || !p.job.current.candidate) return;
+    if (!p) return work.doc.view?.skipped;
+    if (!p.skipped.size || !p.job.current.candidate) return;
     return { digest: p.job.current.candidate.digest, ids: [...p.skipped] };
   }
   function returned(job: Production) {

@@ -4,7 +4,8 @@ import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { addBackdrop, hasBackdrop } from './backdrop';
-import { edit, pack, start, unpack } from './document';
+import { edit, importProject, pack, portable, start, unpack } from './document';
+import { keepReference, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
@@ -343,7 +344,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('export').disabled = !!trial;
     button('undo').disabled = !doc.past.length;
     button('redo').disabled = !doc.future.length;
-    button('save').disabled = !!current.digest && !changed();
+    // The author can save just the playhead or their review choices.
+    button('save').disabled = !!trial;
     button('deliver').disabled = current.figure.issues.length > 0;
   }
   let tool = 'bind';
@@ -1976,6 +1978,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     describeSelection();
   };
 
+  function setReference(image: Blob) {
+    if (reference) URL.revokeObjectURL(reference);
+    reference = URL.createObjectURL(image);
+    for (const key of ['preview', 'comparison']) el<HTMLImageElement>(key).src = reference;
+    el('preview').hidden = !current;
+    input('compare').disabled = false;
+    input('compare').parentElement!.hidden = false;
+  }
   function display(work: Active, withReference = false) {
     lifetime.signal.throwIfAborted();
     clearFilm();
@@ -2088,7 +2098,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const name = file.name.toLowerCase();
     const work = name.endsWith('.nrig')
-      ? await unpack(bytes)
+      ? await importProject(bytes)
       : await start(bytes, file.name, name.endsWith('.psd') ? 'psd' : 'svg');
     const ready = await prepare(work);
     if (name.endsWith('.nrig')) ready.saved = ready.doc.revision;
@@ -2119,14 +2129,15 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     history.replaceChildren(...requests.map((r) => requestOption(r.relativePath, new Date(r.createdAt))));
     if (requests.some((r) => r.relativePath === selected)) history.value = selected;
   }
-  async function save(s: NimiAppScope, w: Active, canWrite?: () => boolean) {
-    const body = pack(w),
+  async function save(s: NimiAppScope, w: Active, initial?: { job: Production; canWrite: () => boolean }) {
+    if (!initial) w = await keepReference(s, w, artwork.get(w.original));
+    const body = initial ? await initial.job.takeBytes() : pack(w),
       digest = 'sha256:' + (await sha256(body));
     const assets = s.client.storage.assets,
       relativePath = projects + w.doc.id + '.nrig';
     try {
       lifetime.signal.throwIfAborted();
-      if (canWrite && !canWrite()) return w;
+      if (initial && !initial.canWrite()) return w;
       const receipt = await assets.write({
         relativePath,
         body,
@@ -2148,12 +2159,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (current && changed() && path === projects + current.doc.id + '.nrig') return;
       if (!path || !(await allowReplace())) return;
       const previous = current;
-      const { bytes, digest } = await new Archive((await scope()).client.storage.assets).read(path);
+      const s = await scope();
+      const { bytes, digest } = await new Archive(s.client.storage.assets).read(path);
       const work = await unpack(bytes);
       if (path !== projects + work.doc.id + '.nrig') throw new Error('存档身份不匹配');
       const ready = await prepare(work, digest);
+      const image = await readReference(s, ready).catch(() => undefined);
       if (previous !== current) throw new Error('编辑位置已改变，请重新打开');
+      if (image) artwork.set(ready.original, async () => image);
       display(ready);
+      if (image) setReference(image);
+      else if (ready.sourceLink) status('原画缺失或已改变。分层和动作仍可编辑，暂时无法对照原画或补画。', true);
     });
   function atEditor(work: Active): Active {
     const focus = select('focus').value;
@@ -2172,10 +2188,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const snapshot=atEditor(w);
     const saved = await save(await scope(), snapshot);
     if (!current || current.doc.id !== w.doc.id || lifetime.signal.aborted) return false;
-    current = { ...current, saved: saved.saved, digest: saved.digest };
+    current = { ...current, saved: saved.saved, digest: saved.digest, sourceLink: saved.sourceLink };
     directions.refresh();
     refreshTitle();
-    status(changed() ? '还有新的修改未保存。' : '');
+    status(changed() ? '还有新的修改未保存。' : '已保存到本机。');
     if (completedFor === w.doc.id) job('');
     return !changed();
   }
@@ -2227,7 +2243,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   };
   button('carry').onclick = () => {
     try {
-      if (current) download(pack(atEditor(current)), current.doc.name + '.nrig');
+      if (current) download(portable(atEditor(current)), current.doc.name + '.nrig');
     } catch (e) {
       fail(e);
     }
@@ -2404,18 +2420,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       job('之前的结果保留在「制作记录」。');
     } else job('');
     input('auto').checked = false;
-    if (reference) URL.revokeObjectURL(reference);
-    reference = URL.createObjectURL(file);
+    setReference(file);
     updateGenerationMode();
-    for (const id of ['preview', 'comparison']) el<HTMLImageElement>(id).src = reference;
-    el('preview').hidden = !current;
     if (!current) {
       el('intro').hidden = true;
       el('comparison').hidden = false;
     }
     button('choosePNG').textContent = '更换 PNG 参考图';
-    input('compare').parentElement!.hidden = false;
-    input('compare').disabled = false;
   }
   button('newTake').onclick = () =>
     void run(async () => {
@@ -2557,7 +2568,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       endMotionReview();
       showFrames('still');
     }
-    if (work && record?.current.candidate?.fitted) {
+    if (work && record?.current.candidate?.fitted && !record.current.editBase?.stageReference) {
       artwork.set(work.original, source ? async () => source : () => record.source());
     }
     candidate = work;
@@ -2722,17 +2733,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     clearFilm();
     production = record;
     previousRun = record.current.id;
-    if (reference) URL.revokeObjectURL(reference);
-    reference = URL.createObjectURL(source);
-    for (const k of ['comparison', 'preview']) el<HTMLImageElement>(k).src = reference;
+    setReference(source);
     if (!current) {
       el('comparison').hidden = false;
       el('intro').hidden = true;
     }
-    el('preview').hidden = !current;
     if (selection) showFilm(...selection.display);
-    input('compare').disabled = false;
-    input('compare').parentElement!.hidden = false;
     const r = record.current;
     showReceipt(r);
     offer(work, record, source);
@@ -2996,7 +3002,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (signal.aborted) return;
       if (work && canShow() && active.current.status === 'ready' && !paused) {
         job('正在保存初稿…');
-        work = await save(s, work, canShow);
+        work = await save(s, work, { job: active, canWrite: canShow });
         if (lifetime.signal.aborted) return;
       }
       // Never offer an editable copy without its pending local write receipt.

@@ -112,7 +112,15 @@ export function readHeading(prefix: Uint8Array, size: number) {
 }
 
 export type Document = z.infer<typeof schema>;
-export type Work = { doc: Document; bytes: Uint8Array<ArrayBuffer> };
+// Local project files may retain a verified PNG in Studio storage. Only
+// immutable content and a production UUID can identify it, never a path.
+const sourceLink = z.strictObject({
+  original: z.hash('sha256'),
+  digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  production: z.uuid().optional(),
+});
+export type SourceLink = z.infer<typeof sourceLink>;
+export type Work = { doc: Document; bytes: Uint8Array<ArrayBuffer>; sourceLink?: SourceLink };
 
 export async function start(
   bytes: Uint8Array<ArrayBuffer>,
@@ -149,9 +157,9 @@ export function edit(doc: Document, action: Edit | 'undo' | 'redo'): Document {
 
 // A strictly sized JSON section followed by the immutable original. No
 // archive member paths, external references or executable project content.
-export function pack({ doc, bytes, basis }: Work & { basis: Basis }) {
+export function pack({ doc, bytes, basis, sourceLink }: Work & { basis: Basis }) {
   const { format, id, name, kind, revision, original, ...history } = doc;
-  const meta = encode({ doc: { format, id, name, kind, revision, original, ...history }, basis });
+  const meta = encode({ doc: { format, id, name, kind, revision, original, ...history }, basis, sourceLink });
   const packed = new Uint8Array(4 + meta.length + bytes.length);
   if (meta.length > 12 * 1024 * 1024 || packed.length > 64 * 1024 * 1024)
     throw new Error('工程超过存档大小限制');
@@ -164,10 +172,29 @@ export async function unpack(packed: Uint8Array<ArrayBuffer>): Promise<Work & { 
   const n = new DataView(packed.buffer, packed.byteOffset, packed.length).getUint32(0);
   if (n > 12 * 1024 * 1024 || 4 + n >= packed.length || packed.length > 64 * 1024 * 1024)
     throw new Error('工程不完整');
-  const { doc, basis: saved } = z
-    .strictObject({ doc: schema, basis })
+  const {
+    doc,
+    basis: saved,
+    sourceLink: link,
+  } = z
+    .strictObject({ doc: schema, basis, sourceLink: sourceLink.optional() })
     .parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + n))));
   const bytes = packed.slice(4 + n);
   if (doc.original !== (await sha256(bytes))) throw new Error('工程原稿发生变化，不能应用旧绑定');
-  return { doc, bytes, basis: saved };
+  return { doc, bytes, basis: saved, ...(link && { sourceLink: link }) };
+}
+
+// A file is a new local project, including when it was exported on this
+// computer. Never attach another project's drafts or private illustration.
+function detached({ doc, bytes, basis }: Work & { basis: Basis }) {
+  const { view, ...history } = doc;
+  return { doc: { ...history, ...(view && { view: { ...view, skipped: undefined } }) }, bytes, basis };
+}
+export function portable(work: Work & { basis: Basis }) {
+  return pack(detached(work));
+}
+export async function importProject(bytes: Uint8Array<ArrayBuffer>) {
+  const work = detached(await unpack(bytes));
+  work.doc.id = crypto.randomUUID();
+  return work;
 }

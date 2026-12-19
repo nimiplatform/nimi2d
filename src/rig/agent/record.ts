@@ -561,7 +561,13 @@ export class Production {
         throw new Error('请先查看并确认本次分区的裁切。');
       crop = { source, original: work.doc.original };
     }
-    const { number, digest } = await this.storeTake(pack(work));
+    // Stamp the private source before hashing the take. A rendered stage
+    // supplied for feedback is never an illustration for later repainting.
+    const sourceLink =
+      fitted && !editingExisting?.stageReference
+        ? { original: work.doc.original, digest: source, production: this.current.id }
+        : undefined;
+    const { number, digest } = await this.storeTake(pack({ ...work, sourceLink }));
     // A seed, replacement map or imported draft can contain the author's
     // own history. Only an edit just made in this production is reversible.
     await this.update({
@@ -621,11 +627,17 @@ export class Production {
   async editSource() {
     return prepare(await this.editSnapshot());
   }
-  async draft() {
+  // Saving a first take must preserve its exact receipt. Re-encoding a
+  // parsed project can reorder metadata even with identical geometry.
+  async takeBytes() {
     const { id, candidate } = this.current;
-    if (!candidate) return;
+    if (!candidate) throw new Error('请先完成分层工程。');
     const entry = await this.archive.read(base(id) + 'take-' + candidate.number + '.nrig');
     if (entry.digest !== candidate.digest) throw new Error('候选工程已改变，请保留当前作品并检查存档。');
-    return this.inspect(await prepare(await unpack(entry.bytes)));
+    return entry.bytes;
+  }
+  async draft() {
+    if (!this.current.candidate) return;
+    return this.inspect(await prepare(await unpack(await this.takeBytes())));
   }
 }
