@@ -125,6 +125,15 @@ test('an unusable selection reports the actual pixel constraint and distinguishe
   );
   const blank = raster(60, 40, () => [124, 28, 48, 255]);
   assert.throws(() => eyeLayers(blank, box, 'R'), /明暗对比/);
+  // A dark block reaching the bottom has no distinguishable aperture.
+  // Moving the suggested iris cannot alter the prior lid measurement.
+  const blocked = raster(60, 40, (_, y) => y >= 14 ? gaze : glint);
+  for (const x of [12, 20])
+    assert.throws(
+      () => eyeLayers(blocked, box, 'R', { x, y: 15, w: 8, h: 5 }),
+      (e) => e instanceof EyeSelectionIssue && e.target === 'eye' &&
+        /上睫缘有 42 列.*下方有亮色 0 列.*单改虹膜框无效/.test(e.message),
+    );
   assert.throws(() => irisLayers(src, white, { x: 0, y: 0, w: 4, h: 4 }, 'R'), /眼孔之外/);
 });
 

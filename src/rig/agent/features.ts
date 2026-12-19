@@ -120,6 +120,8 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
   let start = 0,
     end = -1,
     first = 0,
+    upper = 0,
+    lower = 0,
     supported = 0;
   for (let u = 0; u < w; u++) {
     const v = path[u],
@@ -139,14 +141,19 @@ function read(source: HTMLCanvasElement, box: Box, eye: boolean) {
         if (q < v) above = true;
         if (q > v) below = true;
       }
+    if (above) upper++;
+    if (below) lower++;
     if (above && below) supported++;
   }
   if (end - start + 1 < w * 0.5 || supported < 0.25 * w) {
     if (!eye) throw new Error(message);
+    const span = end - start + 1;
+    const detail =
+      span < w * 0.5
+        ? `连续的上睫缘只有 ${span} 列。`
+        : `连续的上睫缘有 ${span} 列。上缘可辨 ${upper} 列，下方有亮色 ${lower} 列，两项同时成立 ${supported} 列。`;
     throw new EyeSelectionIssue(
-      end - start + 1 < w * 0.5
-        ? '眼孔里没有连续的上睫缘。请沿眼角核对范围，避开眉毛和镜框。'
-        : '睫缘附近没有足够的亮色来区分眼白。请检查眼孔是否截掉了眼白，保留原有高光。',
+      `眼框为 ${w} × ${h} 像素。${detail}请核对眼角、上睫缘和眼白的范围。单改虹膜框无效。`,
     );
   }
   // A short catchlight can break the line at a corner. Pick up adjacent

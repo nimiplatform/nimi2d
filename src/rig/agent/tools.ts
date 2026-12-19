@@ -1276,7 +1276,9 @@ export function productionTools(
             step:
               error instanceof SelectionProblem && error.rejected
                 ? ('眼部选区未采用 · ' + error.rejected.message).slice(0, 180)
-                : undefined,
+                : job.current.opening && error instanceof SelectionProblem
+                  ? ('眼口未分开 · ' + context).slice(0, 180)
+                  : undefined,
           };
         }
         if (calibrating) {
