@@ -161,7 +161,7 @@ export class Production {
   edgeReview?: 'available' | 'previewed';
   // A comparison can be accepted only in the turn immediately after viewing it.
   // Resuming a job reopens the saved candidate, never an unapproved texture.
-  paintReview?: { task: number; layer: string; base: Active; proposed: Active };
+  paintReview?: { task: number; layer: string; alsoChange?: string; base: Active; proposed: Active };
   revealed?: { digest: string; areas: Exposure[]; masks: Map<number, Cutout> };
   mapReview?: {
     id: string;

@@ -93,7 +93,7 @@ export async function chooseTrail(
       const area = framing(work, site);
       original.focus(area);
       seek(time.valueAsNumber);
-      const candidate = await repairTrail(work, site, carry.checked);
+      const candidate = await repairTrail(work, site, carry.checked ? 'move' : 'fill');
       if (token !== revision || !dialog.open) return;
       proposal.load(candidate.figure, 1024);
       proposal.focus(area);

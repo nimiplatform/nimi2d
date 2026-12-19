@@ -106,6 +106,9 @@ const redraw = z.strictObject({
   // Identifies the extraction that local brush edits were made against.
   fromSelection: z.literal(true).optional(),
   keepGrid: z.literal(true).optional(),
+  // An assistant proposal can move original ink between two sheets. Track
+  // which one it came from until the author reviews or undoes that edit.
+  outlineFrom: identifier.optional(),
   // The lower lip and the cavity of an already open smile share one jaw.
   jaw: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),

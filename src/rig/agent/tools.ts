@@ -168,7 +168,7 @@ export function available(job: Production, name: string, choice?: Choice) {
       remaining >= 4 &&
       r.candidate.fitted &&
       job.revealed?.digest === r.candidate.digest &&
-      job.revealed.areas.some((area) => area.repairedUnder?.length)
+      job.revealed.areas.some((area) => area.repairedUnder?.length || area.outlineTo?.length)
     );
   if (name === 'refine_edges')
     return (
@@ -341,9 +341,9 @@ export function productionTools(
     take = work;
     return summary('all');
   };
-  function offerPatch(task: number, layer: string, base: Active, proposed: Active) {
+  function offerPatch(task: number, layer: string, base: Active, proposed: Active, alsoChange?: string) {
     if (job.unbound.length || job.current.maxCalls - job.current.calls < 3) return;
-    job.paintReview = { task, layer, base, proposed };
+    job.paintReview = { task, layer, base, proposed, alsoChange };
     return task;
   }
   type Result = {
@@ -1132,6 +1132,7 @@ export function productionTools(
     proposed: Active,
     requireVisible: boolean,
     action: string,
+    alsoChange?: string,
   ): Promise<Result> {
     const revealed = job.revealed;
     const change = await previewPaint(
@@ -1145,13 +1146,14 @@ export function productionTools(
     const layer = part(base, id).name.slice(0, 64);
     if (!change) return { ...(await save(proposed)), step: '已将「' + layer + '」的修改存入候选' };
     const { sample, ms, rest, motion } = change;
-    const previewId = offerPatch(task, id, base, proposed);
+    const previewId = offerPatch(task, id, base, proposed, alsoChange);
     show?.(sample, '原画笔触对照');
     return {
       step: '试放 · ' + layer + ' · ' + action + (rest.pixels ? '（静止画面也有变化）' : ''),
       text: {
         take: job.current.candidate!.number,
         layer: id,
+        alsoChange,
         applied: false,
         exportBlockers: { before: base.figure.issues, proposed: proposed.figure.issues },
         rest,
@@ -1210,15 +1212,20 @@ export function productionTools(
   const trail = defineTool({
     name: 'repair_trail',
     description:
-      'Preview extending a previous repair across a residual inner rim. Choose one revealed entry with an actual stray line. Use its base as id, and one layer from repairedUnder as cover. Only the lower layer changes. Check rest and motion before keep_patch. If an outer outline must move to another layer, ask the author to review it.',
+      'Preview a ghost outline repair on one revealed area. Use its base as id. Choose a cover from repairedUnder to extend just the underpainting. With carryOutline true choose a cover from outlineTo instead. This moves a continuous outer stroke to that foreground and fills underneath. Compare both poses, preserve texture and only save an improvement.',
     parameters: obj({
       id,
       take: int({ minimum: 1 }),
       cover: id,
+      carryOutline: opt(
+        bool({
+          description: 'Propose moving the duplicate line onto the specified foreground for author review.',
+        }),
+      ),
       reveal: int({ minimum: 1, description: 'One-based index in revealed, not the detail number.' }),
       reason,
     }),
-    execute: ({ id, take: version, cover, reveal }, api) =>
+    execute: ({ id, take: version, cover, reveal, carryOutline }, api) =>
       act(api.taskId, '对照底色和残边', async () => {
         const candidate = job.current.candidate,
           seen = job.revealed;
@@ -1228,7 +1235,7 @@ export function productionTools(
           candidate.number !== version ||
           candidate.digest !== seen?.digest ||
           region?.base !== id ||
-          !region.repairedUnder?.includes(cover)
+          !(carryOutline ? region.outlineTo : region.repairedUnder)?.includes(cover)
         )
           throw new ToolProblem('请从这一版的露出区域里选择已补过底色的图层和对应前景。');
         const base = await current();
@@ -1242,11 +1249,14 @@ export function productionTools(
         if (!site) throw new ToolProblem('没找到相应的补色范围，请重新检查当前画面。');
         let proposed;
         try {
-          proposed = await repairTrail(base, site, false);
+          proposed = await repairTrail(base, site, carryOutline ? 'proposeMove' : 'fill');
         } catch (error) {
           throw new ToolProblem(error instanceof Error ? error.message : '没有可修整的残边。');
         }
-        return comparePatch(api.taskId, id, base, proposed, true, '修补残影');
+        const action = carryOutline
+          ? '试移轮廓到「' + part(base, cover).name.slice(0, 48) + '」'
+          : '修补残影';
+        return comparePatch(api.taskId, id, base, proposed, true, action, carryOutline ? cover : undefined);
       }),
   });
   const paint = defineTool({
@@ -1321,9 +1331,9 @@ export function productionTools(
   const keep = defineTool({
     name: 'keep_patch',
     description:
-      'Save only the visible repair or iris calibration just previewed. Use its layer and previewId. Reject it by using another tool. Never cover original strokes with flat colour.',
-    parameters: obj({ id, previewId: int({ minimum: 0 }), reason }),
-    execute: ({ id, previewId }, api) =>
+      'Save the exact local edit just previewed to this candidate. Use layer as id and copy previewId. If and only if the preview names alsoChange, supply that second layer too. Reject by choosing another tool.',
+    parameters: obj({ id, previewId: int({ minimum: 0 }), alsoChange: opt(id), reason }),
+    execute: ({ id, previewId, alsoChange }, api) =>
       act(api.taskId, '保存局部修改到候选', async () => {
         const review = job.paintReview;
         job.paintReview = undefined;
@@ -1331,6 +1341,7 @@ export function productionTools(
           !review ||
           review.task !== previewId ||
           review.layer !== id ||
+          review.alsoChange !== alsoChange ||
           review.base !== take ||
           job.current.steps.at(-1)?.task !== previewId ||
           job.current.maxCalls - job.current.calls < 2
@@ -1341,8 +1352,13 @@ export function productionTools(
         const saved = await save(review.proposed);
         return {
           ...saved,
-          text: { ...saved.text, layer: id, applied: true },
-          step: '已将「' + part(review.proposed, id).name.slice(0, 64) + '」的修改存入候选',
+          text: { ...saved.text, layer: id, alsoChange, applied: true },
+          step:
+            '已将「' +
+            part(review.proposed, id).name.slice(0, 64) +
+            '」' +
+            (alsoChange ? '与「' + part(review.proposed, alsoChange).name.slice(0, 64) + '」' : '') +
+            '的修改存入候选',
         };
       }),
   });

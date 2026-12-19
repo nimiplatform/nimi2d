@@ -2,7 +2,7 @@ import { importArtwork } from './artwork';
 import { contactLoss } from './contact-loss';
 import { edit, matchBasis, start, type Basis, type Work } from './document';
 import { readRedraws, redrawPage, type Textures } from './redraw';
-import { structure, type Edit, type Operation, type Page } from './rig';
+import { operations, structure, type Edit, type Operation, type Page } from './rig';
 import { separateArtwork } from './separate';
 import { buildFigure, type Figure } from './stage';
 import { compareReference } from './visibility';
@@ -32,6 +32,14 @@ export function sourceReview(work: Active) {
   const notes = [...(work.doc.referenceReview ?? []), ...contactLoss(work)];
   if (work.figure.parts.some(({ joint, layer }) => joint.role === 'white' && paintedEye(work, layer.id)))
     notes.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
+  for (const edit of operations(work.doc.past)) {
+    if (edit.kind !== 'redraw' || !edit.outlineFrom) continue;
+    const base = work.page.layers.find((p) => p.id === edit.outlineFrom);
+    if (base)
+      notes.push(
+        '助手将「' + base.name + '」的部分轮廓移到了「' + edit.sourceName + '」。请核对动作和边缘。',
+      );
+  }
   return notes;
 }
 

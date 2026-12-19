@@ -4,7 +4,8 @@ import { inspectExposure } from '../../src/rig/agent/exposure';
 import { inspectTrails, trailSites, trailPaint } from '../../src/rig/agent/trail';
 import { hiddenPixels } from '../../src/rig/agent/hidden-paint';
 import { paintOwners } from '../../src/rig/agent/paint-owners';
-import { start } from '../../src/rig/document';
+import { edit, pack, start, unpack } from '../../src/rig/document';
+import { sourceReview } from '../../src/rig/project';
 import { defaultMotion, neutral, poseMesh, structure, type Layer } from '../../src/rig/rig';
 import { buildFigure } from '../../src/rig/stage';
 
@@ -160,12 +161,29 @@ test('carrying a stroke after an inner repair leaves the accepted colours intact
   });
   const site = trailSites(work, 'p0')[0];
   assert.throws(() => trailPaint(work, site, false), /下层已有补色/);
-  assert.equal(inspectTrails(work).revealed[0].repairedUnder, undefined);
+  const [available] = inspectTrails(work).revealed;
+  assert.equal(available.repairedUnder, undefined);
+  assert.deepEqual(available.outlineTo, ['p1']);
   const [base, hand] = trailPaint(work, site, true);
   assert.equal(hand.image.data[4 * (34 * 28 + 7) + 3], 255);
   assert.notEqual(base.image.data[4 * (80 * 40 + 27)], 18);
   assert.equal(base.image.data[4 * (80 * 40 + 29)], 121);
   assert.equal(base.image.data[4 * (80 * 40 + 30)], 121);
+});
+
+test('an outline transfer proposed by the assistant stays under review until its grouped change is undone', async () => {
+  const work = await repairedSeam();
+  const layer = work.figure.structure.redraws.get('p0')!;
+  const doc = edit(work.doc, {
+    kind: 'group',
+    changes: [layer, { ...layer, layer: 'p1', sourceName: '前景', outlineFrom: layer.layer }],
+  });
+  const restored = await unpack(pack({ ...work, doc }));
+  const notes = sourceReview({ ...work, doc: restored.doc });
+  assert.match(notes.join(), /「p0」.*「前景」/);
+  const undo = edit(restored.doc, 'undo');
+  assert.deepEqual(sourceReview({ ...work, doc: undo }), []);
+  assert.deepEqual(sourceReview({ ...work, doc: edit(undo, 'redo') }), notes);
 });
 
 test('a transparent margin in the PNG outside the actual foreground mesh cannot carry a stroke', async () => {

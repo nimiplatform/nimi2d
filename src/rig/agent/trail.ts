@@ -82,14 +82,16 @@ export function inspectTrails(work: Active, layerId?: string) {
         continue;
       const site = { base, cover, ms, bounds, restBounds, origins, writable, figure: work.figure };
       sites.push(site);
-      // The editor also offers a second, two-layer action. The assistant
-      // must not spend a decision on a patch it cannot change anymore.
+      // Offer only edits which can still change this particular reveal.
       if (!layerId) {
-        try {
-          trailPaint(work, site, false);
-          (area.repairedUnder ??= []).push(cover);
-        } catch (error) {
-          if (!(error instanceof NoTrail)) throw error;
+        for (const carry of [false, true]) {
+          try {
+            trailPaint(work, site, carry);
+            if (carry) (area.outlineTo ??= []).push(cover);
+            else (area.repairedUnder ??= []).push(cover);
+          } catch (error) {
+            if (!(error instanceof NoTrail)) throw error;
+          }
         }
       }
     }
@@ -202,8 +204,8 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     }
     if (!inside && !carryOutline) continue;
     if (!inside) {
-      // A local dark ridge can belong to either surface. Only the author
-      // may move it onto the foreground, after comparing both layers.
+      // A dark ridge can belong to either surface. An assistant's
+      // proposal to move it always needs the author's review.
       for (const [dx, dy] of adjacent) {
         const u = x + dx,
           v = y + dy,
@@ -289,8 +291,8 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
   return changes;
 }
 
-export async function repairTrail(work: Active, site: TrailSite, carryOutline: boolean) {
-  const changes = trailPaint(work, site, carryOutline);
+export async function repairTrail(work: Active, site: TrailSite, mode: 'fill' | 'move' | 'proposeMove') {
+  const changes = trailPaint(work, site, mode !== 'fill');
   const edits = await Promise.all(
     changes.map(async ({ layer, image }) => {
       const texture = canvas(image.width, image.height);
@@ -300,7 +302,10 @@ export async function repairTrail(work: Active, site: TrailSite, carryOutline: b
         layer,
         work.figure.structure.bindings.get(layer.id)!,
       );
-      if (layer.id === site.cover && supportsSide(edit.settings.role)) edit.keepGrid = true;
+      if (layer.id === site.cover) {
+        if (supportsSide(edit.settings.role)) edit.keepGrid = true;
+        if (mode === 'proposeMove') edit.outlineFrom = site.base;
+      }
       return edit;
     }),
   );

@@ -562,7 +562,13 @@ test('the assistant can preview only an observed repair edge on its current cand
     ],
   };
   assert.equal(available(job, 'repair_trail'), true);
-  for (const fields of [{ take: current.number + 1 }, { cover: 'p9' }, { id: 'p5' }, { reveal: 2 }]) {
+  for (const fields of [
+    { take: current.number + 1 },
+    { cover: 'p9' },
+    { id: 'p5' },
+    { reveal: 2 },
+    { carryOutline: true },
+  ]) {
     const result = await invoke(job, choice, 1, 'repair_trail', {
       take: current.number,
       id: 'p1',
@@ -574,6 +580,19 @@ test('the assistant can preview only an observed repair edge on its current cand
     assert.ok(result.isError);
     assert.equal(available(job, 'keep_patch'), false);
   }
+  assert.deepEqual(job.current.candidate, current);
+  const area = job.revealed.areas[0];
+  delete area.repairedUnder;
+  area.outlineTo = ['p3'];
+  assert.ok(available(job, 'repair_trail'));
+  const wrongMode = await invoke(job, choice, 2, 'repair_trail', {
+    take: current.number,
+    id: 'p1',
+    cover: 'p3',
+    reveal: 1,
+    reason: '只修补下层',
+  });
+  assert.ok(wrongMode.isError);
   assert.deepEqual(job.current.candidate, current);
   await job.update({ calls: job.current.maxCalls - 3 });
   assert.equal(available(job, 'repair_trail'), false);

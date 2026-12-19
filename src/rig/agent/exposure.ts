@@ -17,6 +17,7 @@ export type Exposure = {
   writablePixels: number;
   writableBounds?: Bounds;
   repairedUnder?: string[];
+  outlineTo?: string[];
 };
 
 type Region = Omit<Exposure, 'writablePixels'> & { origins: Uint32Array };
