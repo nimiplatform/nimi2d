@@ -120,6 +120,7 @@ const flow = z.number().min(0).max(1.5);
 const motionFields = z.strictObject({
   turn: z.number().min(-1).max(1),
   gaze: z.number().min(-1).max(1),
+  gazeY: z.number().min(-1).max(1).optional(),
   centerGaze: value.optional(),
   mouth: value,
   singleOpening: z.boolean().optional(),
@@ -356,6 +357,17 @@ function follow(ms: number, drive: (t: number) => number, frequency: number, del
 }
 
 const turn = (t: number) => windowed(t, 150, 760, 870, 880);
+const gazeStart = 370, gazeEnd = 1980;
+
+// Compare both eyes at the same instant. A slow lid can still cover the
+// pupil at the usual pose, so prefer a clearer frame of the held look.
+export function gazeReviewTime(m: Motion) {
+  const { start, opened } = blinkTiming(m);
+  if (m.closedAtRest) return Math.min(1190, start);
+  if (opened <= gazeEnd) return Math.max(1460, opened);
+  const before = Math.max(gazeStart, start);
+  return sample(m, before).blink < sample(m, gazeEnd).blink ? before : gazeEnd;
+}
 const lift = (t: number) => windowed(t, 380, 650, 540, 900);
 
 // Only the free material lags behind. Its root, the underlying gesture
@@ -370,7 +382,7 @@ function swing(pose: Pose, { role, swayDelayMs }: Binding) {
 
 export function sample(m: Motion, ms: number): Pose {
   const head = turn(ms);
-  const looking = windowed(ms, 60, 310, 1610, 650);
+  const looking = windowed(ms, 60, gazeStart - 60, gazeEnd - gazeStart, 650);
   // The source expression and the later blink are independent. Setting
   // blink to zero must not expose the hidden eyes at rest.
   const { start, closeMs, openMs } = blinkTiming(m);
@@ -382,6 +394,7 @@ export function sample(m: Motion, ms: number): Pose {
       : {}),
     turn: m.turn * head,
     gaze: m.gaze * looking,
+    ...(m.gazeY && looking ? { gazeY: m.gazeY * looking } : {}),
     ...(m.centerGaze && looking ? { centerGaze: m.centerGaze * looking } : {}),
     blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
     ...(m.openEyes === undefined ? {} : { openEyes: m.openEyes }),
@@ -765,6 +778,7 @@ export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
   seam?: Float32Array;
   eyelid?: Float32Array;
   pupil?: { start: number; travel: Float32Array };
+  verticalReach?: Float32Array;
   eyeSurface?: {
     left: number;
     right: number;
@@ -1129,6 +1143,10 @@ export function poseMesh(
           const k = i - j.pupil.start;
           x += j.pupil.travel[k] * pose.centerGaze;
           y += j.pupil.travel[k + 1] * pose.centerGaze;
+        }
+        if (pose.gazeY && j.verticalReach) {
+          const t = pose.centerGaze ?? 0;
+          y += pose.gazeY * ((1 - t) * j.verticalReach[i] + t * j.verticalReach[i + 1]);
         }
         const u = clamp((x - white.x) / white.w);
         x += pose.gaze * travel * 4 * u * (1 - u);

@@ -5,6 +5,40 @@ import type { Figure } from './stage';
 
 type Part = Figure['parts'][number];
 
+// Keep the resting mesh and paint exactly as drawn. Each column of the
+// visible opening provides its own vertical range. The lid edges stay
+// fixed, and the peak stays below a quarter-span so vertices cannot pass
+// each other. A sliding pupil needs the range at both ends of its path.
+export function verticalReach({ layer, joint, mesh }: Part) {
+  const gain = Math.min(1, joint.gain ?? 1);
+  if (!gain) return;
+  const { width, height, data } = pixels(layer.texture);
+  const top = new Int32Array(width).fill(height), bottom = new Int32Array(width);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (data[4 * (y * width + x) + 3] < 128) continue;
+    top[x] = Math.min(top[x], y);
+    bottom[x] = y + 1;
+  }
+  const reach = (x: number, y: number) => {
+    const col = Math.min(width - 1, Math.max(0, Math.floor((x - layer.x) * width / layer.w)));
+    const span = bottom[col] - top[col];
+    if (span <= 0) return 0;
+    const v = ((y - layer.y) * height / layer.h - top[col]) / span;
+    if (v <= 0 || v >= 1) return 0;
+    return 0.24 * gain * 4 * v * (1 - v) * span * layer.h / height;
+  };
+  const { pupil } = joint;
+  const result = new Float32Array(mesh.rest.length);
+  for (let i = pupil?.start ?? 0; i < result.length; i += 2) {
+    const x = mesh.rest[i], y = mesh.rest[i + 1];
+    result[i] = reach(x, y);
+    result[i + 1] = pupil
+      ? reach(x + pupil.travel[i - pupil.start], y + pupil.travel[i - pupil.start + 1])
+      : result[i];
+  }
+  if (result.some(v => v > 0)) return result;
+}
+
 // Keep the backing and sliding paint in the same GLB draw call. The
 // transparent gutter separates their texture samples at the eyelids.
 export function lensPaint(

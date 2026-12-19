@@ -1,6 +1,6 @@
 import { canvas, pixels } from '../artwork';
 import { buildRevision, type Active } from '../project';
-import { duration, neutral, poseMesh, restPose, sample, type Box, type Point, type Pose } from '../rig';
+import { duration, gazeReviewTime, neutral, poseMesh, restPose, sample, type Box, type Point, type Pose } from '../rig';
 import { rasterize, type Raster } from '../seam';
 import { Stage, type Figure } from '../stage';
 import { lensSource } from '../visibility';
@@ -84,9 +84,7 @@ export function gazeSamples(figure: Figure) {
     structure: { motion },
   } = figure;
   const restClosed = !!motion.closedAtRest;
-  // Both times are on the gaze/turn plateau, outside the blink even at
-  // the longest allowed hold. A painted opening needs a neutral trial.
-  const atMs = restClosed ? 1190 : 1460;
+  const atMs = gazeReviewTime(motion);
   const pose = sample(motion, atMs);
   const cover = parts.find((p) => p.joint.role === 'face')?.joint.coveredEye;
   const covered: Side | undefined = cover && (cover.side === 'left' ? 'viewerRight' : 'viewerLeft');
@@ -137,7 +135,7 @@ export function gazeSamples(figure: Figure) {
     const { mesh, layer, joint } = p;
     // Frame all variants from the same unsteered opening. Using the
     // current gaze here would move the camera as the artist tried a look.
-    const straight = { ...pose, gaze: 0, centerGaze: 0 };
+    const straight = { ...pose, gaze: 0, centerGaze: 0, gazeY: 0 };
     const anchor = extent({
       mesh, image: images[i], xy: poseMesh(mesh, layer, joint, straight, motion.leftCorrection),
     }, rim);
@@ -151,6 +149,11 @@ export function gazeSamples(figure: Figure) {
     eyes: studies.map((s) => s.measurement),
   };
   return { measurements, studies, pose };
+}
+
+export function canTiltGaze(figure: Figure) {
+  const eyes = figure.parts.filter(p => p.lens?.some(c => c.joint.role === 'iris'));
+  return eyes.length > 0 && eyes.every(p => p.joint.verticalReach);
 }
 
 export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
@@ -177,7 +180,7 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
   const surface = canvas(1, 1);
   const stage = new Stage(surface);
   const resolution = Math.ceil(3 * width * Math.max(page.w / page.h, page.h / page.w));
-  const portraits: { name: string; image: HTMLCanvasElement; setting: { centerGaze: number; gaze: number } }[] = [];
+  const portraits: { name: string; image: HTMLCanvasElement; setting: { centerGaze: number; gaze: number; gazeY: number } }[] = [];
   try {
     stage.load(figure, resolution);
     for (const [index, { mask, reference, current, measurement }] of studies.entries()) {
@@ -238,16 +241,16 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
       const mid = (left + right) / 2;
       const eyeY = (a.y + b.y) / 2;
       const box = { x: mid - span / 2, y: eyeY - span * 0.43, w: span, h: span };
-      const capture = (name: string, centerGaze: number, gaze: number) => {
+      const capture = (name: string, centerGaze: number, gaze: number, gazeY = motion.gazeY ?? 0) => {
         const image = canvas(360, 360);
         stage.focus(box);
-        stage.draw({ ...pose, centerGaze, gaze });
+        stage.draw({ ...pose, centerGaze, gaze, gazeY });
         if (surface.getContext('webgl2')?.isContextLost()) throw new Error('眼神试放中断。');
         const { view } = stage;
         const sx = surface.width / (view.span * page.w), sy = surface.height / (view.span * page.h);
         image.getContext('2d')!.drawImage(surface, (box.x - view.x * page.w) * sx, (box.y - view.y * page.h) * sy,
           span * sx, span * sy, 0, 0, image.width, image.height);
-        portraits.push({ name, image, setting: { centerGaze, gaze } });
+        portraits.push({ name, image, setting: { centerGaze, gaze, gazeY } });
       };
       capture('当前', motion.centerGaze ?? 0, motion.gaze);
       const trial = (centerGaze: number) => {
@@ -257,13 +260,20 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
         }], work.textures);
       };
       if (motion.centerGaze) stage.load(trial(0), resolution);
-      capture('沿用原眼神', 0, 0);
+      capture('沿用原眼神', 0, 0, 0);
       const aimed = trial(1);
       stage.load(aimed, resolution);
       const center = aimed.parts.some((part) => part.joint.pupil) ? 1 : 0;
       capture('偏左', center, -0.65);
       capture('居中', center, 0);
       capture('偏右', center, 0.65);
+      const aim = motion.centerGaze ?? 0;
+      if (canTiltGaze(figure)) {
+        stage.load(figure, resolution);
+        capture('抬眼', aim, motion.gaze, -0.5);
+        capture('垂眼', aim, motion.gaze, 0.5);
+        if (motion.gazeY) capture('还原高度', aim, motion.gaze, 0);
+      }
     }
   } finally {
     stage.dispose();
@@ -283,7 +293,8 @@ export function gazeStudy(work: Active, source?: HTMLCanvasElement) {
 export function gazeComparison(study: ReturnType<typeof gazeStudy>) {
   const { sheet, portraits } = study;
   if (!portraits.length) return sheet;
-  const all = canvas(sheet.width, sheet.height + 268);
+  const offset = Math.ceil(portraits.length / 5) * 268;
+  const all = canvas(sheet.width, sheet.height + offset);
   const g = all.getContext('2d')!;
   g.fillStyle = '#19212a';
   g.fillRect(0, 0, all.width, all.height);
@@ -291,10 +302,10 @@ export function gazeComparison(study: ReturnType<typeof gazeStudy>) {
   g.textAlign = 'center';
   g.font = '600 17px system-ui, sans-serif';
   portraits.forEach(({ name, image }, i) => {
-    const x = 14 + i * (width + 6);
-    g.drawImage(image, x, 8, width, width);
-    g.fillText(name, x + width / 2, 254);
+    const x = 14 + (i % 5) * (width + 6), y = Math.floor(i / 5) * 268;
+    g.drawImage(image, x, y + 8, width, width);
+    g.fillText(name, x + width / 2, y + 254);
   });
-  g.drawImage(sheet, 0, 268);
+  g.drawImage(sheet, 0, offset);
   return all;
 }

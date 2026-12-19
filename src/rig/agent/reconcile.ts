@@ -27,7 +27,8 @@ export type Choice = {
 
 const labels: Record<string, string> = {
   turn: '转头',
-  gaze: '注视',
+  gaze: '左右视线',
+  gazeY: '上下视线',
   centerGaze: '眼神回中',
   blink: '闭眼',
   blinkMs: '闭眼停顿',
@@ -267,7 +268,8 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       authored.some((op) => op.kind === 'motion' && (op.motion[key] ?? defaults[key]) !== original);
   };
   const conflict = (key: keyof Motion) => {
-    if (key === 'gaze' || key === 'centerGaze') return touched('gaze') || touched('centerGaze');
+    if (key === 'gaze' || key === 'centerGaze' || key === 'gazeY')
+      return touched('gaze') || touched('centerGaze') || touched('gazeY');
     if (key === 'reduceLipOverlap' || key === 'preserveLipShape')
       return touched('reduceLipOverlap') || touched('preserveLipShape');
     return touched(key);

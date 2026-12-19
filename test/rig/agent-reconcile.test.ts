@@ -133,9 +133,14 @@ test('an accepted request and only its chosen effects travel with the project', 
   assert.deepEqual(directionContext(again), directionContext(current));
 });
 
-test('a late change to either eye direction control protects the latest look and allows an independent edit', async () => {
+test('a late change to eye direction protects the latest look and allows an independent edit', async () => {
   const base = await drawing();
-  for (const [mine, theirs] of [[{ gaze: 0.4 }, { centerGaze: 1 }], [{ centerGaze: 1 }, { gaze: 0.4 }]]) {
+  for (const [mine, theirs] of [
+    [{ gaze: 0.4 }, { centerGaze: 1 }],
+    [{ centerGaze: 1 }, { gaze: 0.4 }],
+    [{ gazeY: -0.35 }, { gaze: 0.4 }],
+    [{ centerGaze: 1 }, { gazeY: 0.5 }],
+  ]) {
     const current = await reopen(await revise(base, [motion(base, mine)]));
     const proposal = await revise(draft(base), [motion(base, { ...theirs, hairFlow: 0.2 })]);
     const { choices } = propose(base, proposal, current);

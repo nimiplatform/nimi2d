@@ -70,8 +70,11 @@ export function reviewIrises(current: Figure, proposed: Figure): IrisReview[] {
       shadeChanged = resized || prior.some((value, i) => a[i] - value !== b[i] - fresh[i]);
     }
     const prev = before.joint.pupil?.travel, next = eye.joint.pupil?.travel;
+    const prevY = before.joint.verticalReach, nextY = eye.joint.verticalReach;
     const gazeChanged =
       gazeTravel(before.joint) !== gazeTravel(eye.joint) ||
+      prevY?.length !== nextY?.length ||
+      !!prevY?.some((v, i) => v !== nextY?.[i]) ||
       prev?.length !== next?.length ||
       !!prev?.some((v, i) => v !== next?.[i]);
     const glint = (e: Eye) => e.lens!.some((p) => p.joint.role === 'light');
@@ -160,7 +163,8 @@ export function irisPreview(board: HTMLCanvasElement, labels: [string, string] =
         const rx = surface.width / (view.span * figure.page.w);
         const ry = surface.height / (view.span * figure.page.h);
         for (const [k, value] of gazes.entries()) {
-          stage.draw({ ...neutral, gaze: value, centerGaze: figure.structure.motion.centerGaze });
+          const { centerGaze, gazeY } = figure.structure.motion;
+          stage.draw({ ...neutral, gaze: value, centerGaze, gazeY });
           if (surface.getContext('webgl2')?.isContextLost()) throw new Error('画面中断，请重新核对眼神。');
           title(label + (gaze === undefined ? (value < 0 ? ' · 向左看' : ' · 向右看') : '眼神'), k + 1);
           ctx.drawImage(

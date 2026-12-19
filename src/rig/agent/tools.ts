@@ -58,7 +58,7 @@ import { gripBinding, gripReview, releaseGrip } from '../grip';
 import { canFlex, contactMap, contactSites, previewFlex, releaseFlex } from '../flex-options';
 import { inspectFringe, previewFringe, previewSpill } from './fringe';
 import { previewPaint } from './paint-preview';
-import { gazeComparison, gazeStudy } from './gaze-study';
+import { canTiltGaze, gazeComparison, gazeStudy } from './gaze-study';
 import { recutEye } from './recut-eye';
 import { irisChoices } from './iris-choices';
 import { eyeEvidence } from './eye-evidence';
@@ -1133,7 +1133,7 @@ export function productionTools(
             take: job.current.candidate!.number,
             ...study.measurements,
             faceTrialsFromLeft: study.portraits.map(({ name, setting }) => ({ name, ...setting })),
-            trialNote: 'Top row: current and alternatives. Only direct_motion changes the take. A centered pupil does not guarantee eye contact. Compare both eyes together and preserve the intended expression.',
+            trialNote: 'Face trials run left to right, then down. Only direct_motion changes the take. Check both eyes together on the whole face. Centering alone does not establish eye contact. Compare lift and drop against the lids and check the chosen look again after changing the turn.',
             units:
               'Iris ink delta from the open reference relative to the eye aperture, in illustration pixels. Right and down are positive. No shared visible pigment means unknown. Travel alone does not prove eye contact.',
           },
@@ -1595,6 +1595,11 @@ export function productionTools(
     parameters: obj({
       turn: opt(signed),
       gaze: opt(signed),
+      gazeY: opt(num({
+        minimum: -1,
+        maximum: 1,
+        description: 'Vertical gaze inside each visible eye. Negative looks up, positive looks down. Zero keeps the original height. Inspect the full face before and after.',
+      })),
       centerGaze: opt(num({
         minimum: 0,
         maximum: 1,
@@ -1671,7 +1676,10 @@ export function productionTools(
         if (!valid.success) throw new ToolProblem(valid.error.issues[0].message);
         if (JSON.stringify(motion) === JSON.stringify(w.figure.structure.motion))
           throw new ToolProblem('These controls already have these values. Use check_face or finish_take.');
-        return save(await revise(w, [{ kind: 'motion', motion }]));
+        const next = await revise(w, [{ kind: 'motion', motion }]);
+        if (patch.gazeY && !canTiltGaze(next.figure))
+          throw new ToolProblem('当前眼睛无法一起上下移动。请检查可见的虹膜与眼睑，保留已设好的眼神。');
+        return save(next);
       }),
   });
   const adjust = defineTool({

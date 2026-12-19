@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { gazeSamples } from '../../src/rig/agent/gaze-study';
-import { bindPupil, shadeUnderIris } from '../../src/rig/iris-motion';
+import { canTiltGaze, gazeSamples } from '../../src/rig/agent/gaze-study';
+import { bindPupil, shadeUnderIris, verticalReach } from '../../src/rig/iris-motion';
 import {
   defaultMotion,
   poseMesh,
@@ -100,9 +100,19 @@ test('pupils against either corner slide with the glint, without bending the bac
     const slide = bindPupil(eye)!;
     eye.mesh = slide.mesh;
     eye.joint = { ...joint, pupil: slide.pupil };
+    eye.joint.verticalReach = verticalReach(eye);
     const at = (ms: number) => poseMesh(eye.mesh, layer, eye.joint, sample(motion, ms), 0);
     const first = at(0), held = at(1460);
     assert.deepEqual(first, at(3200));
+    for (const centerGaze of [0, 0.5, 1]) {
+      const up = poseMesh(eye.mesh, layer, eye.joint, sample({ ...motion, centerGaze, gazeY: -1 }, 1460), 0);
+      assert.deepEqual(up.subarray(0, mesh.rest.length), first.subarray(0, mesh.rest.length));
+      for (let i = mesh.rest.length; i < up.length; i += 2) {
+        assert.ok(up[i + 1] < first[i + 1]);
+        assert.ok(up[i + 1] >= layer.y);
+        if (i > mesh.rest.length && up[i] === up[i - 2]) assert.ok(up[i + 1] > up[i - 1]);
+      }
+    }
     assert.deepEqual(first.subarray(0, mesh.rest.length), held.subarray(0, mesh.rest.length));
     for (let i = mesh.rest.length; i < held.length; i += 2) {
       assert.equal(held[i] - first[i], mirror ? 8 : -8);
@@ -119,6 +129,45 @@ test('pupils against either corner slide with the glint, without bending the bac
     partlyCovered.parts[1] = eye;
     const visible = gazeSamples(partlyCovered).measurements.eyes[0].visiblePx2;
     assert.ok(visible[0] < visiblePx2[0] && visible[1] < visiblePx2[1]);
+  }
+});
+
+test('a vertical look moves a centered iris inside both lids and closes on the same blink stroke', () => {
+  const figure = portrait({});
+  const eye = figure.parts[1];
+  const { layer, mesh, joint } = eye;
+  assert.equal(verticalReach({ ...eye, joint: { ...joint, gain: 0 } }), undefined);
+  joint.verticalReach = verticalReach(eye);
+  assert.equal(canTiltGaze(figure), true);
+  const motion = figure.structure.motion;
+  const pose = (gazeY: number, t: number) =>
+    poseMesh(mesh, layer, joint, sample({ ...motion, gazeY }, t), 0);
+  const base = pose(0, 1460);
+  for (const gazeY of [-1, -0.5, 0.5, 1]) {
+    const held = pose(gazeY, 1460);
+    assert.deepEqual(pose(gazeY, 0), pose(gazeY, 3200));
+    assert.deepEqual(pose(gazeY, 900), pose(0, 900));
+    for (let i = 0; i < held.length; i += 2) {
+      assert.equal(held[i], base[i]);
+      if (base[i + 1] === layer.y || base[i + 1] === layer.y + layer.h)
+        assert.equal(held[i + 1], base[i + 1]);
+      else assert.ok((held[i + 1] - base[i + 1]) * gazeY > 0);
+      assert.ok(held[i + 1] >= layer.y && held[i + 1] <= layer.y + layer.h);
+    }
+  }
+});
+
+test('gaze comparisons move off a blink when either eyelid transition is retimed', () => {
+  for (const take of [
+    { blinkMs: 420, blinkOpenMs: 650 },
+    { blinkMs: 420, blinkOpenMs: 1280 },
+    { closedAtRest: true as const, blinkCloseMs: 760 },
+  ]) {
+    const { pose, measurements } = gazeSamples(portrait({ ...take, gazeY: -0.6, gaze: 0.45 }));
+    assert.equal(pose.blink, 0);
+    assert.equal(pose.gaze, 0.45);
+    assert.equal(pose.gazeY, -0.6);
+    assert.ok(measurements.eyes[0].visiblePx2[1] > 0);
   }
 });
 

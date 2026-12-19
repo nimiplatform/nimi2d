@@ -13,6 +13,7 @@ import {
   classify,
   blinkTiming,
   blinkReviewTime,
+  gazeReviewTime,
   followTargets,
   gripFor,
   duration,
@@ -59,7 +60,7 @@ import { readMap } from './agent/partition';
 import { layout } from './view';
 import { projects } from './shelf';
 import { reviewFigure } from './visibility';
-import { gazeStudy } from './agent/gaze-study';
+import { canTiltGaze, gazeStudy } from './agent/gaze-study';
 import { authorIntent, requirementSummary } from './agent/requirements';
 import { reviewMoments } from './review';
 import { prepare, matchArtwork, buildRevision, revise, sourceReview, paintedEye, type Active } from './project';
@@ -1594,7 +1595,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         : '在同一时刻对照眼神。打开工程后可以修改。';
       settings.replaceChildren();
       for (const [i, { name, image, setting }] of portraits.entries()) {
-        const same = (motion.centerGaze ?? 0) === setting.centerGaze && motion.gaze === setting.gaze;
+        const same = (motion.centerGaze ?? 0) === setting.centerGaze && motion.gaze === setting.gaze &&
+          (motion.gazeY ?? 0) === setting.gazeY;
         const item = document.createElement(editable && i ? 'button' : 'div');
         if (item instanceof HTMLButtonElement) {
           item.type = 'button';
@@ -1660,7 +1662,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const first = !panel.childElementCount;
     const controls = [
       ['turn', '转头', -1],
-      ['gaze', '注视', -1],
+      ['gaze', '左右视线', -1],
+      ['gazeY', '上下视线', -1],
       ['openEyes', '睁眼幅度', 0],
       ['blink', '闭眼', 0],
       ['blinkMs', '停顿 ms', 40],
@@ -1680,7 +1683,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const control = slider(
         panel,
         label,
-        motion[key] ?? 1,
+        motion[key] ?? (key === 'gazeY' ? 0 : 1),
         min,
         key === 'blinkMs' ? 420 : key === 'hairFlow' || key === 'clothFlow' ? 1.5 : 1,
         key === 'blinkMs' ? 5 : key === 'mouth' ? 0.01 : 0.05,
@@ -1690,8 +1693,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           const at =
             key === 'blink' || key === 'blinkMs' || key === 'leftCorrection' || key === 'openEyes'
               ? blinkReviewTime(next, key)
-              : key === 'gaze'
-                ? 720
+              : key === 'gaze' || key === 'gazeY'
+                ? gazeReviewTime(next)
                 : key === 'arm'
                   ? 1460
                   : 890;
@@ -1702,6 +1705,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         },
       );
       if (key === 'leftCorrection') control.parentElement!.hidden = covered?.side === 'left';
+      if (key === 'gazeY') control.parentElement!.hidden = !canTiltGaze(current.figure);
       if (key === 'blinkMs') {
         let pace = panel.querySelector<HTMLDetailsElement>('.blink-pace');
         if (!pace) {

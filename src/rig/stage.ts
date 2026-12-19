@@ -11,7 +11,7 @@ import { mountBreeze } from './breeze';
 import { mountGrips } from './grip';
 import { articulateJaw, matchLipPaint, partLips } from './jaw';
 import { bindEyeSurfaces } from './eye-surface';
-import { bindPupil, lensPaint } from './iris-motion';
+import { bindPupil, lensPaint, verticalReach } from './iris-motion';
 import { checkCoveredMotion } from './eye-cover';
 import { checkVisibleFeatures } from './visibility';
 import {
@@ -376,7 +376,8 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
     if (!children.length) continue;
     for (const child of children) merged.add(child);
     part.lens = children;
-    if (structure.motion.centerGaze && children.some((c) => c.joint.role === 'iris')) {
+    const hasIris = children.some((c) => c.joint.role === 'iris');
+    if (structure.motion.centerGaze && hasIris) {
       const inferred = structure.redraws.get(part.layer.id)?.fromSelection;
       const map = lensPaint(part.layer, part.map, children, true, inferred);
       const bound = bindPupil({ ...part, map });
@@ -384,10 +385,10 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
         part.map = map;
         part.mesh = bound.mesh;
         part.joint.pupil = bound.pupil;
-        continue;
       }
     }
-    part.map = lensPaint(part.layer, part.map, children, false);
+    if (!part.joint.pupil) part.map = lensPaint(part.layer, part.map, children, false);
+    if (hasIris) part.joint.verticalReach = verticalReach(part);
   }
   const figure: Figure = {
     page,
