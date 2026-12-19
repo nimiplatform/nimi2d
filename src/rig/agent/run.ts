@@ -206,7 +206,7 @@ export async function produce(
           ? 'Use separate_ink with a fresh partition plan. This partition uses a smaller reference following the earlier failure. The saved source and all drawing coordinates remain full size. '
           : '') +
         (state.eyesOnly
-          ? 'This study is limited to a drawing of open eyes for a closed-eyed face. Check the original lids. Use paint_open_eyes once only if appropriate, then mark_features after inspecting the new drawing. Keep the original closed pose at rest. If either eye is obscured, finish for review. '
+          ? 'This study is limited to a drawing of open eyes for a closed-eyed face. Check the original lids. Use paint_open_eyes once only if appropriate, then mark_features after inspecting the new drawing. Keep the original closed pose at rest. This request grants no changes to gesture, layer assignments or attachments. If either eye is obscured or another part needs binding, finish for review. '
           : state.restoreOnly
             ? 'The artist wants to restore occluded details only. Inspect a close-up of the moving seams. If motion reveals a smear, repeated texture, or a shadow from the foreground, use restore_hidden for the specific missing surface and inspect again. Do not change binding, visible paint, gesture or timing. If no underpainting is needed, do not buy one. '
             : '') +

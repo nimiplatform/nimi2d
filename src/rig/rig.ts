@@ -164,6 +164,9 @@ const redraw = z.strictObject({
   // An assistant proposal can move original ink between two sheets. Track
   // which one it came from until the author reviews or undoes that edit.
   outlineFrom: identifier.optional(),
+  // A new backdrop can leave out original strokes already restored to
+  // moving layers. Those edits have to travel together during review.
+  backdropUnder: z.array(identifier).min(1).max(127).optional(),
   scenePiece: z.literal(true).optional(),
   accessory: z.literal(true).optional(),
   // The lower lip and the cavity of an already open smile share one jaw.
@@ -553,6 +556,10 @@ export function structure(
         }
         if (edit.scenePiece && (edit.settings.role !== 'stationary' || edit.insert?.position !== 'back'))
           throw new Error('取回的静物需要先作为独立图层放在角色身后。');
+        if (edit.backdropUnder && (!edit.generated || edit.settings.role !== 'stationary' ||
+          edit.insert?.position !== 'back' || edit.scenePiece ||
+          edit.backdropUnder.some((id) => !redraws.has(id) || additions.has(id))))
+          throw new Error('背景依赖的前景笔触不完整，请与对应图层一起恢复。');
         if (
           edit.accessory &&
           (!edit.generated ||

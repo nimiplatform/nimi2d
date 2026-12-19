@@ -328,6 +328,22 @@ export function edgeOptions(job: Production, work: Active, source: HTMLCanvasEle
   if (options.length) return options.map(({ id, pixels }) => [id, pixels]);
 }
 
+// The general composition brief also applies to a later study, but a
+// limited study cannot change bindings just because a part is unresolved.
+export function motionGuidance(job: Production, reviewed: boolean) {
+  const { maxCalls, calls, eyesOnly, restoreOnly } = job.current;
+  if (job.unbound.length) {
+    if (!available(job, 'adjust_parts'))
+      return 'Use finish_take for review. Keep the study. Other layers still need attachment outside this request.';
+    return 'Use adjust_parts for unresolved layers. A support that stays in the scene can be stationary. Hand-held items should follow their carrier: ' +
+      job.unbound.join(',');
+  }
+  if (reviewed) return 'Finish if this round serves the request. Mention minor visible limits. Use review if essential work is still missing.';
+  if (maxCalls - calls === 2 || eyesOnly || (restoreOnly && !available(job, 'restore_hidden')))
+    return 'Use check_face on this version now. Preserve the last decision for finish_take.';
+  return 'Check the author request, make necessary edits then call check_face.';
+}
+
 export function plots(figure: Active['figure']) {
   const parts = inspectLayers(figure);
   const unbound = parts
@@ -726,16 +742,7 @@ export function productionTools(
                     : 'Identify both eyes and the lips on this crop with mark_features.'
               : !r.candidate?.fitted
                 ? 'The visible ink has not been extracted. Correct the guide or request review.'
-                : job.unbound.length
-                  ? 'Use adjust_parts for unresolved layers. A support that stays in the scene can be stationary. Hand-held items should follow their carrier: ' +
-                    job.unbound.join(',')
-                  : r.maxCalls - r.calls === 2
-                    ? faceReviewed
-                      ? 'The final take has been inspected. Finish now or inspect one remaining concern without editing.'
-                      : 'Use check_face on this version now. Preserve the last decision for finish_take.'
-                    : !faceReviewed
-                      ? 'Check the author request, make necessary edits then call check_face.'
-                      : 'Finish if this round serves the request. Mention minor visible limits. Use review if essential work is still missing.'),
+                : motionGuidance(job, faceReviewed)),
     };
     return {
       isError: result.error,
@@ -2090,7 +2097,7 @@ export function productionTools(
   const paint = defineTool({
     name: 'patch_layer',
     description:
-      'Preview one closed SVG path in unposed document pixels. For omitted strokes use reference on an aligned cut (garment, prop or hair). Copies the original PNG only into missing paint. Optional covers extend that paint under named upper layers. Leave real openings clear. Use restore for previously erased strokes. Erase can trim added paint and covered padding. Visible original strokes on a separated PNG are protected. Only behind or over require sampleOffset or color. Compare rest and motion before keep_patch.',
+      'Preview one closed SVG path in unposed document pixels. For omitted strokes use reference on an aligned cut (garment, prop or hair). It restores missing original paint. If the stroke remained on the restored background, select the moving layer. Both sheets change together. Preserve real background lines and openings. Optional covers extend the stroke under named upper layers. Use restore for previously erased strokes. Erase can trim added paint and covered padding. Visible original strokes on a separated PNG are protected. Only behind or over require sampleOffset or color. Compare rest and motion before keep_patch.',
     parameters: obj({
       id,
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+$', maxLength: 3000 }),
@@ -2133,10 +2140,12 @@ export function productionTools(
         job.paintReview = undefined;
         const target = part(base, id);
         if (mode === 'reference') {
-          if (!job.current.candidate?.fitted || color || sampleOffset || preserveTone !== undefined)
+          if (!job.current.candidate?.fitted || !job.canRecoverInk || color || sampleOffset || preserveTone !== undefined)
             throw new ToolProblem('请在已对齐的分区稿上选择原画范围，不要指定颜色、取样或阴影。');
           const proposed = await sourceStroke(base, target, source, path, covers ?? []);
-          return comparePatch(api.taskId, id, base, proposed, true, '补回原画笔触');
+          const from = proposed.figure.structure.redraws.get(id)?.outlineFrom;
+          return comparePatch(api.taskId, id, base, proposed, true,
+            from ? '从背景取回原画笔触' : '补回原画笔触', from);
         }
         const proposed = await patch(base, target, path, {
           color,

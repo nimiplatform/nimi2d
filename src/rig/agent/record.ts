@@ -285,18 +285,19 @@ export class Production {
   canGrip = false;
   canExtractProp = false;
   canExtractAccessory = false;
+  canRecoverInk = false;
   canRestoreBackdrop = false;
   inspect(work: Active) {
     const { editBase, source, id } = this.current;
     this.canExtractAccessory = work.doc.kind === 'psd' && !editBase?.stageReference;
-    this.canRestoreBackdrop =
+    this.canRecoverInk =
       this.canExtractAccessory &&
       work.sourceLink?.original === work.doc.original &&
       work.sourceLink.digest === source &&
       (editBase
         ? editBase.original === work.doc.original
-        : work.doc.generated && work.sourceLink.production === id) &&
-      !hasBackdrop(work);
+        : work.doc.generated && work.sourceLink.production === id);
+    this.canRestoreBackdrop = this.canRecoverInk && !hasBackdrop(work);
     this.canExtractProp =
       this.canExtractAccessory &&
       work.doc.generated === true &&

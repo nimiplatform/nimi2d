@@ -159,13 +159,45 @@ function matchesSubject({ data }: ImageData, ink: Uint8ClampedArray) {
   return match * 2 > solid;
 }
 
-function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure, inFrontOf?: string) {
+// A missing stroke can have been restored from the source since the
+// original cut. Keep the old silhouette, and exclude the recovered ink
+// from the backdrop only where an opaque moving layer now carries it.
+function recoveredInk(work: Active, scene: ImageData, ink: Uint8ClampedArray) {
+  const { figure } = work;
+  const { redraws, additions } = figure.structure;
+  const parts = figure.parts.filter(
+    ({ layer, joint, map }) =>
+      canFollow(joint.role) &&
+      redraws.has(layer.id) &&
+      !additions.has(layer.id) &&
+      map === layer.texture &&
+      map.width === layer.w &&
+      map.height === layer.h &&
+      Number.isInteger(layer.x) &&
+      Number.isInteger(layer.y) &&
+      (joint.width ?? 1) === 1,
+  );
+  const restored = new Set<string>();
+  atRest({ ...figure, parts }, (p, rgba, j, _role, id) => {
+    const i = 4 * p;
+    if (ink[i + 3] || rgba[j + 3] !== 255) return;
+    for (let c = 0; c < 3; c++) if (rgba[j + c] !== scene.data[i + c]) return;
+    ink[i + 3] = 255;
+    restored.add(id);
+  });
+  return [...restored];
+}
+
+function completeScene(scene: ImageData, work: Active, piece = false, inFrontOf?: string) {
+  const ink = subject(work.original);
   const { width: w, height: h, data } = scene;
   const distance = new Int16Array(w * h).fill(-1),
     queue = new Uint32Array(w * h);
   const alpha = (i: number) => ink[4 * i + 3];
   const aligned = matchesSubject(scene, ink);
-  const protect = piece && checkPieces(scene, ink, piece, queue, undefined, inFrontOf);
+  const protect = piece ? checkPieces(scene, ink, work.figure, queue, undefined, inFrontOf) : undefined;
+  const restored = !piece && work.doc.generated && work.doc.kind === 'psd'
+    ? recoveredInk(work, scene, ink) : undefined;
   let end = 0;
   for (let i = 0; i < distance.length; i++) {
     if (!data[4 * i + 3]) {
@@ -221,6 +253,7 @@ function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure,
       data[j] = 255 * residual + a * data[j];
     }
   }
+  return restored;
 }
 
 export async function addBackdrop(work: Active, source: HTMLCanvasElement): Promise<Active> {
@@ -229,8 +262,8 @@ export async function addBackdrop(work: Active, source: HTMLCanvasElement): Prom
   if (hasBackdrop(work)) throw new Error('工程里已有背景图层。');
   const scene = pixels(source);
   if (!opaque(scene.data)) throw new Error('原画含有透明区域，无法还原完整背景。');
-  completeScene(scene, subject(work.original));
-  return insertScene(work, scene);
+  const backdropUnder = completeScene(scene, work);
+  return insertScene(work, scene, { backdropUnder });
 }
 
 export async function addScenePiece(
@@ -241,8 +274,8 @@ export async function addScenePiece(
   inFrontOf?: string,
 ): Promise<Active> {
   const scene = cutSource(work, source, name, path);
-  completeScene(scene, subject(work.original), work.figure, inFrontOf);
-  return insertScene(work, scene, name.trim(), undefined, inFrontOf);
+  completeScene(scene, work, true, inFrontOf);
+  return insertScene(work, scene, { name: name.trim(), inFrontOf });
 }
 
 // Sample only the support and its one-pixel contact line, in artwork pixels.
@@ -348,7 +381,7 @@ export async function addAccessory(
   const ink = subject(work.original);
   if (!matchesSubject(scene, ink)) throw new Error('原画与分层主体不符，请核对制作记录。');
   checkPieces(scene, ink, work.figure, new Uint32Array(ink.length / 4), follow);
-  return insertScene(work, scene, name.trim(), follow);
+  return insertScene(work, scene, { name: name.trim(), follow });
 }
 
 function cutSource(work: Active, source: HTMLCanvasElement, name: string, path: string) {
@@ -382,9 +415,12 @@ function cutSource(work: Active, source: HTMLCanvasElement, name: string, path: 
 async function insertScene(
   work: Active,
   scene: ImageData,
-  name?: string,
-  follow?: string,
-  inFrontOf?: string,
+  { name, follow, inFrontOf, backdropUnder }: {
+    name?: string;
+    follow?: string;
+    inFrontOf?: string;
+    backdropUnder?: string[];
+  },
 ): Promise<Active> {
   const box = svgLayerBounds(scene, 1);
   if (!box) throw new Error('选区内没有可见的原画笔触。');
@@ -407,6 +443,7 @@ async function insertScene(
   );
   if (follow) addition.accessory = true;
   else if (name) addition.scenePiece = true;
+  else if (backdropUnder?.length) addition.backdropUnder = backdropUnder;
   const changes: Operation[] = [addition];
   if (inFrontOf) changes.push({ kind: 'stack', layer: id, inFrontOf });
   const next = await revise(work, changes);

@@ -18,7 +18,7 @@ import {
   Production,
 } from '../../src/rig/agent/record';
 import { eyeFrame, readOpening } from '../../src/rig/agent/eye-art';
-import { available, productionTools } from '../../src/rig/agent/tools';
+import { available, motionGuidance, productionTools } from '../../src/rig/agent/tools';
 import {
   edit, importProject, pack, portable, reviewChanged, savedDraft, start, unpack,
 } from '../../src/rig/document';
@@ -380,6 +380,7 @@ test('a first commission can keep the original scene before handing a cutout to 
   const resumed = await reopen();
   resumed.inspect({ ...work, ...stored });
   assert.equal(inspect(resumed), true);
+  assert.equal(resumed.canRecoverInk, true);
   const wrong = await invoke(resumed, choice, 40, name, { take: take.number, request: '模型建议保留场景' });
   assert.ok(wrong.isError);
   assert.match(JSON.stringify(wrong.output), /作者/);
@@ -392,11 +393,35 @@ test('a first commission can keep the original scene before handing a cutout to 
   ]) {
     resumed.inspect({ ...work, sourceLink });
     assert.equal(inspect(resumed), false);
+    assert.equal(resumed.canRecoverInk, false);
   }
   resumed.inspect({ ...work, ...stored });
   await resumed.update({ needsFace: true });
   assert.equal(inspect(resumed), false);
   assert.equal(resumed.current.candidate?.digest, take.digest);
+  assert.deepEqual(submits, []);
+});
+
+test('an eye or underpainting study never directs the next decision to an unavailable binding tool', async () => {
+  const { job, reopen, submits } = await session();
+  await job.checkpoint(await candidate(), true);
+  await job.update({ calls: 2, maxCalls: 6 });
+  for (const scope of ['eyesOnly', 'restoreOnly'] as const) {
+    const limited = await reopen();
+    await limited.update({ [scope]: true });
+    limited.unbound = ['p1'];
+    assert.equal(available(limited, 'adjust_parts'), false);
+    assert.equal(available(limited, 'finish_take'), true);
+    assert.match(motionGuidance(limited, false), /finish_take.*review/);
+    assert.doesNotMatch(motionGuidance(limited, true), /adjust_parts/);
+    limited.unbound = [];
+    if (scope === 'eyesOnly') assert.match(motionGuidance(limited, false), /check_face/);
+    await limited.update({ [scope]: undefined });
+  }
+  const editing = await reopen();
+  editing.unbound = ['p1'];
+  assert.equal(available(editing, 'adjust_parts'), true);
+  assert.match(motionGuidance(editing, false), /adjust_parts.*p1/);
   assert.deepEqual(submits, []);
 });
 

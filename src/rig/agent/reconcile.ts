@@ -127,6 +127,7 @@ function paint(r?: Redraw) {
       r.bounds,
       r.insert,
       r.outlineFrom,
+      r.backdropUnder,
       r.fromSelection,
       r.keepGrid,
       r.jaw,
@@ -213,6 +214,7 @@ function artwork(edits: Edit[], base: Structure, proposed: Structure) {
             if (!base.bindings.has(ref)) layers.add(ref);
         }
         if (op.outlineFrom) layers.add(op.outlineFrom);
+        for (const layer of op.backdropUnder ?? []) layers.add(layer);
       }
     }
     const group = { layers, edits: changes };
