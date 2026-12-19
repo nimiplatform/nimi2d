@@ -2304,6 +2304,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const findings = r.findings ?? [];
       const issue = candidate?.figure.issues[0];
       let lead = issue ? '暂时无法导出动画。' + issue : '请先核对候选，再决定是否保存。';
+      if (!issue && r.candidate?.paintedEyes) lead = '原画里眼睛是闭着的。点「睁眼」看看补画的眼形和瞳色是否合意。';
       if (r.candidate?.fitted === false) {
         lead = '重绘稿没有对齐原画。可打开候选工程修改，或在「找回绘图结果」里查找之前的分区图。';
       } else if (r.needsFace) {
@@ -2768,19 +2769,19 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       // to see a sleeve or prop moving against the source illustration.
       const image = await decodeCanvas(source);
       const checks = takeChecks(work, record.reference(work, image), true);
-      const replay = await tryDelivery(work, checks);
+      const replay = await tryDelivery(work, checks, r.editBase ? undefined : image);
       if (production !== record || runs.value !== id || jobAbort || current || lifetime.signal.aborted)
         return;
       if (checks.blockers.length && !work.figure.issues.length) status(checks.blockers[0], true);
       await reviewMotion(
         work,
         image,
-        (frame, name, details) => {
-          if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details);
+        (frame, name, details, detailName) => {
+          if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details, detailName);
         },
         'all',
         replay?.measurements.timesMs,
-        replay?.sheet,
+        replay,
       );
     }
   }

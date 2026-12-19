@@ -1,7 +1,7 @@
 import { canvas, pixels, tint } from '../artwork';
 import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
-import { contactSheet, type Contact } from './contacts';
+import { compositionStrip, contactSheet, type Contact } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
 import { inspectSeams, type Overlap } from './seams';
 import { inspectMatte } from './matte';
@@ -180,13 +180,22 @@ export function motionDetails(work: Active, original: HTMLCanvasElement) {
   };
 }
 
+function comparisons(page?: HTMLCanvasElement, details?: HTMLCanvasElement) {
+  if (!page || !details) return page ?? details;
+  const strip = canvas(Math.max(page.width, details.width), page.height + details.height);
+  const g = strip.getContext('2d')!;
+  g.drawImage(page, 0, 0);
+  g.drawImage(details, 0, page.height);
+  return strip;
+}
+
 export async function reviewMotion(
   work: Active,
   original: HTMLCanvasElement,
   show?: Preview,
   focus: Focus = 'all',
   times = playback(work.figure.structure.motion),
-  delivered?: HTMLCanvasElement,
+  delivered?: { sheet: HTMLCanvasElement; overview?: HTMLCanvasElement },
   comparison?: HTMLCanvasElement,
 ) {
   const details = motionDetails(work, original);
@@ -202,7 +211,14 @@ export async function reviewMotion(
         stage.dispose();
       }
     }
-    const sample = await present(delivered, closeUps, show, comparison);
+    const { sheet, overview } = delivered;
+    const sample = await present(
+      sheet,
+      comparisons(overview, closeUps),
+      show,
+      comparison,
+      overview ? '原画对照' : undefined,
+    );
     return { ...details, sample };
   }
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
@@ -306,12 +322,27 @@ export async function filmstrip(
       stage.focus('page');
       stage.draw(restPose(figure.structure.motion));
       details = referenceDetail(reference, surface, bounds);
-    } else if (review?.contacts.length)
-      details = contactSheet(figure, stage, surface, review.original, review.contacts);
+    } else if (review) {
+      stage.focus('page');
+      const overview = compositionStrip(
+        figure.page,
+        review.original,
+        '试放',
+        times[Math.floor(times.length / 2)],
+        (ms) => {
+          stage.draw(sample(figure.structure.motion, ms));
+          return surface;
+        },
+      );
+      const contacts = review.contacts.length
+        ? contactSheet(figure, stage, surface, review.original, review.contacts)
+        : undefined;
+      details = comparisons(overview, contacts);
+    }
   } finally {
     stage.dispose();
   }
-  return present(sheet, details, review?.show);
+  return present(sheet, details, review?.show, undefined, review ? '原画对照' : undefined);
 }
 
 async function present(
@@ -319,6 +350,7 @@ async function present(
   details?: HTMLCanvasElement,
   show?: Preview,
   comparison?: HTMLCanvasElement,
+  detailName?: string,
 ) {
   if (!details && !comparison) {
     const frame = await encode(sheet);
@@ -327,7 +359,7 @@ async function present(
   }
   // A source and one current image must suffice for a two-image model.
   // Keep the two views separate at full size in the authoring window.
-  if (show) show(await encode(sheet), '试放画面', details);
+  if (show) show(await encode(sheet), '试放画面', details, detailName);
   const combined = canvas(sheet.width, sheet.height + (details?.height ?? 0) + (comparison?.height ?? 0));
   const out = combined.getContext('2d')!;
   out.drawImage(sheet, 0, 0);

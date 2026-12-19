@@ -21,6 +21,37 @@ export function contactCrop(contact: Contact) {
   return { x: (left + right - side) / 2, y: (top + bottom - side) / 2, side };
 }
 
+// The detailed views follow the character. Keep the full page fixed here
+// so that removing a supporting object or changing framing stays visible.
+export function compositionStrip(
+  page: Pick<Figure['page'], 'w' | 'h'>,
+  reference: HTMLCanvasElement,
+  view: '导出' | '试放',
+  ms: number,
+  draw: (at: number, width: number, height: number) => HTMLCanvasElement,
+) {
+  const cell = 384;
+  const scale = Math.min((cell - 6) / page.w, 318 / page.h);
+  const width = Math.max(1, Math.round(page.w * scale));
+  const height = Math.max(1, Math.round(page.h * scale));
+  const sheet = canvas(cell * 3, height + 40);
+  const ctx = sheet.getContext('2d')!;
+  ctx.fillStyle = '#202933';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  ctx.textAlign = 'center';
+  ctx.font = '600 18px system-ui';
+  ctx.imageSmoothingQuality = 'high';
+  for (const [i, at] of [null, 0, ms].entries()) {
+    const x = i * cell + Math.floor((cell - width) / 2);
+    ctx.fillStyle = '#edf1f5';
+    ctx.fillText(at === null ? '参考图' : view + ' · ' + at + ' ms', (i + 0.5) * cell, 23);
+    ctx.fillStyle = '#435060';
+    ctx.fillRect(x, 32, width, height);
+    ctx.drawImage(at === null ? reference : draw(at, width, height), x, 32, width, height);
+  }
+  return sheet;
+}
+
 export function contactSheet(
   figure: Figure,
   stage: Stage,

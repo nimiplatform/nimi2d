@@ -4,6 +4,7 @@ import { parseGLB } from '../../glb';
 import { canvas, pixels } from '../artwork';
 import { blinkTiming, duration, eyeTimes, openingMs } from '../rig';
 import type { Figure } from '../stage';
+import { compositionStrip } from './contacts';
 
 const cell = 384,
   bodyHeight = 318,
@@ -233,7 +234,26 @@ export async function openDelivery(figure: Figure, bytes: Uint8Array<ArrayBuffer
   }
 }
 
-export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBuffer>) {
+function composition(
+  { page }: Figure,
+  reference: HTMLCanvasElement,
+  player: THREE.WebGLRenderer,
+  scene: THREE.Group,
+  seek: (seconds: number) => void,
+  ms: number,
+) {
+  const aspect = page.w / page.h;
+  const camera = new THREE.OrthographicCamera(-aspect, aspect, 1, -1, 0.1, 5);
+  camera.position.z = 2;
+  return compositionStrip(page, reference, '导出', ms, (at, width, height) => {
+    if (at === 0) player.setSize(width * 2, height * 2, false);
+    seek(at / 1000);
+    player.render(scene, camera);
+    return player.domElement;
+  });
+}
+
+export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBuffer>, reference?: HTMLCanvasElement) {
   const { scene, clip, meshes, dispose, seek, bounds, maxTravelPx, returnErrorPx } =
     await openDelivery(figure, bytes);
   let renderer: THREE.WebGLRenderer | undefined;
@@ -311,8 +331,14 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
         }
       }
     }
+    const motionFrame = changedFullPixelsFromStart.reduce(
+      (peak, delta, i, changes) => i < changes.length - 1 && delta > changes[peak] ? i : peak,
+      1,
+    );
+    const overview = reference && composition(figure, reference, player, scene, seek, timesMs[motionFrame]);
     if (gl.isContextLost()) throw new Error('动画回放中断，请重新检查。');
     const measurements = {
+      ...(overview && { compositionMs: timesMs[motionFrame] }),
       durationMs: Math.round(clip.duration * 1000),
       blinkHoldMs: deliveredBlinkHold(figure, clip, layers, seek),
       timesMs,
@@ -321,7 +347,7 @@ export async function deliveryPlayback(figure: Figure, bytes: Uint8Array<ArrayBu
       changedFullPixelsFromStart,
       changedFacePixelsWhenHidden: layers.map(({ id, role, pixels }) => ({ id, role, pixels })),
     };
-    return { sheet, measurements };
+    return { sheet, measurements, overview };
   } finally {
     renderer?.dispose();
     renderer?.forceContextLoss();

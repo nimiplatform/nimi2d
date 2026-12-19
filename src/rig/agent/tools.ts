@@ -395,9 +395,10 @@ export function productionTools(
     times ??= playback(work.figure.structure.motion);
     const exposed: ExposedArea[] = [];
     const checks = takeChecks(work, job.reference(work, source), !!candidate?.fitted, exposed);
-    const delivery = view === 'final' ? await tryDelivery(work, checks) : undefined;
-    let comparison: Awaited<ReturnType<typeof compareDelivery>> | undefined;
     const base = job.current.editBase;
+    const delivery =
+      view === 'final' ? await tryDelivery(work, checks, base ? undefined : source) : undefined;
+    let comparison: Awaited<ReturnType<typeof compareDelivery>> | undefined;
     if (delivery && base && candidate?.digest !== base.digest) {
       try {
         comparison = await compareDelivery(await job.editSource(), work, base.at, delivery.bytes);
@@ -408,7 +409,7 @@ export function productionTools(
     const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
       view === 'first' || view === 'final'
-        ? await reviewMotion(work, source, show, focus, times, delivery?.sheet, comparison?.sheet)
+        ? await reviewMotion(work, source, show, focus, times, delivery, comparison?.sheet)
         : undefined;
     const report = review ?? (detail ? motionDetails(work, source) : undefined);
     if (report && candidate)
@@ -452,6 +453,10 @@ export function productionTools(
         ...plots(work.figure),
         ...checks,
         delivery: delivery?.measurements,
+        ...(delivery?.overview && {
+          composition:
+            'Below the face frames: uncut original, exported rest and movement on the same page. Check what supports the pose, what is held and where the silhouette ends. Report missing context accurately.',
+        }),
         comparison: comparison?.measurements,
         readyIssues: view === 'final' ? job.readyIssues() : undefined,
         exposed,

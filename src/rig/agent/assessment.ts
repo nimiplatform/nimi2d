@@ -33,11 +33,11 @@ export function takeChecks(
 
 // Use the archive revision the author can reopen. A live preview in the
 // editor cannot establish whether the exported animation plays.
-export async function tryDelivery(work: Active, checks: TakeChecks) {
+export async function tryDelivery(work: Active, checks: TakeChecks, reference?: HTMLCanvasElement) {
   if (checks.blockers.length) return;
   try {
     const bytes = new Uint8Array(await exportGLB(work.figure));
-    return { ...(await deliveryPlayback(work.figure, bytes)), bytes };
+    return { ...(await deliveryPlayback(work.figure, bytes, reference)), bytes };
   } catch (error) {
     checks.blockers.push('独立动画未能通过播放检查。' + (error instanceof Error ? error.message : ''));
     return;

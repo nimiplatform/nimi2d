@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { filmstrip, inspectLayers } from '../../src/rig/agent/frames';
-import { contactCrop } from '../../src/rig/agent/contacts';
+import { compositionStrip, contactCrop } from '../../src/rig/agent/contacts';
 import { duration, skeleton, structure, type Layer, type Page } from '../../src/rig/rig';
 import type { Figure } from '../../src/rig/stage';
 
@@ -98,4 +98,44 @@ test('invalid frame requests and missing layers fail before an offscreen stage i
   await assert.rejects(filmstrip(figure, 'face', times, ['p2', 'p999']), /已有的图层/);
   await assert.rejects(filmstrip(figure, 'face', times, []), /已有的图层/);
   await assert.rejects(filmstrip({ ...figure, parts: [] }, 'face', times), /脸部/);
+});
+
+test('review draws the complete reference next to the same page at rest and in motion', (t) => {
+  const images: unknown[][] = [];
+  const captions: string[] = [];
+  const context = {
+    drawImage: (...args: unknown[]) => images.push(args),
+    fillRect() {},
+    fillText: (s: string) => captions.push(s),
+  };
+  const sheet = () => ({ width: 0, height: 0, getContext: () => context }) as unknown as HTMLCanvasElement;
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: sheet } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'document', prior);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  for (const [w, h] of [
+    [1152, 864],
+    [864, 1152],
+  ]) {
+    images.length = captions.length = 0;
+    const reference = sheet(),
+      rest = sheet(),
+      moved = sheet();
+    const times: number[] = [];
+    const strip = compositionStrip({ w, h }, reference, '导出', 1810, (ms, width, height) => {
+      times.push(ms);
+      assert.ok(Math.abs(width / height - w / h) < 0.01);
+      return ms === 0 ? rest : moved;
+    });
+    assert.deepEqual(times, [0, 1810]);
+    assert.deepEqual(captions, ['参考图', '导出 · 0 ms', '导出 · 1810 ms']);
+    for (const [i, img] of [reference, rest, moved].entries()) {
+      assert.equal(images[i][0], img);
+      assert.equal(images[i].length, 5);
+      assert.equal(images[i][1], Number(images[0][1]) + (i * strip.width) / 3);
+      assert.deepEqual(images[i].slice(2), images[0].slice(2));
+    }
+  }
 });
