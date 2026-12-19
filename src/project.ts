@@ -102,7 +102,12 @@ const suggestion = z.strictObject({
   source: z.string().min(1).max(200),
   base: version,
   request: z.string().max(2000),
-  changes: advice.shape.changes,
+  changes: advice.shape.changes.refine((changes) => {
+    const targets = changes.map((op) =>
+      op.kind === 'hold' ? op.id : op.kind === 'insert' ? op.blink.id : op.kind,
+    );
+    return new Set(targets).size === targets.length;
+  }, '候选重复修改了同一项。'),
   time: z.int().nonnegative(),
   receipt: z.strictObject({ operation: z.hash('sha256'), savedRevision: z.int().positive() }).optional(),
 });
@@ -120,19 +125,24 @@ export const partnerReceipt = z.strictObject({
   request: z.string().min(1).max(1600),
 });
 export type PartnerReceipt = z.infer<typeof partnerReceipt>;
-export const projectSchema = z.strictObject({
-  format: z.literal('studio-motion-1'),
-  id,
-  bodySha256: z.hash('sha256'),
-  name: z.string().min(1).max(200),
-  revision: z.int().positive(),
-  original: version,
-  current: version,
-  past: z.array(version),
-  future: z.array(version),
-  candidates: z.array(suggestion),
-  decisions: z.array(z.strictObject({ candidate: suggestion, accepted: z.array(patch), time: z.int() })),
-});
+export const projectSchema = z
+  .strictObject({
+    format: z.literal('studio-motion-1'),
+    id,
+    bodySha256: z.hash('sha256'),
+    name: z.string().min(1).max(200),
+    revision: z.int().positive(),
+    original: version,
+    current: version,
+    past: z.array(version),
+    future: z.array(version),
+    candidates: z.array(suggestion),
+    decisions: z.array(z.strictObject({ candidate: suggestion, accepted: z.array(patch), time: z.int() })),
+  })
+  .refine(({ candidates, decisions }) => {
+    const ids = [...candidates.map((c) => c.id), ...decisions.map((d) => d.candidate.id)];
+    return new Set(ids).size === ids.length;
+  }, '工程中的建议身份重复，请核对原文件。');
 export type Project = z.infer<typeof projectSchema>;
 const uuid = () => crypto.randomUUID();
 export function makeBlink(start: number): Blink {
@@ -238,12 +248,6 @@ export function makeSuggestion(
     base: base.current,
     time: Date.now(),
   });
-  const targets = new Set<string>();
-  for (const op of changes) {
-    const field = op.kind === 'hold' ? op.id : op.kind === 'insert' ? op.blink.id : op.kind;
-    if (targets.has(field)) throw new Error('候选重复修改了同一项。');
-    targets.add(field);
-  }
   motion.parse(changes.reduce(apply, base.current.motion));
   return candidate;
 }

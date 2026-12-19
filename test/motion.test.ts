@@ -27,6 +27,31 @@ import { Archive } from '../src/storage';
 const start = () => createProject('Listener', 'b'.repeat(64));
 const reopened = (p: unknown) => projectSchema.parse(JSON.parse(JSON.stringify(p)));
 
+test('reopening never confuses a pending proposal with another proposal or a past decision', () => {
+  const p = start();
+  const a = makeSuggestion(p, '甲', '少一点', [{ kind: 'lean', value: 4 }]);
+  const b = makeSuggestion(p, '乙', '轻微调整', [{ kind: 'lean', value: 8 }]);
+  const pending = offer(offer(p, a), b);
+  const other = { ...b, id: a.id };
+  assert.throws(() => reopened({ ...pending, candidates: [a, other] }), /建议身份重复/);
+  assert.throws(
+    () => reopened({ ...p, candidates: [{ ...a, changes: [...a.changes, ...b.changes] }] }),
+    /重复修改/,
+  );
+  const decided = decide(pending, a.id, [], false);
+  assert.throws(() => reopened({ ...decided, candidates: [other] }), /建议身份重复/);
+  assert.throws(
+    () => reopened({ ...decided, decisions: [...decided.decisions, ...decided.decisions] }),
+    /建议身份重复/,
+  );
+  const restored = reopened(decided);
+  const view = preview(restored, restored.candidates[0], [0]);
+  const accepted = decide(restored, b.id, [0], false);
+  assert.equal(view.lean, 8);
+  assert.deepEqual(accepted.current.motion, view);
+  assert.deepEqual(reopened(accepted).decisions.map((d) => d.candidate.id), [a.id, b.id]);
+});
+
 test('posture preview chooses an open hold, or its nearest open boundary, without moving a blink', () => {
   const m = start().current.motion;
   const source = structuredClone(m);
