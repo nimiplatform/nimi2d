@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { parseGLB } from './glb';
-import type { Blink } from './project';
+import { numericFields, type Blink } from './project';
 
 const index = z.int().nonnegative();
 const raw = z.object({
@@ -81,10 +81,11 @@ export function importBlinks(bytes: Uint8Array, bodySha256: string): Blink[] {
   }
   const time = values(sampler.input, 1).map((t) => Math.round(t * 1000));
   const weight = values(sampler.output, 3);
+  const minimum = Math.fround(numericFields.blink.weight.minValue!);
   if (
     weight.length !== time.length ||
     time.some((v, i) => !Number.isFinite(v) || v < 0 || (i > 0 && v <= time[i - 1])) ||
-    weight.some((v) => !Number.isFinite(v) || v < 0 || v > 1)
+    weight.some((v) => !Number.isFinite(v) || (v !== 0 && v < minimum) || v > 1)
   )
     throw new Error('眨眼时间或权重无效。');
   const result: Blink[] = [];
@@ -95,13 +96,16 @@ export function importBlinks(bytes: Uint8Array, bodySha256: string): Blink[] {
     }
     if (i === 0 || weight[i + 1] !== weight[i] || weight[i + 2] !== 0)
       throw new Error('眨眼需要独立的闭眼、停顿和睁眼阶段。复杂曲线请先在原工具整理。');
+    // The editor's 0.01 minimum is just below the boundary in float32.
+    // Recover an editor step only if it preserves the exact VRMA sample.
+    const step = Math.round(weight[i] * 100) / 100;
     result.push({
       id: crypto.randomUUID(),
       start: time[i - 1],
       close: time[i] - time[i - 1],
       hold: time[i + 1] - time[i],
       open: time[i + 2] - time[i + 1],
-      weight: weight[i],
+      weight: Math.fround(step) === weight[i] ? step : weight[i],
     });
     i += 3;
   }

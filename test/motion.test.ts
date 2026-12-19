@@ -433,6 +433,27 @@ test('export preserves eased head and eye motion between keys on a quick glance'
   }
 });
 
+test('VRMA blink strengths survive export, import and editing at the lower bound and between steps', { skip: !sample }, async () => {
+  const raw = new Uint8Array(readFileSync(sample!));
+  const body = inspectBody(raw);
+  const hash = await sha256(raw);
+  const p = createProject(body.meta.name, hash);
+  const m = p.current.motion;
+  const [first, second] = m.blinks;
+  const fine = Math.fround(0.25123);
+  for (const weight of [0.01, 0.02, 0.29, 0.99, 1]) {
+    const blinks = [{ ...first, weight }, { ...second, weight: fine }];
+    const work = edit(p, { ...m, blinks }, '调整力度');
+    const binary = exportMotion(body, hash, work.current.motion);
+    const imported = importBlinks(binary, hash);
+    const next = reopened(edit(p, { ...m, blinks: imported }, '导入眨眼'));
+    assert.deepEqual(next.current.motion.blinks.map(b => b.weight), [weight, fine]);
+    assert.deepEqual(exportMotion(body, hash, next.current.motion), binary);
+  }
+  const weak = exportMotion(body, hash, { ...m, blinks: [{ ...first, weight: 0.00999 }] });
+  assert.throws(() => importBlinks(weak, hash), /权重/);
+});
+
 test('real VRM 1.0 and VRMA loader preserve blink, effective gaze and local lock', { skip: !sample }, async () => {
   const raw = new Uint8Array(readFileSync(sample!));
   const body = inspectBody(raw),
