@@ -1,5 +1,5 @@
 import { canvas, pixels, tint } from '../artwork';
-import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, type Pose, type Motion } from '../rig';
+import { duration, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
 import { Stage, type Figure } from '../stage';
 import { contactSheet, type Contact } from './contacts';
 import { inspectOpenings, type Opening } from './openings';
@@ -220,6 +220,7 @@ export async function filmstrip(
   layers?: string[],
   bounds?: [number, number, number, number],
   review?: { original: HTMLCanvasElement; contacts: Contact[]; show?: Preview },
+  reference?: HTMLCanvasElement,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (
     times.length < 3 ||
@@ -301,7 +302,11 @@ export async function filmstrip(
       ctx.fillStyle = '#f2f6fa';
       ctx.fillText(times[index] + ' ms', x + width / 2, y + height + 24);
     }
-    if (review?.contacts.length)
+    if (reference && bounds) {
+      stage.focus('page');
+      stage.draw(restPose(figure.structure.motion));
+      details = referenceDetail(reference, surface, bounds);
+    } else if (review?.contacts.length)
       details = contactSheet(figure, stage, surface, review.original, review.contacts);
   } finally {
     stage.dispose();
@@ -329,6 +334,55 @@ async function present(
   if (comparison) out.drawImage(comparison, Math.floor((sheet.width - comparison.width) / 2), sheet.height);
   if (details) out.drawImage(details, 0, sheet.height + (comparison?.height ?? 0));
   return encode(combined);
+}
+
+// Place original and rendered ink on the same document grid. Axes stay
+// in source pixels even when the preview is supersampled or downscaled.
+function referenceDetail(
+  source: HTMLCanvasElement,
+  surface: HTMLCanvasElement,
+  [x, y, w, h]: [number, number, number, number],
+) {
+  const scale = Math.min(508 / w, 416 / h);
+  const board = canvas(1152, Math.ceil(h * scale) + 88);
+  const ctx = board.getContext('2d')!;
+  ctx.fillStyle = '#141a22';
+  ctx.fillRect(0, 0, board.width, board.height);
+  ctx.font = '14px system-ui';
+  const base = 10 ** Math.floor(Math.log10(52 / scale));
+  const step = [1, 2, 5, 10].map((k) => k * base).find((n) => n * scale >= 52) ?? 10 * base;
+  for (const [column, img] of [source, surface].entries()) {
+    const left = column * 576 + 46 + (508 - w * scale) / 2;
+    const top = 64;
+    ctx.fillStyle = '#eff4fa';
+    ctx.textAlign = 'center';
+    ctx.fillText(column ? '当前原姿态' : '原画', column * 576 + 288, 22);
+    ctx.fillStyle = '#566371';
+    ctx.fillRect(left, top, w * scale, h * scale);
+    const sx = img.width / source.width,
+      sy = img.height / source.height;
+    ctx.imageSmoothingEnabled = scale < 1;
+    ctx.drawImage(img, x * sx, y * sy, w * sx, h * sy, left, top, w * scale, h * scale);
+    ctx.fillStyle = '#d5e9ec';
+    ctx.strokeStyle = 'rgba(74,216,236,.32)';
+    ctx.beginPath();
+    const increment = Math.max(1, Math.round(step));
+    for (let u = Math.ceil(x / increment) * increment; u <= x + w; u += increment) {
+      const px = left + (u - x) * scale;
+      ctx.fillText(String(u), px, top - 9);
+      ctx.moveTo(px, top);
+      ctx.lineTo(px, top + h * scale);
+    }
+    ctx.textAlign = 'right';
+    for (let v = Math.ceil(y / increment) * increment; v <= y + h; v += increment) {
+      const py = top + (v - y) * scale;
+      ctx.fillText(String(v), left - 6, py + 5);
+      ctx.moveTo(left, py);
+      ctx.lineTo(left + w * scale, py);
+    }
+    ctx.stroke();
+  }
+  return board;
 }
 
 export async function encode(sheet: HTMLCanvasElement) {

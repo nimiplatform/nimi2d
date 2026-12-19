@@ -247,6 +247,22 @@ export function buildFigure(page: Page, structure: Structure, source?: Basis): F
       }
     }
   }
+  // A recovered rim can span both cheeks. Project each point with the
+  // face instead of rotating the whole frame around a single triangle.
+  const parent = parts.find((p) => p.layer === face);
+  if (parent && !parent.joint.follow) {
+    for (const { layer, joint } of parts) {
+      const original = structure.additions.get(layer.id);
+      if (
+        original?.accessory &&
+        original.settings.follow === parent.layer.id &&
+        joint.follow === parent.layer.id &&
+        joint.role === 'fixed' &&
+        !structure.bindings.get(layer.id)?.pivot
+      )
+        joint.projectedFace = parent.joint;
+    }
+  }
   // Attach against final geometry, including shoulder contacts. Bind once
   // here so playback, picking, review and GLB all use the same movement.
   if (parts.some((part) => part.joint.follow)) mountAttachments(parts, structure.bindings);
@@ -746,20 +762,20 @@ export function gripKeys({ parts, structure }: Figure) {
   return keys;
 }
 
-// A far eyelid can border the silhouette. An independently simplified
-// track can leave that edge while the cheek follows an intermediate key.
-// Sample the bound face's keys on each eye, never the reverse.
+// An independently simplified track can leave the silhouette while the
+// cheek follows an intermediate key. Give the eyes and fitted accessories
+// the face's keys without changing the motion of the face itself.
 export function surfaceKeys(figure: Figure) {
   const keys = gripKeys(figure);
   const { motion } = figure.structure;
-  for (const eye of figure.parts) {
-    if (!eye.joint.eyeSurface) continue;
-    const face = figure.parts.find((p) => p.layer === eye.joint.head);
-    if (!face) throw new Error('眼部缺少对应的脸部图层，请检查绑定。');
+  for (const part of figure.parts) {
+    if (!part.joint.eyeSurface && !part.joint.projectedFace) continue;
+    const face = figure.parts.find((p) => p.layer === part.joint.head);
+    if (!face) throw new Error('缺少对应的脸部图层，请检查绑定。');
     const times = keys.get(face.layer.id) ?? bakePart(face, motion);
     keys.set(face.layer.id, times);
-    const combined = new Set([...bakePart(eye, motion), ...times]);
-    keys.set(eye.layer.id, [...combined].sort((a, b) => a - b));
+    const combined = new Set([...bakePart(part, motion), ...times]);
+    keys.set(part.layer.id, [...combined].sort((a, b) => a - b));
   }
   return keys;
 }

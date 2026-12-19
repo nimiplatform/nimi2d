@@ -3,7 +3,7 @@ import { pack } from './document';
 import { extendInk } from './occlusion';
 import { revise, type Active } from './project';
 import { makeRedraw } from './redraw';
-import { poseMesh, restPose, type Role } from './rig';
+import { canFollow, poseMesh, restPose, type Role } from './rig';
 import { rasterize } from './seam';
 import type { Figure } from './stage';
 
@@ -32,7 +32,7 @@ export function hasBackdrop({ page: { w, h }, figure, textures }: Active) {
 
 function atRest(
   figure: Figure,
-  paint: (p: number, data: Uint8ClampedArray, offset: number, role: Role) => void,
+  paint: (p: number, data: Uint8ClampedArray, offset: number, role: Role, id: string) => void,
 ) {
   const {
     page: { w, h },
@@ -47,7 +47,7 @@ function atRest(
       { x: 0, y: 0, w, h },
       w,
       h,
-      (p, texel) => paint(p, image.data, 4 * texel, joint.role),
+      (p, texel) => paint(p, image.data, 4 * texel, joint.role, layer.id),
       1,
     );
   }
@@ -70,27 +70,39 @@ function subject(figure: Figure) {
 // Each connected piece must reach the original subject and have real
 // visible material of its own. Existing scenery can hide it but cannot
 // establish contact with the character.
-function checkPieces(scene: ImageData, ink: Uint8ClampedArray, figure: Figure, queue: Uint32Array) {
+function checkPieces(
+  scene: ImageData,
+  ink: Uint8ClampedArray,
+  figure: Figure,
+  queue: Uint32Array,
+  follow?: string,
+) {
   const { data, width: w, height: h } = scene;
   const front = new Uint8Array(w * h);
   const occluded = 1,
     actor = 2,
     visited = 3;
-  atRest(figure, (p, rgba, j, role) => {
-    front[p] =
-      role !== 'stationary' && role !== 'fixed' && rgba[j + 3] >= 128 && ink[4 * p + 3] >= 128
-        ? actor
-        : occluded;
+  atRest(figure, (p, rgba, j, role, id) => {
+    const parent = follow ? follow === id : role !== 'stationary' && role !== 'fixed';
+    front[p] = parent && rgba[j + 3] >= 128 && ink[4 * p + 3] >= 128 ? actor : occluded;
   });
   for (let i = 0; i < front.length; i++) {
-    if (front[i] === visited || !data[4 * i + 3]) continue;
+    if (front[i] === visited) continue;
+    if (!data[4 * i + 3]) {
+      if (follow) data.fill(0, 4 * i, 4 * i + 4);
+      continue;
+    }
     let count = 0,
       touch = false,
       visible = false;
     const visit = (p: number) => {
       if (front[p] === actor) touch = true;
       if (front[p] === visited || !data[4 * p + 3]) return;
-      if (!front[p] && !ink[4 * p + 3] && data[4 * p + 3] >= 128) visible = true;
+      // Moving ink must never carry a copy of an eye, a prior touch-up
+      // or a stroke that the artist removed from the original.
+      if (front[p] || ink[4 * p + 3]) {
+        if (follow) data.fill(0, 4 * p, 4 * p + 4);
+      } else if (data[4 * p + 3] >= 128) visible = true;
       front[p] = visited;
       queue[count++] = p;
     };
@@ -103,8 +115,26 @@ function checkPieces(scene: ImageData, ink: Uint8ClampedArray, figure: Figure, q
       if (p + w < front.length) visit(p + w);
     }
     if (!visible) throw new Error('选区中有完全被挡住的部分，请圈出原画中可见的物件。');
-    if (!touch) throw new Error('选区中有未接触角色的部分，请检查物件位置和轮廓。');
+    if (!touch)
+      throw new Error(
+        follow
+          ? '选区中有未接触跟随部位的笔触，请检查位置和轮廓。'
+          : '选区中有未接触角色的部分，请检查物件位置和轮廓。',
+      );
   }
+}
+
+// A fitted cut copies most opaque colours exactly. Synthetic details and
+// blended edges may differ. The production record owns source identity.
+function matchesSubject({ data }: ImageData, ink: Uint8ClampedArray) {
+  let match = 0,
+    solid = 0;
+  for (let p = 0; p < ink.length; p += 4) {
+    if (ink[p + 3] !== 255) continue;
+    solid++;
+    if (data[p] === ink[p] && data[p + 1] === ink[p + 1] && data[p + 2] === ink[p + 2]) match++;
+  }
+  return match * 2 > solid;
 }
 
 function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure) {
@@ -113,15 +143,9 @@ function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure)
     queue = new Uint32Array(w * h);
   const alpha = (i: number) => ink[4 * i + 3];
   if (piece) checkPieces(scene, ink, piece, queue);
-  let end = 0,
-    match = 0,
-    solid = 0;
+  const aligned = matchesSubject(scene, ink);
+  let end = 0;
   for (let i = 0; i < distance.length; i++) {
-    if (alpha(i) === 255) {
-      const p = i * 4;
-      solid++;
-      if (data[p] === ink[p] && data[p + 1] === ink[p + 1] && data[p + 2] === ink[p + 2]) match++;
-    }
     if (!data[4 * i + 3]) {
       // Block propagation through the outside and through intentional holes.
       distance[i] = -2;
@@ -141,9 +165,7 @@ function completeScene(scene: ImageData, ink: Uint8ClampedArray, piece?: Figure)
     }
   }
   if (!end) throw new Error(piece ? '选区内没有足够的可见笔触供补画。' : '没有足够的可见背景供补画。');
-  // A fitted cut copies most opaque colours exactly. Synthetic details and
-  // blended edge pixels may differ. The production record owns source identity.
-  if (match * 2 <= solid) throw new Error('原画与分层主体不符，请核对制作记录。');
+  if (!aligned) throw new Error('原画与分层主体不符，请核对制作记录。');
   const donors = end;
   const visit = (i: number, from: number) => {
     if (distance[i] !== -1) return;
@@ -189,6 +211,28 @@ export async function addScenePiece(
   name: string,
   path: string,
 ): Promise<Active> {
+  const scene = cutSource(work, source, name, path);
+  completeScene(scene, subject(work.original), work.figure);
+  return insertScene(work, scene, name.trim());
+}
+
+export async function addAccessory(
+  work: Active,
+  source: HTMLCanvasElement,
+  name: string,
+  path: string,
+  follow: string,
+): Promise<Active> {
+  const parent = work.figure.structure.bindings.get(follow);
+  if (!parent || !canFollow(parent.role)) throw new Error('请选择配饰实际接触的角色部位。');
+  const scene = cutSource(work, source, name, path);
+  const ink = subject(work.original);
+  if (!matchesSubject(scene, ink)) throw new Error('原画与分层主体不符，请核对制作记录。');
+  checkPieces(scene, ink, work.figure, new Uint32Array(ink.length / 4), follow);
+  return insertScene(work, scene, name.trim(), follow);
+}
+
+function cutSource(work: Active, source: HTMLCanvasElement, name: string, path: string) {
   const { w, h } = work.page;
   if (source.width !== w || source.height !== h) throw new Error('原画与工程的画幅不一致。');
   if (hasBackdrop(work)) throw new Error('工程里已有完整背景，无法在它后面添加可见物件。');
@@ -213,11 +257,10 @@ export async function addScenePiece(
     throw new Error('请只圈选物件，整幅原画请用「原画背景」。');
   const scene = pixels(source);
   for (let i = 3; i < scene.data.length; i += 4) scene.data[i] *= cut[i] / 255;
-  completeScene(scene, subject(work.original), work.figure);
-  return insertScene(work, scene, name);
+  return scene;
 }
 
-async function insertScene(work: Active, scene: ImageData, name?: string): Promise<Active> {
+async function insertScene(work: Active, scene: ImageData, name?: string, follow?: string): Promise<Active> {
   const box = svgLayerBounds(scene, 1);
   if (!box) throw new Error('选区内没有可见的原画笔触。');
   const { x, y, w, h } = box;
@@ -226,11 +269,19 @@ async function insertScene(work: Active, scene: ImageData, name?: string): Promi
   const { layers } = work.page;
   const id = 'p' + (1 + Math.max(...layers.map((l) => Number(l.id.slice(1)))));
   const layer = { id, x, y, w, h, texture, name: name ?? '原画背景' };
-  const addition = await makeRedraw(layer, layer, { role: 'stationary' }, true, true, {
-    anchor: work.figure.structure.order[0],
-    position: 'back',
-  });
-  if (name) addition.scenePiece = true;
+  const addition = await makeRedraw(
+    layer,
+    layer,
+    follow ? { role: 'fixed', follow } : { role: 'stationary' },
+    true,
+    true,
+    {
+      anchor: work.figure.structure.order[0],
+      position: 'back',
+    },
+  );
+  if (follow) addition.accessory = true;
+  else if (name) addition.scenePiece = true;
   const next = await revise(work, [addition]);
   pack(next);
   return next;

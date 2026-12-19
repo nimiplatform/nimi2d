@@ -202,6 +202,29 @@ test('a failed replacement drawing leaves the verified cut and its outstanding f
   assert.deepEqual(submits, []);
 });
 
+test('a moving object can use a verified paired source without a background permit or another drawing', async () => {
+  const { job, choice, submits } = await session();
+  const work = await candidate();
+  work.doc.kind = 'psd';
+  work.doc.generated = false;
+  await job.checkpoint(work, true);
+  const candidateRef = job.current.candidate!;
+  job.unbound = [];
+  job.revealed = { digest: candidateRef.digest, masks: new Map(), areas: [] };
+  assert.equal(job.canExtractProp, false);
+  assert.equal(job.canExtractAccessory, true);
+  assert.ok(available(job, 'extract_prop'));
+  const trace = { name: '饰带', path: 'M1 2H27V34Z', reason: '找回发饰', take: candidateRef.number };
+  const invalid = await invoke(job, choice, 41, 'extract_prop', trace);
+  assert.ok(invalid.isError);
+  await job.checkpoint(work, true, { editing: { stageReference: true, at: 0, project: work.doc.id } });
+  job.unbound = [];
+  job.revealed = { digest: job.current.candidate!.digest, masks: new Map(), areas: [] };
+  assert.equal(available(job, 'extract_prop'), false);
+  assert.equal(job.canExtractAccessory, false);
+  assert.deepEqual(submits, []);
+});
+
 test('failure to find a pending drawing leaves its request intact and never resubmits', async () => {
   const { job, choice, jobs, submits, reopen } = await session();
   const paint = (x: Production) => draw(x, 41, source, choice, plan, x.scope.signal, noop);

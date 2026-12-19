@@ -13,7 +13,7 @@ import { irisComparison, reviewIrises } from '../iris-review';
 import { edit } from '../document';
 import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
-import { addScenePiece } from '../backdrop';
+import { addAccessory, addScenePiece } from '../backdrop';
 import {
   type Operation,
   type Point,
@@ -233,7 +233,7 @@ export function available(job: Production, name: string, choice?: Choice) {
     return (
       remaining >= 4 &&
       r.candidate.fitted &&
-      job.canExtractProp &&
+      (job.canExtractProp || job.canExtractAccessory) &&
       job.revealed?.digest === r.candidate.digest
     );
   if (name === 'repair_trail')
@@ -388,6 +388,7 @@ export function productionTools(
     times?: number[],
     layers?: string[],
     detail?: number,
+    area?: number[],
   ) => {
     const work = view === 'final' ? requireDraft(await job.draft()) : await current();
     const { candidate } = job.current;
@@ -414,7 +415,27 @@ export function productionTools(
       job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
     const spot = detail ? report?.contacts[detail - 1] : undefined;
     if (detail && !spot) throw new ToolProblem('Choose a numbered detail from the latest take.');
-    const sample = review?.sample ?? (await filmstrip(work.figure, focus, times, layers, spot?.bounds));
+    let crop = spot?.bounds;
+    if (area) {
+      const [x, y, w, h] = area;
+      if (
+        layers ||
+        detail ||
+        !candidate?.fitted ||
+        job.current.editBase?.stageReference ||
+        w <= 0 ||
+        h <= 0 ||
+        x + w > source.width ||
+        y + h > source.height ||
+        source.width !== work.page.w ||
+        source.height !== work.page.h
+      )
+        throw new ToolProblem('请选择已对齐原画上的一个完整区域，不要同时指定图层或其他细节。');
+      crop = [x, y, w, h];
+    }
+    const sample =
+      review?.sample ??
+      (await filmstrip(work.figure, focus, times, layers, crop, undefined, area ? source : undefined));
     job.faceInView = false;
     if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
@@ -442,6 +463,11 @@ export function productionTools(
         overlaps: report?.overlaps,
         fringe: edgeOptions(job, work, source),
         detail,
+        ...(area && {
+          area,
+          coordinates:
+            'Below the motion: source (left) and current rest (right), X along top, Y down left, in document pixels. Trace the source ink, ignoring the cyan grid.',
+        }),
         suggestedPlacement: placement,
         focus,
         times,
@@ -1277,10 +1303,18 @@ export function productionTools(
       times: arr(int({ minimum: 0, maximum: 3200 }), { minItems: 3, maxItems: 6 }),
       layers: opt(arr(id, { minItems: 1, maxItems: 64 })),
       detail: opt(int({ minimum: 1, maximum: 18 })),
+      area: opt(
+        arr(int({ minimum: 0 }), {
+          minItems: 4,
+          maxItems: 4,
+          description:
+            'For a precise cut on a registered illustration give [x,y,width,height] in unposed document pixels. Adds a magnified grid comparing the original strokes with the current rendering. Omit detail and layers.',
+        }),
+      ),
       reason,
     }),
-    execute: ({ focus, times, layers, reason, detail }, api) =>
-      act(api.taskId, reason, () => summary(focus, times, layers, detail)),
+    execute: ({ focus, times, layers, reason, detail, area }, api) =>
+      act(api.taskId, reason, () => summary(focus, times, layers, detail, area)),
   });
   const checkFace = defineTool({
     name: 'check_face',
@@ -1571,7 +1605,7 @@ export function productionTools(
   const prop = defineTool({
     name: 'extract_prop',
     description:
-      'Preview a missing stationary support as a new layer BEHIND the figure. Trace its actual silhouette in original unposed canvas pixels. Use closed SVG subpaths and even-odd holes. Include the part extending under the subject. Exclude the floor and unrelated scenery. Use keep_patch with the returned new layer and previewId only after checking both poses. The artist reviews the result.',
+      'Preview missing strokes from the original PNG as a separate layer. Set follow to the ID of the moving part an accessory touches. Omit follow ONLY for stationary supports behind the figure. Trace visible paint tightly in unposed document pixels with closed SVG paths. Even-odd fill: nested paths leave holes, overlaps cancel. Preserve clear openings. Compare both poses before keep_patch. No drawing charge.',
     parameters: obj({
       take: int({ minimum: 1 }),
       name: str({
@@ -1580,17 +1614,18 @@ export function productionTools(
         description: 'Short name of the object in the language of the artist.',
       }),
       path: str({ pattern: '^[Mm][0-9EeMmLlHhVvCcSsQqTtAaZz., +\\-]+[Zz]$', maxLength: 3000 }),
+      follow: opt(id),
       reason,
     }),
-    execute: ({ take: version, name, path }, api) =>
-      act(api.taskId, '对照原画里的静物', async () => {
+    execute: ({ take: version, name, path, follow }, api) =>
+      act(api.taskId, follow ? '对照原画里的配饰' : '对照原画里的静物', async () => {
         const { candidate, maxCalls, calls, restoreOnly, eyesOnly, painting, partition, needsFace } =
           job.current;
         if (
           !candidate?.fitted ||
           candidate.number !== version ||
           job.revealed?.digest !== candidate.digest ||
-          !job.canExtractProp ||
+          !(follow ? job.canExtractAccessory : job.canExtractProp) ||
           restoreOnly ||
           eyesOnly ||
           painting ||
@@ -1599,17 +1634,26 @@ export function productionTools(
           job.unbound.length ||
           maxCalls - calls < 3
         )
-          throw new ToolProblem('先核对这一版的动作和原画，再选择要保留的静物。');
+          throw new ToolProblem('请核对当前动作与原画。配饰要选跟随部位，静物需有对应的布景或裁切。');
         const base = await current();
         job.paintReview = undefined;
         let proposed;
         try {
-          proposed = await addScenePiece(base, source, name, path);
+          proposed = follow
+            ? await addAccessory(base, source, name, path, follow)
+            : await addScenePiece(base, source, name, path);
         } catch (error) {
-          throw new ToolProblem(error instanceof Error ? error.message : '请沿原画上的静物重新圈选。');
+          throw new ToolProblem(error instanceof Error ? error.message : '请沿原画上的物件重新圈选。');
         }
         const layer = proposed.figure.structure.order[0];
-        return comparePatch(api.taskId, layer, base, proposed, true, '从原画取回静物');
+        return comparePatch(
+          api.taskId,
+          layer,
+          base,
+          proposed,
+          true,
+          follow ? '跟随' + part(base, follow).name : '从原画取回静物',
+        );
       }),
   });
   const recover = defineTool({

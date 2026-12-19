@@ -150,6 +150,7 @@ const redraw = z.strictObject({
   // which one it came from until the author reviews or undoes that edit.
   outlineFrom: identifier.optional(),
   scenePiece: z.literal(true).optional(),
+  accessory: z.literal(true).optional(),
   // The lower lip and the cavity of an already open smile share one jaw.
   jaw: z.literal(true).optional(),
   bounds: z.tuple([z.number(), z.number(), z.number().positive(), z.number().positive()]),
@@ -507,6 +508,14 @@ export function structure(
         }
         if (edit.scenePiece && (edit.settings.role !== 'stationary' || edit.insert?.position !== 'back'))
           throw new Error('取回的静物需要先作为独立图层放在角色身后。');
+        if (
+          edit.accessory &&
+          (!edit.generated ||
+            edit.insert?.position !== 'back' ||
+            edit.settings.role !== 'fixed' ||
+            !edit.settings.follow)
+        )
+          throw new Error('取回的配饰需要独立图层和跟随部位。');
         if (edit.insert) {
           const anchor = order.indexOf(edit.insert.anchor);
           if (anchor < 0 || bindings.has(edit.layer)) throw new Error('补层的画序参照缺失或图层编号重复');
@@ -712,6 +721,7 @@ export function skeleton(page: Page, structure: Structure) {
   return { bind, issues, face, body };
 }
 export type Joint = ReturnType<ReturnType<typeof skeleton>['bind']> & {
+  projectedFace?: Joint;
   held?: (pose: Pose) => Float32Array;
   gripReview?: GripReview;
   flexReview?: { separationPx: number; travelPx: number; issue?: string };
@@ -827,7 +837,7 @@ export function mountAttachments(parts: Surface[], bindings: Map<string, Binding
   const byId = new Map(parts.map((p) => [p.layer.id, p]));
   function mount(part: Surface) {
     const { layer, mesh, joint } = part;
-    if (!joint.follow || joint.mount) return;
+    if (!joint.follow || joint.mount || joint.projectedFace) return;
     const parent = byId.get(joint.follow);
     if (!parent) throw new Error('跟随参照图层已不存在');
     mount(parent);
@@ -1009,6 +1019,7 @@ export function poseMesh(
   correction: number,
 ): Float32Array {
   if (j.role === 'stationary') return new Float32Array(mesh.rest);
+  if (j.projectedFace) return poseMesh(mesh, layer, j.projectedFace, pose, correction);
   // Consumers transform their result into render or inspection coordinates.
   // They must never mutate a shared grip solution for the same pose.
   if (j.held) return j.held(pose).slice();

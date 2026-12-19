@@ -118,9 +118,10 @@ export async function previewPaint(
     const target = figure.page.layers.find((p) => p.id === layer);
     ctx.clearRect(0, 0, w, h);
     if (!target) {
-      // The scene piece is a new layer. Its baseline is transparency,
-      // while the composite comparison must use the actual prior take.
-      if (figure === current && candidate.structure.additions.get(layer)?.scenePiece)
+      // A newly recovered object starts on a transparent layer. The
+      // composite comparison still includes the actual prior take.
+      const added = candidate.structure.additions.get(layer);
+      if (figure === current && (added?.scenePiece || added?.accessory))
         return ctx.getImageData(0, 0, w, h);
       throw new Error('无法找到修补图层。');
     }

@@ -1,0 +1,265 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
+import { applyChoices, propose } from '../../src/rig/agent/reconcile';
+import { addAccessory } from '../../src/rig/backdrop';
+import { edit, pack, start, unpack } from '../../src/rig/document';
+import { pixels } from '../../src/rig/artwork';
+import { buildRevision, revise } from '../../src/rig/project';
+import { makeRedraw, readRedraws } from '../../src/rig/redraw';
+import { poseMesh, sample, structure, type Layer } from '../../src/rig/rig';
+import { buildFigure, type Figure } from '../../src/rig/stage';
+
+// Node supplies the mask and pixel codec. The application crops, binds,
+// archives and replays the resulting material.
+const width = 80,
+  height = 64;
+type Ink = (x: number, y: number) => number[];
+const transparent = [0, 0, 0, 0],
+  skin = [186, 152, 100, 255],
+  metal = [31, 30, 36, 255];
+class Sheet {
+  data = new Uint8ClampedArray();
+  constructor(
+    public width = 0,
+    public height = 0,
+  ) {}
+  paint(fn: Ink) {
+    this.data = new Uint8ClampedArray(this.width * this.height * 4);
+    for (let i = 0; i < this.width * this.height; i++)
+      this.data.set(fn(i % this.width, Math.floor(i / this.width)), 4 * i);
+    return this as unknown as HTMLCanvasElement;
+  }
+  getContext() {
+    return {
+      getImageData: () => ({ width: this.width, height: this.height, data: this.data.slice() }),
+      putImageData: (src: ImageData, x: number, y: number) => {
+        this.paint((u, v) => {
+          const i = 4 * ((v - y) * src.width + u - x);
+          return [...src.data.slice(i, i + 4)];
+        });
+      },
+      drawImage: (image: Sheet) => {
+        this.data = image.data.slice();
+      },
+      fill: (_: unknown, rule: string) => {
+        assert.equal(rule, 'evenodd');
+        this.paint(selection);
+      },
+    };
+  }
+  toDataURL() {
+    const bytes = Buffer.alloc(32 + this.data.length);
+    bytes.set(Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    bytes.writeUInt32BE(this.width, 16);
+    bytes.writeUInt32BE(this.height, 20);
+    bytes.set(this.data, 32);
+    return 'data:image/png;base64,' + bytes.toString('base64');
+  }
+}
+
+const rim: Ink = (x, y) =>
+  x >= 36 && x < 60 && y >= 12 && y < 27 && (x < 43 || x >= 59 || y === 12 || y === 26) ? metal : transparent;
+let selection = rim;
+test.before(() => {
+  Object.assign(globalThis, {
+    CSS: { supports: () => true },
+    Path2D: class {},
+    document: { createElement: () => new Sheet() },
+    Image: class extends Sheet {
+      src = '';
+      get naturalWidth() {
+        return this.width;
+      }
+      get naturalHeight() {
+        return this.height;
+      }
+      async decode() {
+        const buffer = await resolveObjectURL(this.src)!.arrayBuffer(),
+          view = new DataView(buffer);
+        this.width = view.getUint32(16);
+        this.height = view.getUint32(20);
+        this.data = new Uint8ClampedArray(buffer, 32);
+      }
+    },
+  });
+});
+test.after(() => {
+  for (const key of ['CSS', 'Path2D', 'document', 'Image']) Reflect.deleteProperty(globalThis, key);
+});
+const path = 'M36 12H60V27H36Z M43 13H59V26H43Z';
+async function setup() {
+  const layer = (id: string, name: string, x: number, y: number, w: number, h: number): Layer => ({
+    id,
+    name,
+    x,
+    y,
+    w,
+    h,
+    texture: new Sheet(w, h).paint(() => skin),
+  });
+  const page = {
+    w: width,
+    h: height,
+    layers: [layer('p0', 'body', 12, 31, 28, 26), layer('p1', 'face', 16, 5, 25, 28)],
+    warnings: [],
+  };
+  const original = buildFigure(page, structure(page, []));
+  const source = new Sheet(width, height).paint((x, y) =>
+    page.layers.some((l) => x >= l.x && x < l.x + l.w && y >= l.y && y < l.y + l.h)
+      ? skin
+      : rim(x, y)[3]
+        ? metal
+        : [65, 82, 100, 255],
+  );
+  const work = {
+    ...(await start(Uint8Array.of(1, 2), 'portrait', 'psd', true)),
+    page,
+    basis: original.basis,
+    original,
+    figure: original,
+    textures: new Map(),
+  };
+  return { work, source };
+}
+const at = (f: Figure, id: string, t: number) => {
+  const p = f.parts.find((p) => p.layer.id === id)!;
+  return poseMesh(p.mesh, p.layer, p.joint, sample(f.structure.motion, t), 0);
+};
+test('a one-pixel hollow frame follows the face without duplicating visible skin', async () => {
+  const { work, source } = await setup();
+  const original = pack(work);
+  const next = await addAccessory(work, source, 'frame', path, 'p1');
+  const saved = await unpack(pack(next));
+  const textures = await readRedraws(work.page, saved.doc.past);
+  const reopened = buildRevision(work.original, saved.doc.past, textures);
+  const layer = reopened.parts[0].layer;
+  assert.equal(layer.id, 'p2');
+  assert.equal(reopened.structure.bindings.get(layer.id)?.follow, 'p1');
+  const cut = pixels(layer.texture);
+  const rgba = (x: number, y: number) => {
+    const i = 4 * ((y - layer.y) * cut.width + x - layer.x);
+    return [...cut.data.slice(i, i + 4)];
+  };
+  assert.equal(layer.x, 41);
+  assert.deepEqual(rgba(52, 20), transparent);
+  assert.deepEqual(rgba(59, 20), metal);
+  assert.deepEqual(rgba(47, 12), metal);
+  for (const time of [0, 720, 1460, 2300, 3200]) {
+    for (const id of ['p0', 'p1']) assert.deepEqual(at(reopened, id, time), at(work.figure, id, time));
+    assert.deepEqual(at(reopened, layer.id, time), at(next.figure, layer.id, time));
+  }
+  assert.notDeepEqual(at(reopened, layer.id, 0), at(reopened, layer.id, 1460));
+  assert.deepEqual(at(reopened, layer.id, 0), at(reopened, layer.id, 3200));
+  const undo = edit(saved.doc, 'undo');
+  assert.equal(buildRevision(work.original, undo.past, textures).parts.length, 2);
+  assert.equal(edit(undo, 'redo').past.length, saved.doc.past.length);
+  assert.deepEqual(pack(work), original);
+  await assert.rejects(addAccessory(next, source, 'again', path, 'p1'));
+});
+
+test('the original cut and later edits both protect ink when an accessory moves', async () => {
+  const { work, source } = await setup();
+  const face = work.page.layers[1];
+  const texture = new Sheet(38, face.h).paint((u, v) => {
+    if (u === 23 && v === 10) return transparent;
+    if (u === 32 && v === 7) return [175, 30, 25, 255];
+    return u < face.w ? skin : transparent;
+  });
+  const repair = await makeRedraw({ ...face, w: 38, texture }, face, { role: 'face' }, false, true);
+  const edited = await revise(work, [repair]);
+  const next = await addAccessory(edited, source, 'frame', path, 'p1');
+  const cut = next.figure.parts[0].layer;
+  assert.equal(cut.x, 41);
+  const alpha = (x: number, y: number) => pixels(cut.texture).data[4 * ((y - cut.y) * cut.w + x - cut.x) + 3];
+  assert.equal(alpha(47, 12), 255);
+  assert.equal(alpha(48, 12), 0);
+  assert.equal(alpha(49, 12), 255);
+  const retained = next.page.layers[1];
+  assert.deepEqual(pixels(retained.texture).data, pixels(texture).data);
+});
+
+test('the selected artwork and the actual parent must agree for every piece', async () => {
+  const { work, source } = await setup();
+  for (const target of ['p0', 'p3', ''])
+    await assert.rejects(addAccessory(work, source, 'rim', path, target));
+  const wrong = new Sheet(width, height).paint(() => metal);
+  const manual = { ...work, doc: { ...work.doc, generated: false } };
+  const paired = await addAccessory(manual, source, 'rim', path, 'p1');
+  assert.equal(paired.figure.parts[0].joint.follow, 'p1');
+  await assert.rejects(addAccessory(manual, wrong, 'rim', path, 'p1'));
+  const stationary = await revise(work, [{ kind: 'bind', layer: 'p1', settings: { role: 'stationary' } }]);
+  await assert.rejects(addAccessory(stationary, source, 'rim', path, 'p1'));
+  await assert.rejects(
+    addAccessory(
+      work,
+      new Sheet(width - 1, height).paint(() => skin),
+      'rim',
+      path,
+      'p1',
+    ),
+  );
+  await assert.rejects(addAccessory(work, wrong, 'rim', path, 'p1'));
+  await assert.rejects(addAccessory(work, source, 'rim', 'M1 1', 'p1'));
+  selection = (x, y) => (x < 4 && y < 4 ? metal : rim(x, y));
+  try {
+    await assert.rejects(addAccessory(work, source, 'rim', path, 'p1'));
+  } finally {
+    selection = rim;
+  }
+});
+
+test('the fitted rim projects with the cheeks while independent rigid bindings keep their own motion', async () => {
+  const { work, source } = await setup();
+  const next = await addAccessory(work, source, 'rim', path, 'p1');
+  const original = next.doc.past.at(-1)!;
+  assert.ok(original.kind === 'redraw');
+  const { accessory, ...rigid } = original;
+  assert.equal(accessory, true);
+  const asProp = buildRevision(work.original, [rigid], next.textures);
+  const rebind = (role: 'fixed' | 'stationary', follow?: string) =>
+    buildRevision(
+      work.original,
+      [original, { kind: 'bind', layer: original.layer, settings: { role, follow } }],
+      next.textures,
+    );
+  const body = rebind('fixed', 'p0'),
+    released = rebind('stationary');
+  const part = next.figure.parts[0],
+    face = next.figure.parts.find((p) => p.layer.id === 'p1')!;
+  for (const t of [0, 620, 910, 1460, 2200, 3200]) {
+    const pose = sample(next.figure.structure.motion, t);
+    const projected = poseMesh(part.mesh, part.layer, face.joint, pose, 0);
+    assert.deepEqual(at(next.figure, original.layer, t), projected);
+    assert.deepEqual(at(released, original.layer, t), at(released, original.layer, 0));
+  }
+  assert.notDeepEqual(at(asProp, original.layer, 1460), at(next.figure, original.layer, 1460));
+  assert.notDeepEqual(at(body, original.layer, 1460), at(next.figure, original.layer, 1460));
+  assert.throws(() =>
+    buildRevision(work.original, [{ ...original, settings: { role: 'stationary' } }], next.textures),
+  );
+});
+
+test('a proposed accessory stays separate from timing and needs review after a change to its parent', async () => {
+  const { work, source } = await setup();
+  const fitted = await addAccessory(work, source, '镜框', path, 'p1');
+  const proposed = await revise(fitted, [
+    { kind: 'motion', motion: { ...work.figure.structure.motion, blinkMs: 270 } },
+  ]);
+  const author = await revise(work, [
+    { kind: 'motion', motion: { ...work.figure.structure.motion, blinkMs: 180 } },
+  ]);
+  const edits = propose(work, proposed, author).choices;
+  const ink = edits.find((c) => c.id.startsWith('art.'))!;
+  assert.equal(ink.conflict, false);
+  assert.match(ink.label, /镜框.*跟随face/);
+  assert.equal(edits.find((c) => c.id === 'motion.blinkMs')!.conflict, true);
+  const result = await applyChoices(work, proposed, author, [ink.id]);
+  assert.equal(result.figure.structure.motion.blinkMs, 180);
+  assert.equal(result.figure.structure.additions.get('p2')?.accessory, true);
+  assert.equal(result.figure.structure.bindings.get('p2')?.follow, 'p1');
+  assert.equal(await applyChoices(work, proposed, result, [ink.id]), result);
+  const altered = await revise(work, [{ kind: 'bind', layer: 'p1', settings: { role: 'face', gain: 0.8 } }]);
+  const changed = propose(work, proposed, altered).choices.find((c) => c.id === ink.id)!;
+  assert.equal(changed.conflict, true);
+});

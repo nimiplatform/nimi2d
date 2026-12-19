@@ -113,7 +113,7 @@ function bindingLabel(b: Binding, key: keyof Binding, name: (id: string) => stri
 // A redraw carries a full binding snapshot. Its pixels, motion settings
 // and masks have different owners, even when stored in one edit.
 function paint(r?: Redraw) {
-  return r && [r.digest, r.bounds, r.insert, r.outlineFrom, r.fromSelection, r.keepGrid, r.jaw];
+  return r && [r.digest, r.bounds, r.insert, r.outlineFrom, r.fromSelection, r.keepGrid, r.jaw, r.accessory];
 }
 function appearance(s: Structure, id: string) {
   const grid = s.paintBases.get(id);
@@ -185,7 +185,10 @@ function artwork(edits: Edit[], base: Structure) {
       layers.add(op.layer);
       if (op.kind === 'stack') for (const id of [op.inFrontOf, ...(op.together ?? [])]) layers.add(id);
       if (op.kind === 'redraw') {
-        if (op.insert) layers.add(op.insert.anchor);
+        // A recovered accessory follows the named body part. The original
+        // backmost layer just establishes depth, unless it too is new.
+        if (op.insert && (!op.accessory || !base.bindings.has(op.insert.anchor))) layers.add(op.insert.anchor);
+        if (op.accessory && op.settings.follow) layers.add(op.settings.follow);
         if (op.outlineFrom) layers.add(op.outlineFrom);
       }
     }
@@ -320,6 +323,10 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
   for (const { layers, edits: ops } of artwork(changes, a)) {
     const ids = [...layers];
     const added = ids.filter((id) => !a.bindings.has(id));
+    const attached = added.flatMap((id) => {
+      const part = b.additions.get(id);
+      return part?.accessory && part.settings.follow ? [{ id, parent: part.settings.follow }] : [];
+    });
     const stacked = ops.flatMap((op) => (op.kind === 'stack' ? [op.layer, ...(op.together ?? [])] : []));
     const snapshot = (s: Structure) => ({
       paint: ids.map((id) => appearance(s, id)),
@@ -350,11 +357,17 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         : replace
           ? '这次重绘会清除已有调色，请保留选区后重新修改。'
           : undefined;
-    const changed = !same(before, now);
+    const changed =
+      !same(before, now) ||
+      attached.some(({ parent }) => !same(a.bindings.get(parent), c.bindings.get(parent)));
+    const label =
+      attached.length === 1 && ops.length === 1
+        ? name(attached[0].id) + ' · 跟随' + name(attached[0].parent)
+        : ids.map(name).join('、') + ' · ' + title;
     if (
       take({
         id: 'art.' + ids.join('.'),
-        label: ids.map(name).join('、') + ' · ' + title,
+        label,
         before: '修改前',
         current: changed ? '已有其他修改' : '保持原样',
         proposed: added.length ? '增加 ' + added.length + ' 层' : '采用' + title,

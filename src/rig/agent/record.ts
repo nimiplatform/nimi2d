@@ -235,9 +235,11 @@ export class Production {
   }
   canGrip = false;
   canExtractProp = false;
+  canExtractAccessory = false;
   inspect(work: Active) {
+    this.canExtractAccessory = work.doc.kind === 'psd' && !this.current.editBase?.stageReference;
     this.canExtractProp =
-      work.doc.kind === 'psd' &&
+      this.canExtractAccessory &&
       work.doc.generated === true &&
       (!!this.reviewedCrop(work) || work.figure.parts.some((p) => p.joint.role === 'stationary'));
     this.closedAtRest = !!work.figure.structure.motion.closedAtRest;
