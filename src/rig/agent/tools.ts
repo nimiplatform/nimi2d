@@ -656,7 +656,7 @@ export function productionTools(
                 text: JSON.stringify({
                   ...stepsRemaining(job),
                   message:
-                    'The service rejected the partition because the input exceeded its limit. The attempt is counted. A fresh separate_ink plan can use a half-size reference within budget. Preserve composition and the original source coordinates. No new drawing has been made.',
+                    'The service rejected the partition because the input exceeded its limit. The attempt is counted. A fresh separate_ink plan can use a reference at half-size or smaller within budget. Preserve composition and the original source coordinates. No new drawing has been made.',
                 }),
               },
             ],

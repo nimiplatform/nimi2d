@@ -76,7 +76,7 @@ export async function settleDrawingFailure(
     ...(tooLarge
       ? job.current.smallMap
         ? { failedDrawing: 'png' as const }
-        : { smallMap: true as const }
+        : { smallMap: true as const, referenceScale: error.referenceScale }
       : {}),
     ...(error.invalidOutput
       ? { failedDrawing: format }
@@ -180,7 +180,9 @@ export async function draw(
       const reduced = current.smallMap && map;
       if (reduced && choice.role !== 'reference')
         throw new Error('此模型要求原尺寸底图，不能用分区参考图副本。');
-      const image = reduced ? await encodePNG(scaledCopy(source, 0.5)) : (portrait ?? (await job.source()));
+      const image = reduced
+        ? await encodePNG(scaledCopy(source, current.referenceScale ?? 0.5))
+        : (portrait ?? (await job.source()));
       const result = await drawing.submit(
         scope,
         choice,

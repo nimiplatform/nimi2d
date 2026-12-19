@@ -783,10 +783,23 @@ test('a confirmed partition input limit can only change a future reference, neve
     const error = await issueFor(j);
     assert.ok(error instanceof ArtworkIssue);
     assert.equal(error.inputLimit, false);
+    assert.equal(error.referenceScale, undefined);
     assert.doesNotMatch(error.message + error.diagnostic, /private|12000/);
   }
   const error = await issueFor(overflow);
   assert.ok(error instanceof ArtworkIssue && error.inputLimit && error.terminal === 'failed');
+  assert.equal(error.referenceScale, 5000 / 12000);
+  for (const [count, scale] of [
+    ['6000', 0.5], ['8000000', 0.25], ['4999', undefined], ['0', undefined],
+    ['12000.4', undefined], ['12000x', undefined], ['unknown', undefined],
+  ] as const) {
+    const diagnostic = overflow.diagnostic!;
+    const upstreamMessage = diagnostic.upstreamMessage.replace('12000', count);
+    const issue = await issueFor({ ...overflow, diagnostic: { ...diagnostic, upstreamMessage } });
+    assert.ok(issue instanceof ArtworkIssue && issue.inputLimit);
+    assert.equal(issue.referenceScale, scale);
+    assert.ok(!JSON.stringify(issue).includes('input token count'));
+  }
   assert.match(error.message, /超过上限/);
   assert.doesNotMatch(error.message + error.diagnostic, /12000/);
   assert.equal(await settleDrawingFailure(job, crypto.randomUUID(), error), false);
@@ -794,6 +807,7 @@ test('a confirmed partition input limit can only change a future reference, neve
   assert.ok(await settleDrawingFailure(job, request, error));
   const next = await reopen();
   assert.equal(next.current.smallMap, true);
+  assert.equal(next.current.referenceScale, 5000 / 12000);
   assert.equal(next.current.drawings, 1);
   assert.equal(next.current.painting, undefined);
   assert.equal(next.current.status, 'paused');
@@ -866,6 +880,7 @@ test('the active director can decide on a smaller partition, with no duplicate r
     if (more) assert.match(JSON.stringify(output.output), /half-size/);
     const recovered = await Production.read(scope, job.current.id, () => {});
     assert.equal(recovered.current.smallMap, true);
+    assert.equal(recovered.current.referenceScale, 0.5);
     assert.equal(recovered.current.drawings, 1);
     assert.equal(recovered.current.painting, undefined);
     assert.equal(recovered.current.maxDrawings, maxDrawings);

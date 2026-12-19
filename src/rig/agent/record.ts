@@ -98,6 +98,7 @@ const receipt = z
     failedDrawing: z.enum(['png', 'svg', 'patch']).optional(),
     // Reduce the drawing reference only. The stored source and extraction stay full size.
     smallMap: z.literal(true).optional(),
+    referenceScale: z.number().min(0.25).max(0.5).optional(),
     opening: eyePair.extend({ request: z.uuid(), digest: z.hash('sha256') }).optional(),
     // The active assignment ends when the layers are cut. Keep the
     // verified map for a new, separately approved attempt on this source.

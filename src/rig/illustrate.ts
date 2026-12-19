@@ -305,6 +305,7 @@ export class ArtworkIssue extends Error {
     readonly invalidOutput = false,
     readonly terminal?: 'failed' | 'canceled',
     readonly inputLimit = false,
+    readonly referenceScale?: number,
   ) {
     super(message);
   }
@@ -334,6 +335,16 @@ function jobIssue(job: ArtworkJob, message?: string, label = '分层') {
     /\binput token count exceeds the maximum number of tokens allowed\b/i.test(
       job.diagnostic.upstreamMessage,
     );
+  // Counts are not a conversion between tokens and pixels. For a large
+  // overrun use the reported budget fraction as a conservative side-length
+  // cap on the one permitted smaller guide. Limit the extra reduction to
+  // one more halving so even an extreme count can't turn it into one pixel.
+  const counts = inputLimit && job.diagnostic.upstreamMessage.match(
+    /input token count exceeds the maximum number of tokens allowed\s*\(([1-9]\d{0,9})\)\s*;\s*input token count:\s*([1-9]\d{0,9})(?=\s|$|\.(?:\s|$))/i,
+  );
+  const referenceScale = counts && Number(counts[2]) > Number(counts[1])
+    ? Math.max(0.25, Math.min(0.5, Number(counts[1]) / Number(counts[2])))
+    : undefined;
   return new ArtworkIssue(
     message ??
       (inputLimit ? '绘图服务报告输入超过上限。原画已保留。' : remedies[reason]) ??
@@ -342,6 +353,7 @@ function jobIssue(job: ArtworkJob, message?: string, label = '分层') {
     terminal === 'failed' && job.reasonCode === 'ai-output-invalid',
     terminal,
     inputLimit,
+    referenceScale,
   );
 }
 
