@@ -1162,9 +1162,32 @@ test('a later iris preview cannot silently include a jaw edit in the same approv
   assert.deepEqual(submits, []);
 });
 
+test('two rejected drawings with no layers cannot be resumed as paid editing', async () => {
+  const { job, choice, reopen, submits } = await session();
+  await job.update({
+    calls: 2, maxCalls: 10, drawings: 2, maxDrawings: 2, smallMap: true,
+    failedDrawing: 'png', status: 'paused',
+  });
+  const trial = await reopen();
+  assert.equal(canResume(trial.current), false);
+  await assert.rejects(trial.reserveDecision(trial.scope.signal, choice), /没有可继续制作的分层/);
+  assert.equal((await reopen()).current.calls, 2);
+  assert.equal(trial.current.waiting, false);
+  const request = crypto.randomUUID();
+  assert.ok(canResume({ ...trial.current, partition: request }));
+  assert.ok(canResume({ ...trial.current, painting: { request, task: 2 } }));
+  assert.equal(canResume({ ...trial.current, drawings: 1, calls: 8 }), false);
+  const other = { ...choice, role: 'reference' as const, formats: ['png' as const] };
+  await trial.update({ drawings: 1 });
+  await assert.rejects(trial.reserveDecision(trial.scope.signal, other), /没有可继续制作的分层/);
+  assert.equal(trial.current.calls, 2);
+  assert.deepEqual(submits, []);
+});
+
 test('a longer review budget never buys another drawing or runs past its last decision', async () => {
   const { job, reopen } = await session();
   const plan = productionBudgets.find((p) => p.maxCalls === 24)!;
+  await job.checkpoint(await candidate(), true);
   await job.update({ ...plan, calls: 16, drawings: 3 });
   const resumed = await reopen();
   assert.equal(available(resumed, 'separate_ink'), false);

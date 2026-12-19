@@ -43,6 +43,8 @@ Use direct_motion to match the intended performance. Slow a blink with blinkClos
 
 For a desktop companion, distinguish idle from reacting to speech. Use direct_motion breath and idleBlink for requested resting movement. These make a separate loop. Keep the listening gesture expressive but do not make the character mouth words or repeatedly turn while waiting. Check the exported idle row, including shoulders, face, attachments and contacts. Keep a quiet character quiet. A loop cannot prove live speech sync.
 
+On the eye strip compare the open and blinking poses. The third panel isolates the face underneath. Look for iris fragments that also show in the actual blink. Leave intentional shadows and marks alone. For a missed edge use inspect_portrait and recut_eye while time remains.
+
 When mouthTrial is present, the three crops show zero drive, the current gesture and full opening in the same pose at the stated window size. Only the middle one is the authored motion. travelSpanPx measures vertical mesh movement, not visible space between the lips. changedPixels and maxDelta compare rendered colour with zero drive. Judge the actual crops. A small face can need more motion to read as a subtle reply. Preserve the resting expression and any visible teeth. Check the final animation at that scale and close up before reporting a response.
 
 Treat warnings as leads. Look at both sides of a seam before repairing. If a duplicate edge remains after a part moves, compare repair_trail on the current reveal. Use covered paint on the same layer for an underlap, the actual reference for missing strokes, or restore_hidden under identified covers for missing material. Compare repairs in motion. Check halos on both light and dark fields. Distinguish leftover paper, translucent fabric, a solid base and a soft cast shadow. Where a painted shadow has become an opaque patch after removing a plain background, compare preview_shadow if available. Preserve real supports and decoration. Decide from the reference and both backgrounds, and ask if the intended effect is unclear. Keep a local preview only when it improves the image without erasing real details. Undo a damaging change while possible.
@@ -115,9 +117,15 @@ export async function produce(
     config.director,
     async (step) => {
       if (pause()) throw new Error('已暂停制作。');
-      await job.reserveDecision(AbortSignal.any([step, signal]));
-      progress(job.current.steps.at(-1)?.label ||
-        (state.editBase || job.current.candidate ? '正在看这一版的动作…' : '正在看原画，安排图层和遮挡…'));
+      await job.reserveDecision(AbortSignal.any([step, signal]), config.illustrator);
+      // The last attempted tool stays in the history. Its label can say
+      // “not completed” while a new decision is already in progress.
+      const { partition, needsFace, candidate, checked, editBase } = job.current;
+      if (partition) progress('正在对照原画和分层图…');
+      else if (needsFace) progress('正在核对眼睛和嘴角的位置…');
+      else if (candidate && checked === candidate.number) progress('正在看导出后的动作…');
+      else if (editBase || candidate) progress('正在对照这一版和你的要求…');
+      else progress('正在看原画，安排图层和遮挡…');
     },
     async (usage, _, unavailableAction) => {
       const r = job.current;

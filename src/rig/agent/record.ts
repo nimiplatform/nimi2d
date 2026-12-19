@@ -7,7 +7,7 @@ import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack, withoutReview } from '../document';
-import { savedDrawing } from '../illustrate';
+import { savedDrawing, type Choice, type Format } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import { hasBackdrop } from '../backdrop';
@@ -140,8 +140,30 @@ const receipt = z
     { message: '绘图配置与本次制作额度不符。' },
   );
 export type Receipt = z.infer<typeof receipt>;
+// After the drawing decision, a new plate needs assignment and a face
+// cut, an opening needs the cut, and all edits need inspection and finish.
+export const afterDrawing = { png: 4, eyes: 3, svg: 2, patch: 2 };
+
+export function canDrawLayers(r: Receipt, format: Format, choice?: Choice) {
+  if (r.smallMap && format === 'png' && choice && choice.role !== 'reference') return false;
+  if (r.smallMap && !r.candidate && format === 'svg' && choice?.role === 'reference' &&
+      choice.formats.includes('png') && r.failedDrawing !== 'png') return false;
+  return r.maxCalls - r.calls > afterDrawing[format] &&
+    !r.painting && (!r.candidate?.fitted || r.needsFace || r.candidate.number === r.checked) &&
+    r.drawings < r.maxDrawings && r.failedDrawing !== format &&
+    (!choice || choice.formats.includes(format));
+}
+
+// Retrieving an outstanding job or using an existing partition needs no
+// new drawing. An empty attempt cannot spend text calls editing nothing.
+export function noLayerSource(r: Receipt, choice?: Choice) {
+  return !r.candidate && !r.partition && !r.painting &&
+    !canDrawLayers(r, 'png', choice) && !canDrawLayers(r, 'svg', choice);
+}
+export const noLayerMessage = '这次没有可继续制作的分层。可以找回已有的分区图，或用原画另做一版。';
+
 export function canResume(r: Receipt) {
-  if (r.status === 'ready' || r.waiting) return false;
+  if (r.status === 'ready' || r.waiting || noLayerSource(r)) return false;
   if (
     canRequestEyes(r) &&
     (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')
@@ -569,13 +591,14 @@ export class Production {
     });
     return status;
   }
-  async reserveDecision(signal: AbortSignal) {
+  async reserveDecision(signal: AbortSignal, illustrator?: Choice) {
     signal.throwIfAborted();
     const { calls, waiting, painting, maxCalls } = this.current;
     if (this.halted) throw new Error(this.halted);
     if (waiting) throw new Error('上一次模型请求的回执不明。请核对用量后决定是否继续。');
     if (painting) throw new Error('绘图回执待核对，先找回原请求。');
     if (calls >= maxCalls) throw new Error('本次制作次数已用完。可打开已有候选。');
+    if (noLayerSource(this.current, illustrator)) throw new Error(noLayerMessage);
     await this.update({ calls: calls + 1, waiting: true });
     // Only this pre-dispatch interval is certain to have made no request.
     if (signal.aborted) {

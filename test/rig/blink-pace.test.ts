@@ -50,6 +50,18 @@ test('independent closing and reopening preserve the beat and all other motion',
   }
 });
 
+test('the first preview includes the actual blink before any retiming', () => {
+  for (const blinkMs of [40, 120, 420]) {
+    const take = { ...defaultMotion, blinkMs };
+    const times = playback(take);
+    const poses = times.map(t => sample(take, t));
+    const shut = poses.findIndex(p => p.blink === 1);
+    assert.ok(shut > 0 && poses[shut].mouth > 0);
+    assert.ok(poses.slice(shut + 1, -1).some(p => p.blink === 0 && p.turn > 0));
+    assert.equal(times.at(-1), duration);
+  }
+});
+
 test('only time available before and after the hold can be spent on the transitions', () => {
   for (const closedAtRest of poses)
     for (const blinkMs of [40, 420]) {

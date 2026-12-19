@@ -37,6 +37,9 @@ import {
 import * as ai from './illustrate';
 import {
   Production,
+  afterDrawing,
+  noLayerMessage,
+  noLayerSource,
   answerReview,
   canAnswerReview,
   canResume,
@@ -51,7 +54,7 @@ import {
   type Receipt,
   type Limits,
 } from './agent/record';
-import { afterDrawing, settleDrawingFailure } from './agent/artwork';
+import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
@@ -2464,6 +2467,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         undefined,
         failed ? undefined : r.result,
       );
+    } else if (noLayerSource(r)) {
+      job([r.result, noLayerMessage].filter(Boolean).join(' '));
     } else if (r.status === 'ready') {
       job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
       el('jobDetails').querySelector('summary')!.textContent = r.findings?.length
@@ -2856,6 +2861,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     button('choosePNG').textContent = '换原画，另开制作';
     selectedPNG = undefined;
     button('newTake').hidden = r.waiting || !!r.painting;
+    button('newTake').textContent = noLayerSource(r) ? '用原画另做一版' : '改要求，另做一版';
     resumeOption(r);
   }
   function reviewMap(r: Receipt) {
@@ -3072,6 +3078,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       choice = undefined;
       throw new Error('此绘图模型没有开放蒙版补画，请选择能同时接收底图和蒙版的模型。');
     }
+    if (!seed && prior && noLayerSource(prior, verified.illustrator)) {
+      choice = undefined;
+      throw new Error(noLayerMessage);
+    }
     const plan = seed ? reviewLimit(seed) : (extension ?? prior ?? limits());
     const decisions = seed ? plan.maxCalls : plan.maxCalls - (prior?.calls ?? 0);
     const remaining = seed
@@ -3105,7 +3115,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (remaining > 0 && !verified.illustrator) throw new Error('这次修改需要支持补画的绘图模型。');
     if (remaining > 0 && verified.illustrator) limit(seed ? '局部补画' : '绘图', remaining, verified.illustrator.provider);
     else if (prior?.painting && !seed) note('将按上次请求找回绘图，不重新提交。');
-    else note(typeof seed === 'object' ? '不重新绘图。' : '沿用已有分层，不重新绘图。');
+    else note(typeof seed === 'object' || prior?.partition ? '沿用已有分区图，不重新绘图。' : '沿用已有分层，不重新绘图。');
     note(
       '看图模型会收到原画、要求和试放画面。' +
         (remaining > 0

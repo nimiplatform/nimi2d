@@ -3,7 +3,7 @@ import { start } from '../document';
 import * as drawing from '../illustrate';
 import { matchArtwork, prepare, revise, type Active } from '../project';
 import { hiddenMask, applyHiddenPaint } from './hidden-paint';
-import type { Production } from './record';
+import { afterDrawing, type Production } from './record';
 import { MapIssue, maskBrief, readMap, numberedMap, type Plan } from './partition';
 import { sha256 } from '../../glb';
 import { dimensions, recommendPlacement, type Placement } from './registration';
@@ -91,10 +91,6 @@ export async function settleDrawingFailure(
 
 export type PaintPlan = { base: string; covers: string[]; instruction: string };
 export type EyePlan = { eyes: ClosedEyeMarks };
-
-// After the drawing decision, a new plate needs assignment and a face
-// cut, an opening needs the cut, and all edits need inspection and finish.
-export const afterDrawing = { png: 4, eyes: 3, svg: 2, patch: 2 };
 
 function fitCanvas(input: HTMLCanvasElement, w: number, h: number, mask = false) {
   if (input.width === w && input.height === h) return input;

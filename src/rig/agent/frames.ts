@@ -1,6 +1,6 @@
 import { canvas, pixels, tint } from '../artwork';
 import { lensPaint } from '../iris-motion';
-import { duration, mouthPeakMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
+import { blinkReviewTime, duration, mouthPeakMs, openingMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
 import { pixelDifferences } from './take-comparison';
 import { referenceWindow } from './playback';
 import { Stage, type Figure } from '../stage';
@@ -259,6 +259,44 @@ export function mouthStudy(
 
 type MouthStudy = NonNullable<ReturnType<typeof mouthStudy>>;
 
+// A closed lid can hide part of the iris left on the skin. Keep the
+// complete expression and its backing at exactly the same scale and time.
+export function blinkStudy(figure: Figure, stage: Pick<Stage, 'focus' | 'view' | 'draw'>, surface: HTMLCanvasElement) {
+  const { motion } = figure.structure;
+  const face = figure.parts.find((p) => p.joint.role === 'face');
+  const eyes = new Set(figure.parts.filter(({ joint }) =>
+    ['eye', 'white', 'lash', 'blink'].includes(joint.role),
+  ).map(({ layer }) => layer.id));
+  if (!face || !eyes.size || !motion.blink) return;
+  const open = motion.closedAtRest ? openingMs : 0;
+  const closed = blinkReviewTime(motion, 'blinkMs');
+  const poses = [sample(motion, open), sample(motion, closed)];
+  stage.focus('face');
+  const box = motionBounds(figure, poses, stage.view, false, eyes);
+  const width = 384, height = 164;
+  const frame = canvas(width, height);
+  const g = frame.getContext('2d')!;
+  const strip = canvas(width * 3, height + 26);
+  const ctx = strip.getContext('2d')!;
+  ctx.fillStyle = '#202933';
+  ctx.fillRect(0, 0, strip.width, strip.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  const scale = Math.min(width / (box.w * surface.width), height / (box.h * surface.height));
+  const x = width / 2 - (box.x + box.w / 2) * surface.width * scale;
+  const y = height / 2 - (box.y + box.h / 2) * surface.height * scale;
+  for (const [i, label] of [open + ' ms', closed + ' ms', '仅脸部底层 · ' + closed + ' ms'].entries()) {
+    stage.draw(poses[i ? 1 : 0], undefined, i === 2 ? face.layer.id : undefined);
+    g.fillStyle = '#485562';
+    g.fillRect(0, 0, width, height);
+    g.drawImage(surface, x, y, surface.width * scale, surface.height * scale);
+    ctx.drawImage(frame, i * width, 0);
+    ctx.fillText(label, (i + 0.5) * width, height + 19);
+  }
+  return strip;
+}
+
 export async function reviewMotion(
   work: Active,
   original: HTMLCanvasElement,
@@ -356,6 +394,7 @@ export async function filmstrip(
   const stage = new Stage(surface);
   let details: HTMLCanvasElement | undefined;
   let trial: MouthStudy | undefined;
+  let eyes: HTMLCanvasElement | undefined;
   try {
     const selected = layers && !(reference && bounds) ? new Set(layers) : undefined;
     stage.load(selected ? isolate(figure, selected) : figure);
@@ -413,6 +452,7 @@ export async function filmstrip(
     } else if (review && 'trails' in review) {
       details = contactSheet(figure, stage, surface, review.original, review);
     } else if (review) {
+      eyes = blinkStudy(figure, stage, surface);
       if (review.onTrial) trial = mouthStudy(figure, stage, surface, poses);
       stage.focus('page');
       const overview = compositionStrip(
@@ -434,7 +474,7 @@ export async function filmstrip(
     stage.dispose();
   }
   if (trial && review && 'contacts' in review) review.onTrial?.(trial.measures);
-  return present(sheet, details, review?.show, trial?.strip, review ? '原画对照' : undefined);
+  return present(sheet, details, review?.show, comparisons(eyes, trial?.strip), review ? '原画对照' : undefined);
 }
 
 // Compare overlapping paint with the camera and the full rig fixed.

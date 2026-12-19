@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filmstrip, inspectLayers, mouthStudy } from '../../src/rig/agent/frames';
+import { blinkStudy, filmstrip, inspectLayers, mouthStudy } from '../../src/rig/agent/frames';
 import { compositionStrip, contactCrop } from '../../src/rig/agent/contacts';
 import { duration, sample, skeleton, structure, type Layer, type Page, type Pose } from '../../src/rig/rig';
 import type { Figure } from '../../src/rig/stage';
@@ -110,10 +110,9 @@ test('invalid frame requests and missing layers fail before an offscreen stage i
   await assert.rejects(filmstrip({ ...figure, parts: [] }, 'face', times), /脸部/);
 });
 
-test('mouth trials hold the pose and the crop fixed and distinguish travel from visible colour', (t) => {
+function studyStage(t: { after(fn: () => void): void }) {
   const poses: Pose[] = [], crops: number[][] = [];
-  // An opaque foreground covers a moving mouth. The mesh can respond
-  // while all three rendered crops are indistinguishable.
+  const solo: (string | undefined)[] = [];
   const surface = { width: 100, height: 140 } as HTMLCanvasElement;
   const ctx = {
     fillRect() {},
@@ -128,7 +127,7 @@ test('mouth trials hold the pose and the crop fixed and distinguish travel from 
   const stage = {
     focus() {},
     view: { x: 0, y: 0, span: 1 },
-    draw(pose: Pose) { poses.push(pose); },
+    draw(pose: Pose, _wire?: string, id?: string) { poses.push(pose); solo.push(id); },
   };
   const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
   Object.defineProperty(globalThis, 'document', {
@@ -139,6 +138,34 @@ test('mouth trials hold the pose and the crop fixed and distinguish travel from 
     if (old) Object.defineProperty(globalThis, 'document', old);
     else Reflect.deleteProperty(globalThis, 'document');
   });
+  return { stage, surface, poses, crops, solo };
+}
+
+test('the separate skin detail shows the same frame as the closed eyes for both rest poses', (t) => {
+  const { stage, surface, poses, crops, solo } = studyStage(t);
+  for (const closedAtRest of [false, true]) {
+    for (const slowed of [false, true]) {
+      const figure = drawing();
+      figure.structure.motion = {
+        ...figure.structure.motion,
+        ...(closedAtRest && { closedAtRest: true }),
+        ...(slowed && { blinkCloseMs: 225, blinkOpenMs: 350 }),
+      };
+      poses.length = crops.length = solo.length = 0;
+      assert.ok(blinkStudy(figure, stage, surface));
+      assert.deepEqual(poses.map(p => p.blink), [0, 1, 1]);
+      assert.deepEqual(poses[1], poses[2]);
+      assert.deepEqual(solo, [undefined, undefined, 'p1']);
+      assert.equal(crops.length, 3);
+      assert.deepEqual(crops[1], crops[2]);
+    }
+  }
+});
+
+test('mouth trials hold the pose and the crop fixed and distinguish travel from visible colour', (t) => {
+  // An opaque foreground covers a moving mouth. The mesh can respond
+  // while all three rendered crops are indistinguishable.
+  const { stage, surface, poses, crops } = studyStage(t);
   const figure = drawing();
   assert.equal(mouthStudy(figure, stage, surface, []), undefined);
   const { motion } = figure.structure;

@@ -38,7 +38,7 @@ import type { ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
-import { regionView, mapBytes, afterDrawing, layerChoice, savedLayers } from './artwork';
+import { regionView, mapBytes, layerChoice, savedLayers } from './artwork';
 import { eyePoint, faceOf, faceWindow, featureEdits, openEyeEdits, SelectionProblem, smileSelection, suggestLidBounds, type Marks } from './portrait';
 import { MouthGapIssue } from './features';
 import { encodePNG } from '../artwork';
@@ -72,7 +72,7 @@ import { trailSites, repairTrail } from './trail';
 import type { Exposure } from './exposure';
 import { recoverOpenings } from './openings';
 import { dimensions, recommendPlacement } from './registration';
-import type { Production } from './record';
+import { afterDrawing, canDrawLayers, type Production } from './record';
 
 const id = str({ pattern: '^p[0-9]+$', description: 'Stable part ID in the current take.' });
 const partRole = oneOf(Object.keys(roles) as Role[]);
@@ -223,27 +223,8 @@ export function available(job: Production, name: string, choice?: Choice) {
   if (r.needsFace && r.originalEyes && r.originalEyes !== 'open')
     return name === 'finish_take' || (name === 'mark_features' && (!!r.opening || job.canStudyCover));
   if (name === 'complete_underlap' && !job.repairable) return false;
-  if (name === 'draw_layers' || name === 'separate_ink') {
-    const format = name === 'draw_layers' ? 'svg' : 'png';
-    if (
-      r.smallMap &&
-      !r.candidate &&
-      format === 'svg' &&
-      choice?.role === 'reference' &&
-      choice.formats.includes('png') &&
-      r.failedDrawing !== 'png'
-    )
-      return false;
-    if (format === 'png' && r.smallMap && choice && choice.role !== 'reference') return false;
-    return (
-      remaining > afterDrawing[format] &&
-      !r.painting &&
-      (!r.candidate?.fitted || r.needsFace || r.candidate.number === r.checked) &&
-      r.drawings < r.maxDrawings &&
-      r.failedDrawing !== format &&
-      (!choice || choice.formats.includes(format))
-    );
-  }
+  if (name === 'draw_layers' || name === 'separate_ink')
+    return canDrawLayers(r, name === 'draw_layers' ? 'svg' : 'png', choice);
   if (r.needsFace) return name === 'mark_features' || name === 'finish_take';
   if (name === 'inspect_gaze') return !!r.candidate?.fitted && remaining >= 3;
   if (name === 'recut_mouth')
