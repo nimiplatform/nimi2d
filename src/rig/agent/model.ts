@@ -271,7 +271,13 @@ type Picture = Extract<NimiLocalAppTextPart, { type: 'artifact-ref' }>;
 
 // The durable transcript stays intact. Older decisions are observations,
 // not assistant replies: never invent IDs or replay an old layer inventory.
-function observation(call: ToolCall, text: string, failed: boolean, needsParts: boolean) {
+function observation(
+  call: ToolCall,
+  text: string,
+  failed: boolean,
+  needsParts: boolean,
+  lastReview: boolean,
+) {
   const reason = call.arguments.reason;
   let data;
   try {
@@ -290,12 +296,21 @@ function observation(call: ToolCall, text: string, failed: boolean, needsParts: 
   // The reason describes the proposed edit. A later tool turn needs to
   // know what really changed, without replaying a spent approval handle.
   const stroke =
-    !failed && typeof data?.applied === 'boolean' && typeof data.layer === 'string' && /^p\d+$/.test(data.layer)
+    !failed &&
+    typeof data?.applied === 'boolean' &&
+    typeof data.layer === 'string' &&
+    /^p\d+$/.test(data.layer)
       ? data
       : undefined;
   const bounds = stroke?.motionChanges?.bounds;
   return JSON.stringify({
     tool: call.name,
+    // After a continuation has taken its first step the prior finish call
+    // becomes history. Keep its artist-facing note, never the action handle.
+    previousReview:
+      lastReview && data?.status === 'review' && typeof call.arguments.summary === 'string'
+        ? call.arguments.summary.slice(0, 480)
+        : undefined,
     reason: !stroke && typeof reason === 'string' ? reason.slice(0, 160) : undefined,
     layer: stroke?.layer,
     applied: stroke?.applied,
@@ -332,7 +347,9 @@ async function transcript(
   );
   const original = visual.find((m) => m.role === 'user');
   const latest = visual.at(-1);
-  const lastResult = messages.filter((m) => m.role === 'toolResult').at(-1);
+  const results = messages.filter((m) => m.role === 'toolResult');
+  const lastResult = results.at(-1);
+  const lastReview = results.filter((m) => m.toolName === 'finish_take' && !m.isError).at(-1);
   const history: string[] = [];
   function flushHistory() {
     if (history.length) {
@@ -385,7 +402,15 @@ async function transcript(
           .join('\n');
         const record = { toolName: call.name, result: { text }, isError: result.isError };
         if (result !== lastResult) {
-          history.push(observation(call, text, result.isError, result === latest && !!lastResult?.isError));
+          history.push(
+            observation(
+              call,
+              text,
+              result.isError,
+              result === latest && !!lastResult?.isError,
+              result === lastReview,
+            ),
+          );
           continue;
         }
         items.push({ type: 'tool-result', toolResult: { toolCallId: call.id, ...record } });

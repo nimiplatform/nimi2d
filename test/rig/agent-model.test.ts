@@ -586,6 +586,52 @@ test('a compacted brush trial keeps its measured effect apart from a committed c
   assert.equal(saved.layer, 'p4');
 });
 
+test('later local edits keep the last completed review without reviving earlier work or refused instructions', async () => {
+  const f = fixture((step) => [call('current-' + step, 775)]);
+  const { models } = await f.adapter();
+  const messages: Message[] = [...context.messages];
+  const model = models.getModels()[0];
+  const reply = await models.completeSimple(model, { ...context, messages });
+  const review = (id: string, summary: string, failed = false) => {
+    messages.push(
+      {
+        ...reply,
+        content: [{ type: 'toolCall', id, name: 'finish_take', arguments: { verdict: 'review', summary } }],
+      },
+      {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: 'finish_take',
+        isError: failed,
+        timestamp: 1,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(failed ? { message: 'check_face required' } : { status: 'review', take: 3 }),
+          },
+        ],
+      },
+    );
+  };
+  review('old', '已经修好的帽子');
+  review('confirmed', '袖口松开时露出白边，请检查发丝与手腕。');
+  review('refused', '未获确认的修改', true);
+  messages.push({ role: 'user', content: '继续检查', timestamp: 2 }, reply, {
+    role: 'toolResult',
+    toolName: 'pose',
+    toolCallId: 'current-1',
+    isError: false,
+    timestamp: 3,
+    content: [{ type: 'text', text: '核对右袖' }, mask],
+  });
+  const next = await models.completeSimple(model, { ...context, messages });
+  assert.equal(next.stopReason, 'toolUse', next.errorMessage);
+  const sent = JSON.stringify(f.requests.at(-1)!.messages);
+  assert.match(sent, /袖口松开时露出白边，请检查发丝与手腕/);
+  assert.doesNotMatch(sent, /已经修好的帽子|未获确认的修改|confirmed|refused/);
+  assert.match(sent, /核对右袖/);
+});
+
 test('a new inspection sends the source and latest sheet without replaying the initial motion sheet', async () => {
   const f = fixture(() => [call('step', 650)]);
   const { models } = await f.adapter();

@@ -1748,7 +1748,7 @@ export function productionTools(
         if (checked !== candidate!.number) findings.push('本版尚未完整检查睁眼、闭眼和回正。');
         if (!reopened.figure.issues.length) await exportGLB(reopened.figure);
         const status = await job.finish(verdict, report, findings);
-        return { text: { status }, done: true };
+        return { text: { status, take: candidate!.number }, done: true };
       }),
   });
   const registry = createRegistry();
