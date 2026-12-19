@@ -225,6 +225,26 @@
   }
   #rig-paintOption { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); margin-bottom:12px; }
 }
+#rig-processView {
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #15191f;
+  overflow: hidden;
+  cursor: zoom-in;
+  img { display: block; width: 100%; height: clamp(112px, 23vh, 232px); object-fit: contain; }
+  > span { display:flex; justify-content:space-between; gap: 8px; padding: 8px 10px; font-size: 13px; }
+  > span span:last-child { color: var(--accent); flex-shrink: 0; }
+}
+#rig-processDialog {
+  width: min(1180px, 96vw);
+  max-width: none;
+  padding: 14px 18px;
+  .row { justify-content:space-between; margin-bottom: 12px; }
+  h2 { margin: 0; font-size: 16px; }
+  img { display:block; width:100%; height: min(78vh, 950px); object-fit:contain; }
+}
 #rig-duet {
   width: min(1120px,96vw);
   max-width: none;
@@ -787,6 +807,11 @@
   max-height: 135px;
   overflow: auto;
   scrollbar-width: thin;
+}
+.rig-workspace #rig-diagnostic:not(.blocked) {
+  border-top: 1px solid var(--border);
+  background: transparent;
+  :is(summary, #rig-review) { color: var(--muted); }
 }
 .rig-workspace .reference {
   width: 100%;

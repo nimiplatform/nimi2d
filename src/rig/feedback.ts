@@ -69,6 +69,22 @@ export function feedback(root: HTMLElement, editor: Editor) {
   const progress = el('turnProgress'),
     approve = button('approveChange');
   const dialog = el<HTMLDialogElement>('duet');
+  const sheet = el<HTMLDialogElement>('processDialog');
+  const look = button('processView');
+  let frame: string | undefined;
+  function releaseFrame() {
+    if (frame) URL.revokeObjectURL(frame);
+    frame = undefined;
+    look.hidden = true;
+    look.querySelector('img')!.removeAttribute('src');
+    sheet.querySelector('img')!.removeAttribute('src');
+  }
+  look.onclick = () => {
+    if (!frame || !active || !isHere(active)) return;
+    sheet.querySelector('img')!.src = frame;
+    sheet.showModal();
+  };
+  sheet.onclose = () => { if (!active) releaseFrame(); };
   const sessions = new Map<string, Session>();
   const session = (work: Active) => {
     const key = work.doc.id + '-' + work.doc.original;
@@ -103,6 +119,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const state = work && session(work);
     const ready = !!state?.suggestion;
     const running = !!state?.sending;
+    look.hidden = !running || !frame;
     el('talkTab').classList.toggle('waiting', !!state && (running || ready));
     el('proposal').hidden = !ready;
     el('pendingRequest').hidden = !running || ready;
@@ -397,6 +414,16 @@ export function feedback(root: HTMLElement, editor: Editor) {
       }
       await produce(job, models, {
         signal: editor.signal,
+        show: (image, title = '试放画面') => {
+          if (editor.signal.aborted || active !== state) return;
+          if (frame) URL.revokeObjectURL(frame);
+          frame = URL.createObjectURL(new Blob([image], { type: 'image/png' }));
+          look.querySelector('img')!.src = frame;
+          el('processName').textContent = title;
+          el('processTitle').textContent = title;
+          if (sheet.open) sheet.querySelector('img')!.src = frame;
+          look.hidden = !isHere(state);
+        },
         pause: () => !!state.pause,
         progress: (value) => {
           if (state.pause) return;
@@ -413,6 +440,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       active = undefined;
       state.sending = false;
       state.request = undefined;
+      if (!sheet.open) releaseFrame();
       if (!editor.signal.aborted) refresh();
     }
   }
@@ -518,5 +546,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
       .then(refresh)
       .catch((error) => report(state, editor.message(error), true));
   }
-  return { open, refresh, skipped, returned, close: () => dialog.close(), running: () => !!active };
+  function close() {
+    sheet.close();
+    releaseFrame();
+    dialog.close();
+  }
+  return { open, refresh, skipped, returned, close, running: () => !!active };
 }

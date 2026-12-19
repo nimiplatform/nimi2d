@@ -200,6 +200,10 @@ export const layout = `
         <button id="passChange">保留当前版</button>
       </div>
     </section>
+    <button id="processView" type="button" aria-haspopup="dialog" hidden>
+      <img alt="" />
+      <span><span id="processName"></span><span>放大看</span></span>
+    </button>
     <p id="turnProgress" role="status"></p>
     <button id="resumeChange" hidden>查看上轮进度</button>
     <button id="endTurn" hidden>完成这步后暂停</button>
@@ -308,6 +312,12 @@ export const layout = `
       <button value="cancel" autofocus>取消</button>
       <button value="apply" class="primary" id="pieceApply" disabled>保留静物</button>
     </div>
+  </form>
+</dialog>
+<dialog id="processDialog" aria-labelledby="rig-processTitle">
+  <form method="dialog">
+    <div class="row"><h2 id="processTitle"></h2><button autofocus>关闭</button></div>
+    <img alt="制作助手正在检查的局部画面或动作序列" />
   </form>
 </dialog>
 <dialog id="duet" aria-labelledby="rig-duetTitle">

@@ -1475,7 +1475,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const findings = [...issues, ...review];
     el('diagnostic').hidden = !findings.length;
     const detail = el<HTMLDetailsElement>('checkDetails');
-    detail.hidden = findings.length < 2;
+    el('diagnostic').classList.toggle('blocked', !!issues.length);
+    el('checkSummary').hidden = !issues.length;
+    detail.hidden = !review.length && issues.length < 2;
     if (detail.hidden) detail.open = false;
     const faceUncut =
       issues.length &&
@@ -1484,12 +1486,12 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         ['eye', 'white', 'iris', 'blink', 'mouth', 'lips'].includes(joint.role),
       );
     const lead = faceUncut ? '请先把眼睛和嘴唇从脸部分出来' : findings[0];
-    el('checkSummary').textContent = findings.length
-      ? (work === trial ? '试放 · ' : '') + (issues.length ? '暂时无法导出动画。' : '请核对画面。') + lead
+    el('checkSummary').textContent = issues.length
+      ? (work === trial ? '试放 · ' : '') + '暂时无法导出动画。' + lead
       : '';
     detail.querySelector('summary')!.textContent = [
       issues.length && issues.length + ' 项需修正',
-      review.length && review.length + ' 项建议核对',
+      review.length && '画面细节 · ' + review.length,
     ]
       .filter(Boolean)
       .join(' · ');
