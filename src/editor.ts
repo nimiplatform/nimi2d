@@ -115,11 +115,37 @@ function download(name: string, data: Uint8Array<ArrayBuffer>) {
 type RequestForm = { draft?: { text: string; workId?: string }; message: string; failed?: string };
 type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: RequestForm };
 
+export function motionQueue(signal: AbortSignal, opened: () => number) {
+  let updating = Promise.resolve();
+  function enqueue<T>(work: () => Promise<T>) {
+    const pending = updating.then(() => {
+      signal.throwIfAborted();
+      return work();
+    });
+    updating = pending.then(
+      () => {},
+      () => {},
+    );
+    return pending;
+  }
+  function inProject<T>(work: () => Promise<T>) {
+    // An edit can change the current revision while this command waits.
+    // An open, including reopening the same document, replaces its owner.
+    const owner = opened();
+    return enqueue(() => {
+      if (owner !== opened()) throw new Error('工程已切换，未执行上个工程的操作。');
+      return work();
+    });
+  }
+  return { enqueue, inProject };
+}
+
 export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved: () => void) {
   const archive = new Archive(scope.client.storage.assets);
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
+  let compared: Suggestion | undefined;
   let gazeTrial: { base: Project['current']; motion: Motion; split: boolean } | undefined;
   let previewTitle = '';
   let selectedExpression = '';
@@ -144,26 +170,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const serve = createSuggestionReceiver(scope);
   let sharing: { controller: AbortController; ready: boolean } | undefined;
   let partners: readonly Partner[] = [];
-  let updating = Promise.resolve();
+  const { enqueue, inProject } = motionQueue(scope.signal, () => opened);
+  let opening = 0;
   const current = () => session!.project.current.motion;
   // Keep the latest input visible while previous saves settle. Writes are
   // still serialized and rebased by object ID on the last committed frame.
   let draft: Motion | undefined;
   const displayed = () => draft ?? current();
   const active = () => displayed().blinks.find((b) => b.id === selected)!;
-  function enqueue<T>(work: () => Promise<T>) {
-    const pending = updating.then(() => {
-      scope.signal.throwIfAborted();
-      return work();
-    });
-    updating = pending.then(
-      () => {},
-      () => {},
-    );
-    return pending;
-  }
   function run(work: () => Promise<void>) {
-    return enqueue(work).catch((e) => {
+    return inProject(work).catch((e) => {
       if (!scope.signal.aborted) report(e);
     });
   }
@@ -293,11 +309,26 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     frame = requestAnimationFrame(tick);
   }
+  function load(work: (ticket: number) => Promise<void>) {
+    const ticket = ++opening;
+    button('motionTab').disabled = get('motion').inert = true;
+    notice('正在打开动作…');
+    void enqueue(async () => {
+      if (ticket === opening) await work(ticket);
+    })
+      .catch((e) => {
+        if (ticket === opening && !scope.signal.aborted) report(e);
+      })
+      .finally(() => {
+        if (ticket === opening) button('motionTab').disabled = get('motion').inert = false;
+      });
+  }
   function open(file: string) {
-    if (session && file === 'motion/projects/' + session.project.id + '.json') return enter();
-    void run(async () => {
+    load(async (ticket) => {
+      if (session && file === 'motion/projects/' + session.project.id + '.json') return enter();
       const saved = await archive.open(file);
-      await mount(saved.project, await archive.body(saved.project.bodySha256), saved.digest);
+      if (ticket !== opening) return;
+      await mount(saved.project, await archive.body(saved.project.bodySha256), ticket, saved.digest);
     });
   }
   function pick(transfer?: Project) {
@@ -313,7 +344,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     files.click();
   }
   function importFiles(set: File[], importProject = true, transfer?: Project) {
-    run(async () => {
+    load(async (ticket) => {
       const model = set.find((f) => /\.vrm$/i.test(f.name)),
         doc = set.find((f) => /\.json$/i.test(f.name));
       if (!model || set.length !== (importProject ? 2 : 1) || (importProject && !doc))
@@ -327,7 +358,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         : createProject(model.name.replace(/\.vrm$/i, ''), await sha256(bytes), transfer?.current.motion);
       if (transfer && (session?.project !== transfer || viewed))
         throw new Error('当前动作已改变，请重新选择。');
-      await mount(project, bytes);
+      await mount(project, bytes, ticket);
     });
   }
   type Track = 'body' | 'eye' | 'face';
@@ -356,7 +387,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('bodyTrack').setAttribute('aria-pressed', String(which === 'body'));
     button('posture').setAttribute('aria-pressed', String(which === 'body'));
   }
-  async function mount(project: Project, data: Uint8Array<ArrayBuffer>, digest?: string) {
+  async function mount(project: Project, data: Uint8Array<ArrayBuffer>, ticket: number, digest?: string) {
     const body = inspectBody(data);
     if (body.limitations.length) throw new Error(body.limitations.join(' '));
     if ((await sha256(data)) !== project.bodySha256)
@@ -369,6 +400,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         digest = (await archive.save(project)).digest;
       }
       scope.signal.throwIfAborted();
+      // Loading the model can outlive a newer choice on the project shelf.
+      if (ticket !== opening) {
+        VRMUtils.deepDispose(model.scene);
+        return;
+      }
       stage ??= new Stage(get('canvas'));
       stage.set(model, body);
     } catch (e) {
@@ -461,6 +497,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       ? new Error('未保存 · ' + reason + ' · ' + error.issues[0].message)
       : error;
   }
+  function motionActions() {
+    // Export and candidate review both depend on the committed revision.
+    button('backup').disabled = !!draft;
+    button('deliver').disabled =
+      !!draft || !!viewed || !!unavailableExpression(session!.body, current(), session!.support);
+    for (const action of get('candidates').querySelectorAll('button')) action.disabled = !!draft;
+  }
   function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture', added?: Clip) {
     if (!session || viewed) return;
     const key = opened,
@@ -475,9 +518,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     }
     const before = displayed();
     draft = submitted;
-    // Export reads the committed revision. Don't offer the previous file
-    // while the value shown on the timeline still awaits confirmation.
-    button('backup').disabled = button('deliver').disabled = true;
+    motionActions();
     if (added) {
       if ('preset' in added) {
         selectedExpression = added.id;
@@ -638,6 +679,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function show(m?: Motion, title = '') {
     if (!session) return;
+    if (!m || viewed !== m) compared = undefined;
     if (gazeTrial && gazeTrial.motion !== m) {
       input('split').checked = gazeTrial.split;
       gazeTrial = undefined;
@@ -664,9 +706,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('addAa').disabled = !!m || !session.support.aa;
     button('returnEdit').hidden = !m;
     select('compare').hidden = !!m && select('compare').selectedIndex < 0;
-    button('backup').disabled = !!draft;
-    button('deliver').disabled =
-      !!draft || !!m || !!unavailableExpression(session.body, current(), session.support);
+    motionActions();
     workControls();
     get('badge').hidden = !m;
     get('badge').textContent = m ? '对照 · ' + title : '';
@@ -1065,7 +1105,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         const choices = () => boxes.flatMap(({ check }, i) => (check.checked ? [i] : []));
         let previous: (string | null | undefined)[] = [];
         function checkEffects() {
-          const warnings = review(c, choices());
+          const checked = choices();
+          const warnings = review(c, checked);
           boxes.forEach(({ check }, i) => {
             if (warnings[i] && warnings[i] !== previous[i]) check.checked = false;
           });
@@ -1082,6 +1123,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             description.data = describe(c.changes[i], current()) + (warning ? ' · ' + warning : '');
           });
           previous = warnings;
+          if (compared === c && choices().length !== checked.length) {
+            show();
+            notice('勾选内容已变，请重新对照。');
+          }
           return warnings;
         }
         checkEffects();
@@ -1094,6 +1139,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               if (!choices().length) throw new Error('请勾选需要对照的修改。');
               select('compare').selectedIndex = -1;
               show(preview(p, c, choices()), '伙伴候选');
+              compared = c;
             } catch (e) {
               report(e);
             }
@@ -1124,6 +1170,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         return article;
       }),
     );
+    motionActions();
   }
   function pendingWork() {
     const project = session?.project;
@@ -1559,6 +1606,8 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     },
     close() {
       opened++;
+      opening++;
+      button('motionTab').disabled = get('motion').inert = false;
       stopSharing();
       pause();
       task?.controller?.abort();
