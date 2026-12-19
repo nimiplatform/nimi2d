@@ -1,0 +1,38 @@
+format: nimicoding.authority/v2
+owner: ai.nimi.studio
+scope: studio.artwork
+units:
+  - id: definition.studio.artwork-take
+    kind: definition
+    title: Artwork take
+    meaning: A specific editable revision, its source illustration, the author's instructions and the animation rendered for that revision.
+  - id: rule.studio.artwork-integrity
+    kind: rule
+    title: Verify the deliverable
+    modality: must
+    statement: Studio verifies that the same take can reopen and play with its required dependencies and bindings, and enforces explicit numeric targets, locks, permissions, spending limits and revision checks independently of a model verdict.
+    condition: Before marking a take ready.
+    failure: Studio keeps the work for review and identifies the unmet or unverified condition.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
+  - id: rule.studio.artwork-judgment
+    kind: rule
+    title: Judge the rendered work
+    modality: must
+    statement: The production agent compares the final rendered motion with the illustration and intent, judges the relevance of visual observations and chooses whether to repair, finish or request author review. Studio distinguishes measured facts from observations about style, framing, occlusion, contact and contours.
+    condition: When the production agent evaluates an artwork take.
+    failure: Missing visual evidence, unresolved defects or conflicting requirements leave a candidate for the author.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take
+  - id: rule.studio.artwork-first-save
+    kind: rule
+    title: Keep the author in control
+    modality: must
+    statement: Studio automatically saves and opens a local version only for an explicitly authorized first creation that passed the applicable checks and still has the same target and editing position. Later proposals remain candidates. Only a separate user choice can change a partner's adopted work.
+    condition: When a production task returns.
+    failure: Studio preserves the current draft, position and adopted work and keeps the proposal available for review.
+    relations:
+      - type: applies_to
+        target: definition.studio.artwork-take

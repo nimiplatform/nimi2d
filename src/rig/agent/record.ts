@@ -8,6 +8,7 @@ import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
 import { prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
+import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
 import type { Cutout } from './openings';
 
@@ -344,8 +345,16 @@ export class Production {
     if (entry.digest !== this.current.source) throw new Error('原画已改变，请重新选择原件。');
     return new Blob([entry.bytes], { type: 'image/png' });
   }
-  async finish(verdict: 'ready' | 'review', report: string, findings: string[]) {
-    const status = verdict === 'ready' && !findings.length ? 'ready' : 'review';
+  // @nimi-authority: rule.studio.artwork-judgment
+  async finish(verdict: 'ready' | 'review', report: string, checks: TakeChecks) {
+    const { candidate, checked, needsFace, waiting, painting } = this.current;
+    const blockers = [...checks.blockers];
+    if (!candidate?.fitted) blockers.push('分层稿尚未对齐原画，当前仅保留分层候选。');
+    if (needsFace) blockers.push('原画还未分出可动的眼睛和嘴唇。');
+    if (waiting || painting) throw new Error('仍有未确认的制作请求。');
+    if (!candidate || checked !== candidate.number) blockers.push('本版还没有完成独立动画和眼口复核。');
+    const status = verdict === 'ready' && !blockers.length && report.trim() ? 'ready' : 'review';
+    const findings = [...blockers, ...checks.observations];
     await this.update({
       status,
       result: report.trim(),

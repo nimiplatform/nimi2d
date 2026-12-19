@@ -10,15 +10,15 @@ import { patch, PatchIssue } from './patch';
 import { sourceStroke } from './source-stroke';
 import { cutPart, CutIssue } from '../cut';
 import { irisComparison, reviewIrises } from '../iris-review';
-import { edit, pack, unpack } from '../document';
-import { type Active, revise, prepare, sourceReview } from '../project';
+import { edit } from '../document';
+import { type Active, revise, prepare } from '../project';
 import { makeRedraw } from '../redraw';
 import { addScenePiece } from '../backdrop';
 import { type Operation, type Point, roles, type Role, supportsSide, eyeTimes } from '../rig';
-import { exportGLB } from '../stage';
+import { takeChecks, tryDelivery } from './assessment';
 import { completeUnderlap, inspectUnderlap } from './underlap';
 import { coverBase } from './cover-base';
-import { compareReference, reviewFigure, type ExposedArea } from '../visibility';
+import type { ExposedArea } from '../visibility';
 import { ArtworkIssue, type Choice } from '../illustrate';
 import { planSchema, maskRoles, partition, readMap } from './partition';
 import { inspectInk, reviewedInk } from './map-review';
@@ -255,24 +255,10 @@ export function plots(figure: Active['figure']) {
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
     motion: figure.structure.motion,
+    neckStrip: figure.neck,
     articulatedJaw: !!figure.structure.jaw.size,
     armControlTravelPx: armResponse(figure),
   };
-}
-
-export function issues(work: Active, source: HTMLCanvasElement, fitted: boolean, exposed?: ExposedArea[]) {
-  const findings = [
-    ...work.figure.issues,
-    ...sourceReview(work),
-    ...reviewFigure(work.figure, exposed),
-    ...compareReference(work.figure, source),
-  ];
-  if (!fitted) findings.push('分层稿尚未对齐原画，当前仅保留分层候选。');
-  const arms = armResponse(work.figure);
-  if (arms.left === 0) findings.push('左臂内收不能带动网格，请检查跟随关系。');
-  if (arms.right === 0) findings.push('右臂内收不能带动网格，请检查跟随关系。');
-  if (work.figure.missedMasks.size) findings.push('调色没有命中目标，请检查材质。');
-  return [...new Set(findings)];
 }
 
 export function image(bytes: Uint8Array) {
@@ -307,18 +293,22 @@ export function productionTools(
     show?.(...view.display);
     return view;
   };
+  let lastCheck: { digest: string; blockers: string[] } | undefined;
   const summary = async (
     view: 'all' | 'face' | 'chest' | 'first' | 'final',
     times?: number[],
     layers?: string[],
     detail?: number,
   ) => {
-    const work = await current();
+    const work = view === 'final' ? requireDraft(await job.draft()) : await current();
     const { candidate } = job.current;
     times ??= playback(work.figure.structure.motion);
+    const exposed: ExposedArea[] = [];
+    const checks = takeChecks(work, job.reference(work, source), !!candidate?.fitted, exposed);
+    const delivery = view === 'final' ? await tryDelivery(work, checks) : undefined;
     const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
-      view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times) : undefined;
+      view === 'first' || view === 'final' ? await reviewMotion(work, source, show, focus, times, delivery?.sheet) : undefined;
     const report = review ?? (detail ? motionDetails(work, source) : undefined);
     if (report && candidate)
       job.revealed = { digest: candidate.digest, areas: report.revealed, masks: report.masks };
@@ -328,8 +318,10 @@ export function productionTools(
     job.faceInView = false;
     if (!review) show?.(sample, detail ? '局部特写' : '试放画面');
     const placement = !candidate?.fitted ? recommendPlacement(source, work.figure) : undefined;
-    const exposed: ExposedArea[] = [];
-    const checks = issues(work, job.reference(work, source), !!candidate?.fitted, exposed);
+    if (view === 'final' && candidate) {
+      lastCheck = { digest: candidate.digest, blockers: checks.blockers };
+      await job.update({ checked: delivery ? candidate.number : undefined });
+    }
     const gaps = inspectUnderlap(work.figure);
     job.repairable = gaps.length > 0;
     return {
@@ -337,7 +329,8 @@ export function productionTools(
         take: candidate!.number,
         fitted: candidate!.fitted,
         ...plots(work.figure),
-        checks,
+        ...checks,
+        delivery: delivery?.measurements,
         exposed,
         repairableGaps: gaps,
         seams: report?.seams ?? inspectSeams(work.figure),
@@ -1005,14 +998,12 @@ export function productionTools(
     name: 'check_face',
     replay: 'safe',
     description:
-      'Review the latest open, closing, closed, speaking, reopening, turning and return frames, plus moving contacts and possible background leaks. Required before approval. Inspect the artwork before declaring it ready.',
+      'Reopen and play the current delivery. Inspect the actual export at the shown timestamps and compare face, whole body, contacts and edges to the original. Required before approval.',
     parameters: obj({ reason }),
     execute: ({ reason }, api) =>
       act(api.taskId, reason, async () => {
         const work = await current();
-        const result = await summary('final', eyeTimes(work.figure.structure.motion));
-        await job.update({ checked: job.current.candidate!.number });
-        return result;
+        return summary('final', eyeTimes(work.figure.structure.motion));
       }),
   });
   const pose = defineTool({
@@ -1726,9 +1717,12 @@ export function productionTools(
     }),
     execute: ({ verdict, summary: report }, api) =>
       act(api.taskId, '检查可编辑工程和独立动画', async () => {
-        const w = await current();
         const { candidate, checked } = job.current;
-        if (verdict === 'ready' && job.current.calls < job.current.maxCalls) {
+        if (
+          verdict === 'ready' &&
+          job.current.calls < job.current.maxCalls &&
+          !(lastCheck?.digest === candidate?.digest && lastCheck?.blockers.length)
+        ) {
           if (!candidate?.fitted)
             throw new ToolProblem(
               'Visible ink has not been extracted. Try fit_source, or return review with the blocker.',
@@ -1742,12 +1736,10 @@ export function productionTools(
           if (checked !== candidate.number)
             throw new ToolProblem('Use check_face on this version before choosing ready.');
         }
-        const reopened = await prepare(await unpack(pack(w)));
-        const findings = issues(reopened, job.reference(reopened, source), !!candidate?.fitted);
-        if (job.current.needsFace) findings.push('原画还未分出可动的眼睛和嘴唇。');
-        if (checked !== candidate!.number) findings.push('本版尚未完整检查睁眼、闭眼和回正。');
-        if (!reopened.figure.issues.length) await exportGLB(reopened.figure);
-        const status = await job.finish(verdict, report, findings);
+        const reopened = requireDraft(await job.draft());
+        const checks = takeChecks(reopened, job.reference(reopened, source), !!candidate?.fitted);
+        if (lastCheck && lastCheck.digest === candidate?.digest) checks.blockers.push(...lastCheck.blockers);
+        const status = await job.finish(verdict, report, checks);
         return { text: { status, take: candidate!.number }, done: true };
       }),
   });

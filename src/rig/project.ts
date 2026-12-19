@@ -30,6 +30,9 @@ export function paintedEye(work: Active, layer: string) {
 
 export function sourceReview(work: Active) {
   const notes = [...(work.doc.referenceReview ?? []), ...contactLoss(work)];
+  const neck = work.figure.neck;
+  if (neck && !neck.gap.confirmed)
+    notes.push('在 ' + neck.ms + ' ms 检查颈部侧面，部分区域可能是原画留空。');
   if (work.figure.parts.some(({ joint, layer }) => joint.role === 'white' && paintedEye(work, layer.id)))
     notes.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
   for (const edit of operations(work.doc.past)) {

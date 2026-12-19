@@ -94,8 +94,8 @@ function glintInEye(
   return visible.includes(1);
 }
 
-// A review flag prevents unattended adoption. Authors may intentionally use
-// partial figures, scarves or hidden features, so the review never deletes art.
+// Visual observations locate areas to inspect in the rendered animation.
+// Their relevance depends on the source, framing and author intent.
 export type ExposedArea = {
   ms: number;
   layer: string;

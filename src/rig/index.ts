@@ -43,6 +43,7 @@ import { afterDrawing, settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
 import { reviewMotion } from './agent/frames';
+import { takeChecks, tryDelivery } from './agent/assessment';
 import { inspectFringe, previewFringe } from './agent/fringe';
 import { inspectOpenings, recoverOpenings } from './agent/openings';
 import { canRepairTrail } from './agent/trail';
@@ -2117,10 +2118,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       );
     } else if (r.status === 'ready') {
       job(candidate ? '初稿已备好。打开工程，看看动作是否合意。' : '已保存初稿。', undefined, r.result);
-      el('jobDetails').querySelector('summary')!.textContent = '查看制作助手的说明';
+      el('jobDetails').querySelector('summary')!.textContent = r.findings?.length
+        ? '助手的判断与画面提醒'
+        : '查看制作助手的说明';
+      showList('jobFindings', r.findings ?? []);
     } else if (r.status === 'review') {
       const findings = r.findings ?? [];
-      let lead = findings.length ? '请先核对候选。' + findings[0] : '请先核对候选，再决定是否保存。';
+      const issue = candidate?.figure.issues[0];
+      let lead = issue ? '暂时无法导出动画。' + issue : '请先核对候选，再决定是否保存。';
       if (r.candidate?.fitted === false) {
         lead = '重绘稿没有对齐原画。可打开候选工程修改，或在「找回绘图结果」里查找之前的分区图。';
       } else if (r.needsFace) {
@@ -2139,7 +2144,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           ? '助手说明与检查结果'
           : '查看检查结果'
         : '制作助手的观察';
-      details.open = !findings.length;
+      details.open = !!r.result && !r.needsFace && !issue;
       showList('jobFindings', findings);
     } else job(r.result || '已保留当前进度。');
   }
@@ -2551,9 +2556,22 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (work && r.candidate?.fitted && !r.partition && !r.needsFace && !current) {
       // Opening a saved result is local. Never require another model call
       // to see a sleeve or prop moving against the source illustration.
-      await reviewMotion(work, await decodeCanvas(source), (frame, name, details) => {
-        if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details);
-      });
+      const image = await decodeCanvas(source);
+      const checks = takeChecks(work, record.reference(work, image), true);
+      const replay = await tryDelivery(work, checks);
+      if (production !== record || runs.value !== id || jobAbort || current || lifetime.signal.aborted)
+        return;
+      if (checks.blockers.length && !work.figure.issues.length) status(checks.blockers[0], true);
+      await reviewMotion(
+        work,
+        image,
+        (frame, name, details) => {
+          if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details);
+        },
+        'all',
+        replay?.measurements.timesMs,
+        replay?.sheet,
+      );
     }
   }
   const takes = async () => {
@@ -2748,6 +2766,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const place = epoch;
     const controller = (jobAbort = new AbortController());
     const signal = AbortSignal.any([controller.signal, lifetime.signal]);
+    // @nimi-authority: rule.studio.artwork-first-save
     const canShow = () => auto && !current && epoch === place && !signal.aborted && !!studio.offsetWidth;
     let paused = false;
     busyProduction(true);

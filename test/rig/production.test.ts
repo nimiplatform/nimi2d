@@ -334,17 +334,25 @@ test('a new review never grants undo of the author’s history and rejects stale
   assert.equal(submits.length, 0);
 });
 
-test('local findings keep a take in review without discarding the visual report', async () => {
+test('observations stay available after an informed verdict, but cannot decide it', async () => {
   const { job, reopen, submits } = await session();
   await job.checkpoint(await candidate(), true);
-  const report = '转身时手背有一条缝。建议先核对手腕。';
-  assert.equal(await job.finish('ready', report, ['原画需对照。', '原画需对照', '检查袖口']), 'review');
+  const take = job.current.candidate!.number;
+  const report = '原画的围巾遮住下颌，转头时仍然贴合。';
+  const hints = { blockers: [], observations: ['请核对领口。', '请核对领口', '高光未单独分层'] };
+  assert.equal(await job.finish('ready', report, hints), 'review');
+  await job.update({ checked: take });
+  assert.equal(await job.finish('ready', report, hints), 'ready');
   const r = (await reopen()).current;
   assert.equal(r.result, report);
-  assert.deepEqual(r.findings, ['原画需对照', '检查袖口']);
-  assert.equal(await job.finish('review', report, []), 'review');
+  assert.deepEqual(r.findings, ['请核对领口', '高光未单独分层']);
+  assert.equal(await job.finish('review', '袖口仍需修正。', { blockers: [], observations: [] }), 'review');
   assert.equal((await reopen()).current.findings, undefined);
-  assert.equal(submits.length, 0);
+  assert.equal(await job.finish('ready', report, { ...hints, blockers: ['交付文件损坏'] }), 'review');
+  assert.equal((await reopen()).current.findings?.[0], '交付文件损坏');
+  await job.checkpoint(await candidate(), true);
+  assert.equal(await job.finish('ready', report, hints), 'review');
+  assert.deepEqual(submits, []);
 });
 
 test('a review with only delivery left can authorize corrections without buying another drawing', async () => {

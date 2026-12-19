@@ -183,8 +183,24 @@ export async function reviewMotion(
   show?: Preview,
   focus: Focus = 'all',
   times = playback(work.figure.structure.motion),
+  delivered?: HTMLCanvasElement,
 ) {
   const details = motionDetails(work, original);
+  if (delivered) {
+    let closeUps: HTMLCanvasElement | undefined;
+    if (details.contacts.length) {
+      const surface = canvas(1, 1);
+      const stage = new Stage(surface);
+      try {
+        stage.load(work.figure);
+        closeUps = contactSheet(work.figure, stage, surface, original, details.contacts);
+      } finally {
+        stage.dispose();
+      }
+    }
+    const sample = await present(delivered, closeUps, show);
+    return { ...details, sample };
+  }
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
     original,
     contacts: details.contacts,
@@ -286,14 +302,18 @@ export async function filmstrip(
   } finally {
     stage.dispose();
   }
+  return present(sheet, details, review?.show);
+}
+
+async function present(sheet: HTMLCanvasElement, details?: HTMLCanvasElement, show?: Preview) {
   if (!details) {
     const frame = await encode(sheet);
-    review?.show?.(frame);
+    show?.(frame);
     return frame;
   }
   // A source and one current image must suffice for a two-image model.
   // Keep the two views separate at full size in the authoring window.
-  if (review?.show) review.show(await encode(sheet), '试放画面', details);
+  if (show) show(await encode(sheet), '试放画面', details);
   const combined = canvas(sheet.width, sheet.height + details.height);
   const out = combined.getContext('2d')!;
   out.drawImage(sheet, 0, 0);
