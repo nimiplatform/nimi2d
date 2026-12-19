@@ -1201,8 +1201,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     }
     if (binding.role === 'sleeve')
       slider(host, '袖型宽度', binding.width ?? 1, 0.7, 1.5, 0.05, (n) => {
-        commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } });
-        status('已重算' + layerName(l.name) + '的轮廓与绑定。请播放检查袖口和肩部。');
+        if (commit({ kind: 'bind', layer: l.id, settings: { ...binding, width: n } }))
+          status('已重算' + layerName(l.name) + '的轮廓与绑定。请播放检查袖口和肩部。');
       });
     if (binding.role === 'sleeve')
       slider(host, '肩袖贴合', binding.attachment ?? 1, 0, 1, 0.05, (n) => {
@@ -1435,8 +1435,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         renderLayers(current);
       refresh();
       status(recheck ? '重绘尚未采用，请重新试放。' : '');
+      return true;
     } catch (e) {
+      if (typeof action === 'object' && action.kind === 'bind') {
+        describeSelection();
+        draw();
+      }
       fail(e);
+      return false;
     }
   }
   button('undo').onclick = () => commit('undo');
