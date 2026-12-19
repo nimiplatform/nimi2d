@@ -1,6 +1,5 @@
-import { sha256 } from '../../glb';
 import { canvas, decodeCanvas, pixels } from '../artwork';
-import { recover, requestPath } from '../illustrate';
+import { savedDrawing } from '../illustrate';
 import type { Active } from '../project';
 import { eyeOpeningMask, faceDetail, faceOf, faceWindow, type ClosedEyeMarks, type Marks } from './portrait';
 import type { Production } from './record';
@@ -89,8 +88,7 @@ export async function openView(
 export async function readOpening(job: Production, work: Active, source: HTMLCanvasElement) {
   const { opening, candidate } = job.current;
   if (!opening || opening.target !== candidate?.digest) throw new Error('睁眼补画与当前分层不符。');
-  const { bytes } = await recover(job.scope, requestPath(opening.request, 'patch'), 'patch');
-  if (!bytes || (await sha256(bytes)) !== opening.digest) throw new Error('睁眼补画缺失或已改变。');
+  const bytes = await savedDrawing(job.scope, 'patch', opening.request, opening.digest);
   return openView(work, source, opening.eyes, bytes);
 }
 

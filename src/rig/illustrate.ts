@@ -211,20 +211,26 @@ export async function requests(scope: NimiAppScope) {
 
 const candidatePath = (id: string, kind: RequestKind) =>
   kind === 'patch' ? folders.patch + id + '.png' : 'rig/candidates/' + id + '.' + kind;
-// Continuing an approved local separation never needs to contact the
-// provider. The request identity and the returned PNG must still agree.
-export async function savedMap(scope: NimiAppScope, map: { partition: string; digest: string }) {
-  const id = z.uuid().parse(map.partition);
+// A review only uses the exact local image that was already delivered.
+// It cannot look up or resubmit the earlier drawing.
+export async function savedDrawing(
+  scope: NimiAppScope,
+  kind: 'png' | 'patch',
+  requestId: string,
+  digest: string,
+) {
+  const id = z.uuid().parse(requestId);
   const archive = new Archive(scope.client.storage.assets);
+  const label = kind === 'patch' ? '睁眼补画' : '分区图';
   const [job, result] = await Promise.all([
-    archive.read(requestPath(id, 'png')),
-    archive.read(candidatePath(id, 'png')),
+    archive.read(requestPath(id, kind)),
+    archive.read(candidatePath(id, kind)),
   ]).catch(() => {
-    throw new Error('无法读取这次的分区图。请核对本机存档。');
+    throw new Error('无法读取这次的' + label + '。请核对本机存档。');
   });
   const r = request.parse(JSON.parse(new TextDecoder().decode(job.bytes)));
-  if (r.id !== id || r.mask || result.digest !== 'sha256:' + map.digest)
-    throw new Error('已保存的分区图与制作记录不符。请重新核对。');
+  if (r.id !== id || !!r.mask !== (kind === 'patch') || result.digest !== 'sha256:' + digest)
+    throw new Error('已保存的' + label + '与制作记录不符。请重新核对。');
   return result.bytes;
 }
 

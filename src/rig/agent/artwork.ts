@@ -339,9 +339,9 @@ export async function completeDrawing(
 export async function mapBytes(job: Production, id = job.current.partition) {
   if (!id) throw new Error('还没有可用的分区图。');
   const { mapResult, cut } = job.current;
-  if (cut?.request === id) return drawing.savedMap(job.scope, { partition: id, digest: cut.digest });
+  if (cut?.request === id) return drawing.savedDrawing(job.scope, 'png', id, cut.digest);
   if (mapResult?.partition !== id) throw new Error('分区图与当前制作不符。');
-  return drawing.savedMap(job.scope, mapResult);
+  return drawing.savedDrawing(job.scope, 'png', id, mapResult.digest);
 }
 
 export async function regionView(job: Production, source: HTMLCanvasElement) {

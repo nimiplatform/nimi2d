@@ -7,7 +7,7 @@ import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
 import { pack, unpack } from '../document';
-import { savedMap } from '../illustrate';
+import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
 import { motion, unbound } from '../rig';
@@ -320,10 +320,16 @@ export class Production {
       (!seed || limits.maxDrawings !== 0 || ('take' in seed && (seed.eyesOnly || seed.restoreOnly)))
     )
       throw new Error('制作原画或补画需要选择绘图模型。');
-    if (seed && 'partition' in seed) await savedMap(scope, seed);
+    if (seed && 'partition' in seed) await savedDrawing(scope, 'png', seed.partition, seed.digest);
     const input = seed && 'take' in seed ? seed : undefined;
     const parent = input?.review?.current;
     const prior = parent?.editBase;
+    if (parent?.opening) {
+      const { request, target, digest } = parent.opening;
+      if (!input?.needsFace || target !== parent.candidate?.digest || input.eyesOnly || input.restoreOnly)
+        throw new Error('睁眼补画与当前分层不符。');
+      await savedDrawing(scope, 'patch', request, digest);
+    }
     const previous = prior && (await input?.review?.editSnapshot());
     if (
       previous &&
@@ -391,6 +397,7 @@ export class Production {
           inherited = { ...prior, ...(await job.storeTake(bytes)) };
         }
       }
+      if (mode.review?.current !== parent) throw new Error('候选已经改变，请重新打开。');
       await job.checkpoint({ ...take, doc: { ...take.doc, id: copyId } }, true, {
         ...mode,
         ...(editing && { editing }),
@@ -416,6 +423,7 @@ export class Production {
       this.source(),
       typeof source === 'string' ? this.draft() : undefined,
     ]);
+    if (r !== this.current) throw new Error('这份记录已改变，请重新检查。');
     if (typeof source === 'string' && (!r.candidate?.fitted || !take))
       throw new Error('没有已贴合原画的候选可供检查。');
     return Production.start(
@@ -580,6 +588,12 @@ export class Production {
       fitted && !editingExisting?.stageReference
         ? { original: work.doc.original, digest: source, production: this.current.id }
         : undefined;
+    // Only a fresh review of the same source and immutable working copy
+    // can carry the eye study over to its new take ID. The artist still
+    // decides whether to use its shape and colour.
+    const study = review?.current.opening;
+    if (study && (review.current.source !== source || study.target !== review.current.candidate?.digest))
+      throw new Error('睁眼补画与当前分层不符。');
     const { number, digest } = await this.storeTake(pack({ ...work, sourceLink }));
     // A seed, replacement map or imported draft can contain the author's
     // own history. Only an edit just made in this production is reversible.
@@ -592,7 +606,7 @@ export class Production {
           ? (patch.cut ?? review?.current.cut)
           : undefined,
       ...(editing && { editBase: { ...editing, original: work.doc.original, number, digest } }),
-      opening: undefined,
+      opening: study && { ...study, target: digest },
       originalEyes: patch.needsFace ? (patch.originalEyes ?? review?.current.originalEyes) : undefined,
       candidate: {
         number,

@@ -206,6 +206,52 @@ test('a failed replacement drawing leaves the verified cut and its outstanding f
   assert.deepEqual(submits, []);
 });
 
+test('review the exact saved eye study without paying to replace it or inheriting a stale opening', async () => {
+  const { job, files, submits, lookups, reopen } = await session();
+  const work = await candidate();
+  await job.checkpoint(work, true, { needsFace: true, originalEyes: 'closed' });
+  const request = crypto.randomUUID();
+  const bytes = Uint8Array.of(3, 4, 5);
+  const opening = {
+    target: job.current.candidate!.digest,
+    eyes: { viewerLeft: [20, 30, 100, 180], viewerRight: [25, 237, 103, 400] },
+    digest: await sha256(bytes),
+    request,
+  };
+  await job.update({ opening, status: 'review', calls: 5, drawings: 2 });
+  const config = { director: { provider: 'new director', revision: '8' } };
+  const parent = (await reopen()).current;
+  const patch = 'rig/patches/' + request;
+  const meta = { id: request, revision: '7', reference: 'original', provider: 'illustrator', mask: 'eyes', instruction: '', time: 1 };
+  const store = (v: object) => files.set(patch + '.json', new TextEncoder().encode(JSON.stringify(v)));
+  const study = async () => {
+    const old = await reopen();
+    old.draft = async () => work;
+    return old.reviewFrom('candidate', config, noop);
+  };
+  store(meta);
+  await assert.rejects(study(), /补画/);
+  files.set(patch + '.png', Uint8Array.of(0));
+  await assert.rejects(study(), /补画/);
+  files.set(patch + '.png', bytes);
+  store({ ...meta, mask: undefined });
+  await assert.rejects(study(), /补画/);
+  store(meta);
+  const review = await study();
+  assert.deepEqual((await reopen()).current, parent);
+  assert.notEqual(review.current.candidate!.digest, opening.target);
+  assert.deepEqual(review.current.opening, { ...opening, target: review.current.candidate!.digest });
+  assert.equal(review.current.maxDrawings, 0);
+  assert.ok(available(review, 'mark_features'));
+  assert.equal(available(review, 'paint_open_eyes'), false);
+  assert.equal(available(review, 'inspect_ink'), false);
+  await review.checkpoint(work, true);
+  assert.equal(review.current.opening, undefined);
+  await job.update({ opening: { ...opening, target: 'sha256:' + '0'.repeat(64) } });
+  await assert.rejects(study(), /分层/);
+  assert.deepEqual([submits, lookups], [[], []]);
+});
+
 test('a moving object can use a verified paired source without a background permit or another drawing', async () => {
   const { job, choice, submits } = await session();
   const work = await candidate();

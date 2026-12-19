@@ -2671,7 +2671,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         (r.maxCalls - r.calls < 4 || r.drawings >= r.maxDrawings || r.failedDrawing === 'patch')) ||
       (!r.candidate && !r.painting && !r.partition && r.calls >= r.maxCalls);
     resume.textContent = correctionLimit(r) ? '再检查和修正 6 步 · 不重绘' : '继续制作';
-    if(r.editBase&&r.status==='review')resume.textContent='另做一版 · 不重绘';
+    if (r.status === 'review' && r.editBase) resume.textContent = '另做一版 · 不重绘';
+    if (r.status === 'review' && r.opening) resume.textContent = '沿用睁眼试稿继续';
   }
   async function readTake(id: string) {
     const s = await scope();
@@ -2807,7 +2808,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const prior = continuing ? production?.current : undefined;
     // Finished edit proposals are immutable. Further work keeps the
     // original merge base in a new production.
-    if(!seed && prior?.editBase && prior.status==='review')seed='candidate';
+    if (!seed && prior?.status === 'review' && (prior.editBase || prior.opening)) seed = 'candidate';
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 原画。');
     const drawing = seed ? seed==='eyes'||seed==='occlusion' : !prior || !!prior.illustrator;
@@ -2866,6 +2867,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     else if (seed === 'occlusion') note('只补画被遮住的部分。另存候选，保留原来的动作和绑定。');
     else if (typeof seed === 'object')
       note('用' + (seed === pickedMap ? '你选的分区图' : '这次保存的分区图') + '重新分层并制作动作。另存候选，原记录不变。');
+    else if (seed === 'candidate' && prior?.opening)
+      note('沿用这份睁眼试稿继续分开眼睛和嘴唇。另存候选，原记录不变。眼形和瞳色仍由你决定。');
     else if (seed) note('检查结果另存为新候选，原记录不变。');
     limit('看图和修正', decisions, verified.director.provider);
     if (remaining > 0 && !verified.illustrator) throw new Error('这次修改需要支持补画的绘图模型。');
@@ -2963,7 +2966,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       const draft = production;
       const map = draft && reviewMap(draft.current);
       if (!draft || jobAbort || !map) return;
-      const [source, bytes] = await Promise.all([draft.source(), ai.savedMap(draft.scope, map)]);
+      const [source, bytes] = await Promise.all([
+        draft.source(),
+        ai.savedDrawing(draft.scope, 'png', map.partition, map.digest),
+      ]);
       await readMap(await decodeCanvas(source), bytes);
       if (production !== draft || jobAbort || map !== reviewMap(draft.current)) return;
       await verify(true, map);
