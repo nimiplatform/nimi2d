@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changedLock, readyIssues, requirementSummary } from '../../src/rig/agent/requirements';
-import { defaultMotion } from '../../src/rig/rig';
+import { changedLock, lockSnapshot, readyIssues, requirementSummary } from '../../src/rig/agent/requirements';
+import { defaultMotion, type Binding } from '../../src/rig/rig';
 
 test('normal directions and visual opinions do not invent machine constraints', () => {
   for (const brief of [
@@ -53,4 +53,34 @@ test('unresolved locks require the artist while a captured local curve permits i
     }),
   );
   assert.match(readyIssues('', undefined, { paintedEyes: true }).join(), /眼形和瞳色/);
+});
+
+test('locked timing follows the individual layer and driver, including an initially unshifted sleeve', () => {
+  const bindings = new Map<string, Binding>([
+    ['p0', { role: 'hair', swayDelayMs: 70 }],
+    ['p1', { role: 'skirt', swayDelayMs: 130 }],
+    ['p2', { role: 'sleeve' }],
+  ]);
+  const snapshot = (brief: string, layers = bindings) =>
+    lockSnapshot(brief, { motion: defaultMotion, bindings: layers })!;
+  const hair = '锁定发梢曲线',
+    cloth = '锁定衣摆曲线';
+  const a = snapshot(hair),
+    b = snapshot(cloth);
+  assert.equal(snapshot('看向右侧'), undefined);
+  assert.deepEqual(snapshot('锁定注视轨道'), defaultMotion);
+  assert.deepEqual(a.sway, { p0: ['hair', 70] });
+  assert.deepEqual(b.sway, { p1: ['skirt', 130], p2: ['sleeve', 0] });
+  assert.equal(changedLock(cloth, b, snapshot(cloth, new Map([...bindings].reverse()))), undefined);
+  bindings.set('p0', { role: 'hair' });
+  assert.match(changedLock(hair, a, snapshot(hair))!, /发梢曲线已锁定/);
+  assert.equal(changedLock(cloth, b, snapshot(cloth)), undefined);
+  bindings.set('p0', { role: 'hair', swayDelayMs: 70 });
+  bindings.set('p2', { role: 'sleeve', swayDelayMs: 1 });
+  assert.equal(changedLock(hair, a, snapshot(hair)), undefined);
+  assert.match(changedLock(cloth, b, snapshot(cloth))!, /衣摆曲线已锁定/);
+  bindings.set('p2', { role: 'sleeve' });
+  bindings.set('p1', { role: 'sleeve', swayDelayMs: 130 });
+  assert.match(changedLock(cloth, b, snapshot(cloth))!, /衣摆曲线已锁定/);
+  assert.match(readyIssues(cloth, b, { motion: defaultMotion }).join(), /缺少/);
 });

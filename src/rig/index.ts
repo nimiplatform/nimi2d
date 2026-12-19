@@ -17,8 +17,10 @@ import {
   gripFor,
   duration,
   mouthReviewTime,
+  maxSwayDelayMs,
   roles,
   supportsSide,
+  supportsSway,
   sample,
   type Edit,
   type Layer,
@@ -1349,6 +1351,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (follow.value) {
         settings.follow = follow.value;
         delete settings.cut;
+        delete settings.swayDelayMs;
       } else delete settings.follow;
       commit({ kind: 'bind', layer: l.id, settings });
     };
@@ -1454,6 +1457,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       slider(host, '运动幅度', binding.gain ?? 1, 0, 1.5, 0.05, (n) =>
         commit({ kind: 'bind', layer: l.id, settings: { ...binding, gain: n } }),
       );
+    }
+    if (supportsSway(binding)) {
+      slider(host, '摆动延后 (ms)', binding.swayDelayMs ?? 0, 0, maxSwayDelayMs, 1, (delay) => {
+        const settings = { ...binding };
+        if (delay) settings.swayDelayMs = delay;
+        else delete settings.swayDelayMs;
+        commit({ kind: 'bind', layer: l.id, settings });
+      });
     }
   }
 

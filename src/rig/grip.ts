@@ -340,13 +340,15 @@ function mount(
     ? supportFit(rest[0], first.palm, first.arm, first.hold.flat, first.end.flat, first.weight)
     : undefined;
   const cache = new WeakMap<Pose, Map<string, Float32Array>>();
+  const delayedCuff = sides.some(({ arm }) => arm.joint.swayDelayMs);
   const solve = (pose: Pose, review = false) => {
     const prior = cache.get(pose);
     if (prior) return prior;
     const out = new Map<string, Float32Array>();
     // Solve the wrist and held item on the original motion. A fabric
     // edit reaches only the free cloth outside the wrist constraint.
-    const gripPose = (pose.clothFlow ?? 1) === 1 ? pose : { ...pose, clothFlow: 1 };
+    const gripPose =
+      !delayedCuff && (pose.clothFlow ?? 1) === 1 ? pose : { ...pose, clothFlow: 1, swingDrive: undefined };
     const driven = sides.map(({ palm, arm }) => ({
       hand: vertices(palm, gripPose),
       cuff: vertices(arm, gripPose),

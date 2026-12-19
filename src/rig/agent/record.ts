@@ -10,8 +10,8 @@ import { pack, unpack, withoutReview } from '../document';
 import { savedDrawing } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
-import { motion, unbound } from '../rig';
-import { changedLock, LockedCurve, lockBaseline, readyIssues } from './requirements';
+import { unbound } from '../rig';
+import { changedLock, LockedCurve, lockedMotion, lockSnapshot, readyIssues } from './requirements';
 import type { TakeChecks } from './assessment';
 import type { Exposure } from './exposure';
 import type { Cutout } from './openings';
@@ -49,7 +49,7 @@ const receipt = z
     intent: z.string().max(1600),
     editBase: editBase.optional(),
     dismissed: z.literal(true).optional(),
-    lockBaseline: motion.optional(),
+    lockBaseline: lockedMotion.optional(),
     created: count,
     source: digest,
     director: z.string(),
@@ -107,7 +107,7 @@ const receipt = z
         number: count,
         digest,
         fitted: z.boolean(),
-        motion: motion.optional(),
+        motion: lockedMotion.optional(),
         paintedEyes: z.literal(true).optional(),
         blinkHoldMs: count.optional(),
         // The reviewed crop belongs to this source and immutable PSD. An
@@ -348,8 +348,7 @@ export class Production {
     );
     // Only the supplied revision can establish an existing curve. Reopening
     // a review must not silently promote an unchecked draft to the baseline.
-    const seedMotion = parent ? parent.lockBaseline : input?.take.figure.structure.motion;
-    const baseline = lockBaseline(intent, seedMotion);
+    const baseline = parent ? parent.lockBaseline : lockSnapshot(intent, input?.take.figure.structure);
     const job = new Production(
       scope,
       {
@@ -562,7 +561,7 @@ export class Production {
     } = {},
   ) {
     const { source, partition, lockBaseline } = this.current;
-    const motion = work.figure.structure.motion;
+    const motion = lockBaseline && lockSnapshot(this.current.intent, work.figure.structure);
     if (lockBaseline) {
       const conflict = changedLock(this.current.intent, lockBaseline, motion);
       if (conflict) throw new LockedCurve(conflict);
@@ -619,7 +618,7 @@ export class Production {
         digest,
         fitted,
         ...(crop ? { crop } : {}),
-        ...(lockBaseline && { motion }),
+        ...(motion && { motion }),
         ...(paintedEyes && { paintedEyes: true }),
       },
       checked: undefined,

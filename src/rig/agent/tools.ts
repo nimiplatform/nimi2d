@@ -20,8 +20,10 @@ import {
   roles,
   type Role,
   supportsSide,
+  supportsSway,
   eyeTimes,
   maxFlexPins,
+  maxSwayDelayMs,
   unbound as needsBinding,
 } from '../rig';
 import { takeChecks, tryDelivery } from './assessment';
@@ -331,6 +333,11 @@ export function plots(figure: Active['figure']) {
     }),
     order: 'back to front: id, name, binding, x,y,width,height',
     parts: parts.map((p) => [p.id, p.name, p.role, ...p.bounds]),
+    swayDelayMs: Object.fromEntries(
+      figure.parts.flatMap(({ layer, joint }) =>
+        supportsSway(joint) ? [[layer.id, joint.swayDelayMs ?? 0]] : [],
+      ),
+    ),
     motion: motionValues(figure.structure.motion),
     blinkTiming: blinkTiming(figure.structure.motion),
     breeze: figure.parts.flatMap(({ layer, joint }) =>
@@ -1349,9 +1356,15 @@ export function productionTools(
             'Openness between blinks. 1 is the original eye, 0 the narrowest open eye. Keeps blink timing.',
         }),
       ),
-      hairFlow: opt(num({ minimum: 0, maximum: 1.5, description: 'Hair follow-through only. Default 1.' })),
+      hairFlow: opt(
+        num({ minimum: 0, maximum: 1.5, description: 'Swing amplitude of all hair. Default 1.' }),
+      ),
       clothFlow: opt(
-        num({ minimum: 0, maximum: 1.5, description: 'Sleeve and skirt follow-through only. Default 1.' }),
+        num({
+          minimum: 0,
+          maximum: 1.5,
+          description: 'Swing amplitude of all sleeves and skirts. Default 1.',
+        }),
       ),
       mouth: opt(unit),
       singleOpening: opt(
@@ -1374,7 +1387,9 @@ export function productionTools(
       arm: opt(unit),
       leftInward: opt(unit),
       rightInward: opt(unit),
-      drag: opt(unit),
+      drag: opt(
+        num({ minimum: 0, maximum: 1, description: 'Global spring amplitude. Does not change timing.' }),
+      ),
       reduceLipOverlap: opt(
         bool({ description: 'For replacement mouth layers only. Omit for an articulated jaw.' }),
       ),
@@ -1419,6 +1434,14 @@ export function productionTools(
           scaleX: opt(num({ minimum: 0.25, maximum: 3 })),
           scaleY: opt(num({ minimum: 0.25, maximum: 3 })),
           gain: opt(num({ minimum: 0, maximum: 1.5 })),
+          swayDelayMs: opt(
+            int({
+              minimum: 0,
+              maximum: maxSwayDelayMs,
+              description:
+                'Delay the free swing of one layer listed in swayDelayMs. Hair and hems trail the head turn, sleeves trail the arm. Absolute milliseconds, 0 restores normal timing. Keeps the driving gesture and amplitude.',
+            }),
+          ),
           widthScale: opt(num({ minimum: 0.7, maximum: 1.5 })),
           keepBottom: opt(
             bool({
@@ -1479,6 +1502,12 @@ export function productionTools(
             delete settings.cut;
           }
           if (c.gain !== undefined) settings.gain = c.gain;
+          if (c.swayDelayMs && !supportsSway(settings))
+            throw new ToolProblem(
+              'Choose an independently moving hair, skirt or sleeve layer for a delayed swing.',
+            );
+          if (!supportsSway(settings) || c.swayDelayMs === 0) delete settings.swayDelayMs;
+          else if (c.swayDelayMs !== undefined) settings.swayDelayMs = c.swayDelayMs;
           if (c.widthScale !== undefined) settings.width = c.widthScale;
           if (c.x || c.y || c.scaleX || c.scaleY) {
             const width = layer.w * (c.scaleX ?? 1),
@@ -1496,6 +1525,7 @@ export function productionTools(
             c.side ||
             c.follow ||
             c.keepBottom !== undefined ||
+            c.swayDelayMs !== undefined ||
             c.gain !== undefined ||
             c.widthScale !== undefined
           )

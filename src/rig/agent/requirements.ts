@@ -1,4 +1,13 @@
-import { motion, defaultBlinkCloseMs, defaultBlinkOpenMs, type Motion } from '../rig';
+import { z } from 'zod';
+import {
+  motion,
+  defaultBlinkCloseMs,
+  defaultBlinkOpenMs,
+  maxSwayDelayMs,
+  supportsSway,
+  type Motion,
+  type Structure,
+} from '../rig';
 
 export const motionDefaults = {
   openEyes: 1,
@@ -84,23 +93,57 @@ export function requirementSummary(intent: string) {
   ];
 }
 
-export function lockBaseline(intent: string, seed?: Motion) {
-  return requirements(intent).locks.size ? seed : undefined;
+// Per-layer timing belongs to the binding. Keep it in the production
+// receipt only for the curves the author locked, including zero delay.
+export const lockedMotion = motion.safeExtend({
+  sway: z
+    .record(
+      z.string().regex(/^p\d+$/),
+      z.tuple([z.enum(['hair', 'sleeve', 'skirt']), z.int().min(0).max(maxSwayDelayMs)]),
+    )
+    .optional(),
+});
+type LockedMotion = z.infer<typeof lockedMotion>;
+
+export function lockSnapshot(
+  intent: string,
+  take?: Pick<Structure, 'motion' | 'bindings'>,
+): LockedMotion | undefined {
+  const { locks } = requirements(intent);
+  if (!take || !locks.size) return;
+  if (!locks.has('发梢') && !locks.has('衣摆')) return take.motion;
+  const sway: NonNullable<LockedMotion['sway']> = {};
+  for (const [id, binding] of take.bindings) {
+    if (!supportsSway(binding)) continue;
+    const { role } = binding;
+    if (locks.has(role === 'hair' ? '发梢' : '衣摆')) sway[id] = [role, binding.swayDelayMs ?? 0];
+  }
+  return { ...take.motion, sway };
 }
 
-export function changedLock(intent: string, baseline?: Motion, motion?: Motion) {
+export function changedLock(intent: string, baseline?: LockedMotion, motion?: LockedMotion) {
   for (const name of requirements(intent).locks) {
     if (!baseline || !motion) return name + '曲线缺少可对照的原始设置，请手动核对。';
     const a = motionValues(baseline),
       b = motionValues(motion);
     if (curves[name].some((key) => a[key] !== b[key])) return name + '曲线已锁定，请保留原有设置。';
+    if (name !== '发梢' && name !== '衣摆') continue;
+    if (!baseline.sway || !motion.sway) return name + '曲线缺少图层时序记录，请手动核对。';
+    for (const id of new Set([...Object.keys(baseline.sway), ...Object.keys(motion.sway)])) {
+      const before = baseline.sway[id],
+        after = motion.sway[id];
+      const curve = (before ?? after)[0] === 'hair' ? '发梢' : '衣摆';
+      if (name !== curve) continue;
+      if (before?.[0] !== after?.[0] || before?.[1] !== after?.[1])
+        return name + '曲线已锁定，请保留原有的摆动时序。';
+    }
   }
 }
 
 export function readyIssues(
   intent: string,
-  baseline: Motion | undefined,
-  candidate?: { motion?: Motion; paintedEyes?: true; blinkHoldMs?: number },
+  baseline: LockedMotion | undefined,
+  candidate?: { motion?: LockedMotion; paintedEyes?: true; blinkHoldMs?: number },
 ) {
   const { hold, review } = requirements(intent);
   const lock = changedLock(intent, baseline, candidate?.motion);

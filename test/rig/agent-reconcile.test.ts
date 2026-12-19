@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyChoices, propose } from '../../src/rig/agent/reconcile';
 import { considered, directionContext, markAccepted, pastDirections } from '../../src/rig/agent/direction';
@@ -206,7 +206,7 @@ test('different artwork, changed binding basis and a rewritten candidate history
   assert.equal(await applyChoices(base, candidate, base, []), base);
 });
 
-test('a tint applies once over an existing mask and cannot miss its selection or erase another layer', async (t) => {
+function tintCanvas(t: TestContext) {
   // The Node fixture only needs a destination for the editor's tinted pixels.
   Object.assign(globalThis, {
     document: { createElement: () => ({ getContext: () => ({ putImageData() {} }) }) },
@@ -214,6 +214,108 @@ test('a tint applies once over an existing mask and cannot miss its selection or
   t.after(() => {
     Reflect.deleteProperty(globalThis, 'document');
   });
+}
+
+test('a local delay keeps the author’s tint, other timings and motion through partial acceptance and undo', async (t) => {
+  tintCanvas(t);
+  const base = await revise(await drawing(), [bind('p4', { role: 'skirt' }), bind('p3', { role: 'sleeve' })]);
+  const candidate = await reopen(
+    await revise(draft(base), [
+      bind('p4', { role: 'skirt', swayDelayMs: 130 }),
+      bind('p3', { role: 'sleeve', swayDelayMs: 90 }),
+    ]),
+  );
+  const author = await revise(base, [
+    motion(base, { gaze: 0.32, arm: 0.8 }),
+    bind('p3', { role: 'sleeve', swayDelayMs: 60 }),
+    bind('p4', { role: 'skirt', gain: 0.8 }),
+    { kind: 'shade', stain: { layers: ['p4'], shade: 0.89 } },
+  ]);
+  const items = propose(base, candidate, author).choices;
+  const delay = items.find((c) => c.id === 'p4.swayDelayMs')!;
+  assert.deepEqual(delay, {
+    id: 'p4.swayDelayMs',
+    label: 'film · 摆动延后',
+    before: '不延后',
+    current: '不延后',
+    proposed: '130 毫秒',
+    conflict: false,
+  });
+  const sleeve = items.find((c) => c.id === 'p3.swayDelayMs')!;
+  assert.ok(sleeve.conflict);
+  assert.equal(sleeve.current, '60 毫秒');
+  const next = await applyChoices(base, candidate, author, [delay.id]);
+  const receipt = {
+    id: crypto.randomUUID(),
+    intent: '下摆和袖摆晚一点。',
+    editBase: { project: base.doc.id, original: base.doc.original },
+  } as Receipt;
+  const saved = await reopen(markAccepted(author, next, receipt, true));
+  const state = saved.figure.structure;
+  assert.deepEqual(state.stains, author.figure.structure.stains);
+  assert.deepEqual(state.motion, author.figure.structure.motion);
+  assert.deepEqual(state.bindings.get('p4'), { role: 'skirt', gain: 0.8, swayDelayMs: 130 });
+  assert.deepEqual(state.bindings.get('p3'), author.figure.structure.bindings.get('p3'));
+  assert.deepEqual(directionContext(saved).at(-1)?.adjustments, [
+    { layer: 'p4', field: 'swayDelayMs', before: 0, after: 130 },
+  ]);
+  const at = (work: Active, id: string) => {
+    const p = work.figure.parts.find((part) => part.layer.id === id)!;
+    return poseMesh(p.mesh, p.layer, p.joint, sample(work.figure.structure.motion, 720), 0);
+  };
+  assert.notDeepEqual(at(saved, 'p4'), at(author, 'p4'));
+  for (const id of ['p0', 'p2', 'p3']) assert.deepEqual(at(saved, id), at(author, id));
+  assert.equal(await applyChoices(base, candidate, saved, [delay.id]), saved);
+  const undo = await reopen({ ...saved, doc: edit(saved.doc, 'undo') });
+  assert.deepEqual(directionContext(undo), directionContext(author));
+  assert.ok(propose(base, candidate, undo).choices.find((c) => c.id === delay.id)?.conflict);
+  const redo = await reopen({ ...undo, doc: edit(undo.doc, 'redo') });
+  assert.deepEqual(at(redo, 'p4'), at(saved, 'p4'));
+  const restore = await revise(draft(redo), [bind('p4', { role: 'skirt', gain: 0.8 })]);
+  const [reset] = propose(redo, restore, redo).choices;
+  assert.equal(reset.proposed, '不延后');
+  const cleared = await applyChoices(redo, restore, redo, [reset.id]);
+  assert.deepEqual(directionContext(cleared).at(-1)?.adjustments, [
+    { layer: 'p4', field: 'swayDelayMs', before: 130, after: 0 },
+  ]);
+  assert.deepEqual(at(cleared, 'p4'), at(author, 'p4'));
+});
+
+test('a parent or role change cannot leave a delay on a layer that no longer swings', async () => {
+  const base = await revise(await drawing(), [bind('p4', { role: 'skirt' })]);
+  const delay = bind('p4', { role: 'skirt', swayDelayMs: 100 });
+  const candidate = await revise(draft(base), [delay]);
+  const changed = await revise(base, [bind('p4', { role: 'hair' })]);
+  assert.ok(propose(base, candidate, changed).choices[0].conflict);
+  const late = await revise(base, [delay]);
+  for (const setting of [{ role: 'body' }, { role: 'skirt', follow: 'p1' }] as const) {
+    const rebind = bind('p4', setting);
+    const author = await revise(base, [rebind]);
+    const [stale] = propose(base, candidate, author).choices;
+    assert.ok(stale.conflict && stale.blocked);
+    await assert.rejects(applyChoices(base, candidate, author, [stale.id]), /绑定/);
+    for (const from of [base, late]) {
+      const switched = await revise(draft(from), [rebind]);
+      const items = propose(from, switched, late).choices;
+      assert.equal(items.length, 1);
+      const [item] = items;
+      assert.equal(item.conflict, from === base);
+      assert.match(item.current, /100 毫秒/);
+      assert.match(item.proposed, /不延后/);
+      const next = await reopen(await applyChoices(from, switched, late, [item.id]));
+      assert.deepEqual(next.figure.structure.bindings.get('p4'), setting);
+      assert.equal(propose(from, switched, next).choices.length, 0);
+    }
+    const independent = await revise(draft(author), [delay]);
+    const choices = propose(author, independent, author).choices;
+    assert.equal(choices.length, 1);
+    const result = await applyChoices(author, independent, author, [choices[0].id]);
+    assert.deepEqual(result.figure.structure.bindings.get('p4'), late.figure.structure.bindings.get('p4'));
+  }
+});
+
+test('a tint applies once over an existing mask and cannot miss its selection or erase another layer', async (t) => {
+  tintCanvas(t);
   const base = await drawing();
   const author = await revise(base, [{ kind: 'shade', stain: { layers: ['p2', 'p3'], shade: 0.89 } }]);
   const candidate = await revise(draft(base), [
@@ -256,12 +358,7 @@ test('a tint applies once over an existing mask and cannot miss its selection or
 });
 
 test('review a new support with its hand and cuff, independently of the original back layer', async (t) => {
-  Object.assign(globalThis, {
-    document: { createElement: () => ({ getContext: () => ({ putImageData() {} }) }) },
-  });
-  t.after(() => {
-    Reflect.deleteProperty(globalThis, 'document');
-  });
+  tintCanvas(t);
   const art = { ...page, layers: [...page.layers, layer('p5', '手套', 30, 123, 42, 39)] };
   const original = buildFigure(art, structure(art, []));
   const base = await revise(

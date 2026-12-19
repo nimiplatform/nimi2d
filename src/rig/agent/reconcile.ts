@@ -5,6 +5,7 @@ import {
   gripFor,
   operations,
   roles,
+  supportsSway,
   type Binding,
   type Edit,
   type Motion,
@@ -44,6 +45,7 @@ const labels: Record<string, string> = {
   reduceLipOverlap: '减轻唇线重叠',
   closedAtRest: '起始闭眼',
   gain: '运动幅度',
+  swayDelayMs: '摆动延后',
   width: '宽度',
   attachment: '肩袖贴合',
   pivot: '转动中心',
@@ -81,6 +83,7 @@ function display(v: unknown, key: string): string {
 }
 
 function bindingLabel(b: Binding, key: keyof Binding, name: (id: string) => string) {
+  if (key === 'swayDelayMs' && !b.swayDelayMs) return '不延后';
   if (key === 'breeze') {
     const wind = b.breeze;
     if (!wind) return '无';
@@ -309,15 +312,21 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     const next = { ...now } as Binding;
     const keys = Object.keys({ ...before, ...target }) as (keyof Binding)[];
     const changed = keys.filter((k) => !same(before[k], target[k]));
-    const connection = ['flex', 'grip', 'follow', 'role'] as const;
+    const connection: (keyof Binding)[] = ['flex', 'grip', 'follow', 'role'];
     const primary = connection.find((k) => changed.includes(k));
+    // A role switch or new parent can remove independent sway. Show
+    // that timing change with the binding, including a late author edit.
+    if (primary && (changed.includes('swayDelayMs') || (now?.swayDelayMs && !supportsSway(target))))
+      connection.push('swayDelayMs');
     for (const k of changed) {
       // A switch from following one hand to several pins is one choice.
-      const linked = connection.some((key) => key === k);
+      const linked = connection.includes(k);
       if (linked && k !== primary) continue;
       const fields = linked ? connection : [k];
-      const differs = (u: Binding, v: Binding) => fields.some((key) => !same(u[key], v[key]));
-      if (now && !differs(now, target)) continue;
+      if (now && fields.every((key) => same(now[key], target[key]))) continue;
+      const differs = (u: Binding) =>
+        fields.some((key) => !same(u[key], before[key])) ||
+        (k === 'swayDelayMs' && (u.role !== before.role || u.follow !== before.follow));
       const refs =
         k === 'coveredEye' && target.coveredEye?.layer
           ? [target.coveredEye.layer]
@@ -333,20 +342,26 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
         );
       const conflict =
         !now ||
-        differs(now, before) ||
+        differs(now) ||
         (linked && !!target.grip && (armChanged(target) || [id, ...refs].some(changedLayer))) ||
         authored.some(
-          (op) =>
-            (op.kind === 'bind' || op.kind === 'redraw') && op.layer === id && differs(op.settings, before),
+          (op) => (op.kind === 'bind' || op.kind === 'redraw') && op.layer === id && differs(op.settings),
         );
+      const retimed = linked && fields.includes('swayDelayMs');
+      const describe = (binding: Binding) =>
+        bindingLabel(binding, k, name) + (retimed ? ' · ' + bindingLabel(binding, 'swayDelayMs', name) : '');
+      const label = k === 'grip' && target.role === 'stationary' ? '支撑' : labels[k];
       if (
         take({
           id: id + '.' + k,
-          label: name(id) + ' · ' + (k === 'grip' && target.role === 'stationary' ? '支撑' : labels[k]),
-          before: bindingLabel(before, k, name),
-          current: now ? bindingLabel(now, k, name) : '图层已移除',
-          proposed: bindingLabel(target, k, name),
+          label: name(id) + ' · ' + label + (retimed ? '与摆动延后' : ''),
+          before: describe(before),
+          current: now ? describe(now) : '图层已移除',
+          proposed: describe(target),
           conflict,
+          ...(k === 'swayDelayMs' && now && !supportsSway(now) && {
+            blocked: '这个图层的绑定已改变，无法单独延后摆动。',
+          }),
           ...(absent && { blocked: '原来的图层已不在当前版本，请先恢复它。' }),
           ...(linked && occupied(id, target) && { blocked: inUse }),
         })

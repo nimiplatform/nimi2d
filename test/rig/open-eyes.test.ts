@@ -12,6 +12,7 @@ import {
   restPose,
   sample,
   skeleton,
+  slot,
   structure,
   triangulate,
   type Layer,
@@ -118,6 +119,30 @@ test('the closing line meets the narrowed upper lash during the blink', () => {
         );
       assert.deepEqual(at(lash), at(closed));
     }
+});
+
+test('a late tip follows the original gesture and returns to rest without jumping', () => {
+  for (const layer of [hair, skirt, sleeve]) {
+    const { mesh, joint } = parts[layers.indexOf(layer)];
+    const m = { ...defaultMotion, arm: 0.75, turn: 0.86, drag: 1 };
+    const offset = (ms: number, swayDelayMs?: number) => {
+      const t = sample(m, ms);
+      const moving = poseMesh(mesh, layer, { ...joint, swayDelayMs }, t, 0);
+      const calm = poseMesh(mesh, layer, joint, { ...t, hairFlow: 0, clothFlow: 0 }, 0);
+      return Math.max(...moving.map((v, i) => Math.abs(v - calm[i])));
+    };
+    for (const wait of [1, 143, 400]) {
+      assert.equal(offset(wait, wait), 0);
+      const first = layer === sleeve ? 720 : 560;
+      assert.ok(offset(first) > 0.1);
+      assert.ok(Math.abs(offset(first) - offset(first + wait, wait)) < 0.001);
+      assert.equal(offset(3200, wait), 0);
+      assert.ok(offset(3199, wait) < 0.001);
+    }
+  }
+  for (const bad of [0, -1, 1.5, 401]) assert.ok(!slot.safeParse({ role: 'hair', swayDelayMs: bad }).success);
+  assert.ok(!slot.safeParse({ role: 'arm', swayDelayMs: 10 }).success);
+  assert.ok(!slot.safeParse({ role: 'skirt', follow: 'p1', swayDelayMs: 10 }).success);
 });
 
 test('hair and fabric motion undo separately and retain the head and arm movement', async () => {

@@ -513,6 +513,46 @@ test('curve locks survive review and never use the first generated take as an au
   assert.match(review.current.findings!.join(), /原始设置/);
 });
 
+test('a later review cannot replace a locked sleeve delay with its own baseline', async () => {
+  const { job, submits } = await session();
+  const models = { director: { provider: '视觉', revision: '1' } };
+  const budget = { maxCalls: 6, maxDrawings: 0 };
+  const seed = await revise(await candidate(), [
+    { kind: 'bind', layer: 'p1', settings: { role: 'sleeve', swayDelayMs: 125 } },
+  ]);
+  const original = await Production.start(
+    job.scope,
+    new File(['source'], '衣袖.png'),
+    '锁定衣摆曲线，调整注视。',
+    models,
+    budget,
+    noop,
+    { take: seed, feedback: { stageReference: false, at: 620 } },
+  );
+  const copy = { ...seed, ...(await unpack(await original.takeBytes())) };
+  const independent = await revise(copy, [{ kind: 'motion', motion: { ...defaultMotion, gaze: 0.6 } }]);
+  const retimed = await revise(independent, [
+    { kind: 'bind', layer: 'p1', settings: { role: 'sleeve', swayDelayMs: 140 } },
+  ]);
+  await original.checkpoint(independent, true);
+  const reopened = await Production.read(job.scope, original.current.id, noop);
+  // Supply the decoded tile in place of the browser SVG decoder.
+  reopened.draft = async () => reopened.inspect(independent);
+  const next = await reopened.reviewFrom('candidate', models, noop);
+  const review = await Production.read(job.scope, next.current.id, noop);
+  const saved = review.current.candidate!;
+  assert.equal(saved.motion?.gaze, 0.6);
+  assert.equal(review.current.lockBaseline?.gaze, defaultMotion.gaze);
+  assert.deepEqual(review.current.lockBaseline?.sway, { p1: ['sleeve', 125] });
+  await assert.rejects(review.checkpoint(retimed, true), /衣摆曲线已锁定/);
+  assert.deepEqual((await Production.read(job.scope, review.current.id, noop)).current.candidate, saved);
+  reopened.draft = async () => reopened.inspect(retimed);
+  await assert.rejects(reopened.reviewFrom('candidate', models, noop), /衣摆曲线已锁定/);
+  await review.checkDelivery(saved, { blinkHoldMs: 120 });
+  assert.equal(await review.finish('ready', '保留了衣袖的时序。', { blockers: [], observations: [] }), 'ready');
+  assert.deepEqual(submits, []);
+});
+
 test('opening a painted eye requires the author even after the request marker is cleared', async () => {
   const { job, reopen } = await session();
   const work = await candidate();
@@ -1392,7 +1432,7 @@ test('the approved illustration follows a fitted local take, never an imported f
   assert.deepEqual(out.doc.past, next.doc.past);
   const fresh = await importProject(prepared);
   assert.notEqual(fresh.doc.id, local.doc.id);
-  assert.equal(fresh.sourceLink, undefined);
+  assert.equal('sourceLink' in fresh, false);
   assert.equal(fresh.doc.view?.skipped, undefined);
   assert.deepEqual(fresh.basis, local.basis);
   await assert.rejects(

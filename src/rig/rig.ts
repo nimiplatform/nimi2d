@@ -80,6 +80,14 @@ export function gripCount(role: Role) {
   return role === 'stationary' ? 1 : role === 'fixed' ? 2 : 0;
 }
 const gripMessage = '静止支撑请选择一只手和相连的袖口，双手持物请选择两组。';
+// Leave time for a delayed swing to settle before the end of the take.
+export const maxSwayDelayMs = 400;
+export function supportsSway<T extends { role: Role; follow?: string }>(binding: T): binding is T & {
+  role: 'hair' | 'skirt' | 'sleeve';
+  follow?: undefined;
+} {
+  return binding.follow === undefined && ['hair', 'skirt', 'sleeve'].includes(binding.role);
+}
 export const slot = z
   .strictObject({
     role: z.enum(Object.keys(roles) as [Role, ...Role[]]),
@@ -93,11 +101,15 @@ export const slot = z
     pivot: z.tuple([value, value]).optional(),
     width: z.number().min(0.7).max(1.5).optional(),
     gain: z.number().min(0).max(1.5).optional(),
+    swayDelayMs: z.int().positive().max(maxSwayDelayMs).optional(),
     attachment: value.optional(),
   })
   .refine(({ role, side }) => !side || supportsSide(role), { message: sideMessage })
   .refine(({ role, coveredEye }) => !coveredEye || role === 'face', { message: coverMessage })
-  .refine(({ role, grip }) => !grip || grip.length === gripCount(role), { message: gripMessage });
+  .refine(({ role, grip }) => !grip || grip.length === gripCount(role), { message: gripMessage })
+  .refine((b) => !b.swayDelayMs || supportsSway(b), {
+    message: '摆动延后只能用于独立运动的发片、裙摆或衣袖。',
+  });
 const stain = z.object({
   layers: z.array(identifier).min(1).max(128),
   shade: z.number().min(0.15).max(1.5),
@@ -218,6 +230,7 @@ export type Pose = Omit<
 > & {
   sway: number;
   cloth: number;
+  swingDrive?: { turn: number; lift: number };
   timeMs?: number;
 };
 export const neutral: Pose = { turn: 0, gaze: 0, arm: 0, blink: 0, mouth: 0, sway: 0, cloth: 0 };
@@ -321,15 +334,17 @@ export function lipTransitionKeys(m: Motion) {
 
 // A spring follows the actual driving motion. A fixed time grid anchored at
 // the start of the take makes scrubbing, playback and export agree.
-function follow(ms: number, drive: (t: number) => number, frequency: number) {
+function follow(ms: number, drive: (t: number) => number, frequency: number, delayMs = 0) {
+  if (ms <= delayMs || ms >= duration) return 0;
   let lag = 0,
     velocity = 0;
   const dt = 1 / 120;
-  const steps = (ms * 120) / 1000;
+  const elapsed = ms - delayMs;
+  const steps = (elapsed * 120) / 1000;
   let last = drive(0);
   for (let i = 1; i <= Math.ceil(steps); i++) {
     const h = Math.min(1, steps - i + 1) * dt;
-    const target = drive(Math.min((i * 1000) / 120, ms));
+    const target = drive(Math.min((i * 1000) / 120, elapsed));
     lag += last - target;
     velocity -= h * (frequency * frequency * lag + 1.18 * frequency * velocity);
     lag += h * velocity;
@@ -338,9 +353,20 @@ function follow(ms: number, drive: (t: number) => number, frequency: number) {
   return lag * ease((duration - ms) / 350);
 }
 
+const turn = (t: number) => windowed(t, 150, 760, 870, 880);
+const lift = (t: number) => windowed(t, 380, 650, 540, 900);
+
+// Only the free material lags behind. Its root, the underlying gesture
+// and the return to the original drawing stay on the author's clock.
+function swing(pose: Pose, { role, swayDelayMs }: Binding) {
+  const sleeve = role === 'sleeve';
+  if (!swayDelayMs || !pose.timeMs || !pose.swingDrive) return sleeve ? pose.cloth : pose.sway;
+  return sleeve
+    ? pose.swingDrive.lift * follow(pose.timeMs, lift, 16, swayDelayMs)
+    : pose.swingDrive.turn * follow(pose.timeMs, turn, 12, swayDelayMs);
+}
+
 export function sample(m: Motion, ms: number): Pose {
-  const turn = (t: number) => windowed(t, 150, 760, 870, 880);
-  const lift = (t: number) => windowed(t, 380, 650, 540, 900);
   const head = turn(ms);
   // The source expression and the later blink are independent. Setting
   // blink to zero must not expose the hidden eyes at rest.
@@ -348,7 +374,9 @@ export function sample(m: Motion, ms: number): Pose {
   const blink = m.blink * windowed(ms, start, closeMs, m.blinkMs, openMs);
   const open = m.closedAtRest ? windowed(ms, 0, openingMs, duration - 2 * openingMs, openingMs) : 1;
   return {
-    ...(ms > 0 && ms < duration ? { timeMs: ms } : {}),
+    ...(ms > 0 && ms < duration
+      ? { timeMs: ms, swingDrive: { turn: m.drag * m.turn, lift: m.drag * m.arm } }
+      : {}),
     turn: m.turn * head,
     gaze: m.gaze * windowed(ms, 60, 310, 1610, 650),
     blink: m.closedAtRest ? 1 - open * (1 - blink) : blink,
@@ -1046,6 +1074,7 @@ export function poseMesh(
   } = j;
   const [shiftX, shiftY] = upperBodyShift(head, pose);
   const gain = j.gain ?? 1;
+  const lag = swing(pose, j);
   const blink = clamp(pose.blink + (dir > 0 ? correction * pose.turn * pose.blink * (1 - pose.blink) : 0));
   const isEye = ['white', 'eye', 'iris', 'lash', 'light', 'blink'].includes(role);
   const surface = j.eyeSurface ? eyeProjection(j, pose.turn, pose.gaze * (1 - blink)) : undefined;
@@ -1156,19 +1185,19 @@ export function poseMesh(
       const tilt = u * aperture + ((axis - headX) / head.w) * (1 - aperture);
       y += head.h * pose.turn * tiltGain * tilt * 0.018;
       if (role === 'hair')
-        x += pose.sway * (pose.hairFlow ?? 1) * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
+        x += lag * (pose.hairFlow ?? 1) * head.w * 0.19 * gain * ease((y - layer.y) / layer.h);
     }
     if (role !== 'fixed') {
       const upper = isHead || limb ? 1 : ease((j.waistY - y) / Math.max(j.waistY - j.shoulderY, 1));
       x += upper * shiftX;
       y += upper * shiftY;
       if (role === 'skirt')
-        x += pose.sway * (pose.clothFlow ?? 1) * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
+        x += lag * (pose.clothFlow ?? 1) * head.w * 0.11 * gain * ease((y - layer.y) / layer.h);
     }
     if (role === 'sleeve') {
       const base = layer.paintBase;
       const v = base ? (mesh.rest[i + 1] - base.y) / base.h : mesh.uv[i + 1];
-      x += dir * pose.cloth * (pose.clothFlow ?? 1) * gain * (base ?? layer).w * 0.095 * ease(v);
+      x += dir * lag * (pose.clothFlow ?? 1) * gain * (base ?? layer).w * 0.095 * ease(v);
       if (j.seam) {
         const lock = j.seam[i / 2] * (j.attachment ?? 1);
         const originalX = layer.x + mesh.uv[i] * layer.w;

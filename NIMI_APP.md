@@ -16,7 +16,7 @@ Choose **制作动作** and open a VRM 1.0 with eye bones, bone-based LookAt and
 
 Open a take and choose **一起改** to describe your next change. For example, soften the eyes, then change the hair movement while keeping that gaze. **对照试放** plays the current and proposed versions side by side. A useful take can have minor imperfections. The assistant explains visible limits. You decide which changes to keep. You can carry on editing while you wait. Where the edits overlap, your version stays selected until you decide.
 
-During playback, **看变化处** zooms in on a change found in the sampled frames. Both versions play in sync. To add a breeze, tell the assistant which loose hair or scarf ends to move and in which direction. After accepting, select the layer and open **绑定** to change or remove the breeze. You can also adjust closing, holding the eyes closed and reopening independently.
+During playback, **看变化处** zooms in on a change found in the sampled frames. Both versions play in sync. You can ask for a lock of hair, a sleeve or a hem to trail the motion. To restore its timing, select that independently moving layer and set **摆动延后** to 0 under **绑定**. To add a breeze, tell the assistant which loose hair or scarf ends to move and in which direction. After accepting, select the layer and open **绑定** to change or remove the breeze. You can also adjust closing, holding the eyes closed and reopening independently.
 
 Motion edits need only a vision model. Each request shows the media, recent changes and instructions it will send, and the maximum number of calls. Choose additional painting only when needed. Accepted changes and requests stay with the project through undo, redo and reopening. An exported NRIG includes accepted feedback. Use GLB for playback.
 

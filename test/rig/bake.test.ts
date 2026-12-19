@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnimationClip, AnimationMixer, Group, Vector3 } from 'three';
 import { bakePart, bakeSurface, finishTextures } from '../../src/rig/stage';
+import { firstSwingAtKeys } from '../../src/rig/agent/take-comparison';
 import { parseGLB } from '../../src/glb';
 import { rasterize } from '../../src/rig/seam';
 import {
@@ -49,6 +50,36 @@ const clip = { turn: -1, gaze: -1, mouth: 1, blink: 1, blinkMs: 420, arm: 1, dra
 function vertices(part: (typeof parts)[number], ms: number, motion = clip) {
   return poseMesh(part.mesh, part.layer, part.joint, sample(motion, ms), motion.leftCorrection);
 }
+test('a local delay shifts the exported free swing without increasing its amplitude', () => {
+  for (const role of ['hair', 'sleeve'] as const) {
+    const original = parts.find((p) => p.joint.role === role)!;
+    const id = original.layer.id;
+    const report = (delay?: number) => {
+      const part = {
+        ...original,
+        map: original.layer.texture,
+        joint: { ...original.joint, swayDelayMs: delay },
+      };
+      const figure = { parts: [part], page, structure: { ...settings, motion: clip } };
+      const { mesh, track } = bakeSurface(part, figure, 0);
+      const group = new Group();
+      group.add(mesh);
+      const animation = new AnimationClip('Listening', 3.2, [track]);
+      const mixer = new AnimationMixer(group);
+      mixer.clipAction(animation).play();
+      const take = { meshes: [mesh], clip: animation, seek: (s: number) => mixer.setTime(s) };
+      const peak = firstSwingAtKeys(figure, take, id)!;
+      mixer.stopAllAction();
+      return peak;
+    };
+    const base = report();
+    const after = report(160);
+    assert.ok(base.peakPx > 1);
+    assert.ok(Math.abs(after.peakMs - base.peakMs - 160) < 40, JSON.stringify({ role, base, after }));
+    assert.ok(Math.abs(after.peakPx - base.peakPx) < 0.2);
+  }
+});
+
 test('hidden eye and mouth layers have zero height while retaining their horizontal footprint', () => {
   for (const [role, ms] of [
     ['white', 860],
@@ -188,7 +219,7 @@ test('a translucent stroke is visible in the cover without masking a binding gap
   const samples: number[] = [];
   const paint = (i: number) => samples.push(i);
   rasterize({ mesh, xy, image }, area, 2, 2, paint);
-  assert.deepEqual(samples, []);
+  assert.equal(samples.length, 0);
   rasterize({ mesh, xy, image }, area, 2, 2, paint, 1);
   assert.ok(samples.includes(0));
   assert.ok(!samples.includes(3));
