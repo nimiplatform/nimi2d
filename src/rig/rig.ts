@@ -1160,11 +1160,13 @@ export function poseMesh(
   // At the narrowest setting keep the last open shape before the
   // closed stroke appears. Only the blink curve can bring in that ink.
   const natural = j.closed ? (1 - blink) * (1 - ease((blink - 0.8) / 0.2)) : 1 - 0.91 * blink;
-  const opening = natural * (1 - closedStrokeStart * (1 - (pose.openEyes ?? 1)));
+  const openScale = 1 - closedStrokeStart * (1 - (pose.openEyes ?? 1));
+  const opening = natural * openScale;
   const lid = j.closed ? center(j.closed)[1] : eye ? eye.y + 0.66 * eye.h : 0;
   // Narrow around the pupil. Preserve its projected centre and the
   // authored tilt through a turn, including the handoff to the closed lid.
-  const offsetY = isEye && eye ? (center(iris ?? eye)[1] - lid) * (natural - opening) : 0;
+  const irisY = isEye && eye ? center(iris ?? eye)[1] : lid;
+  const offsetY = (irisY - lid) * (natural - opening);
   // Once covered by the closed stroke, return the hidden surface to
   // zero height. A curved surface alone would leave nonzero triangles.
   // Correcting a single eye must not extend the authored closed interval.
@@ -1192,6 +1194,7 @@ export function poseMesh(
     let aperture = 1;
     let axis = headX;
     if (isEye && eye) {
+      let reveal = 0;
       // Move the pupil inside a shared eye-space warp, fixing the canthi.
       if (white && iris && (role === 'white' || role === 'lash')) {
         if (pose.centerGaze && j.pupil && i >= j.pupil.start) {
@@ -1199,16 +1202,28 @@ export function poseMesh(
           x += j.pupil.travel[k] * pose.centerGaze;
           y += j.pupil.travel[k + 1] * pose.centerGaze;
         }
-        if (pose.gazeY && j.verticalReach) {
+        if (j.verticalReach && (pose.gazeY || blink)) {
           const t = pose.centerGaze ?? 0;
-          y += pose.gazeY * ((1 - t) * j.verticalReach[i] + t * j.verticalReach[i + 1]);
+          const reach = (1 - t) * j.verticalReach[i] + t * j.verticalReach[i + 1];
+          const gazeY = pose.gazeY ?? 0;
+          if (gazeY) y += gazeY * reach;
+          // Let the lid pass over the iris and glints. Keep the centre
+          // near its open pose, tapering to zero at the moving edges.
+          // A sliding insert can meet a steep edge on a local turn.
+          // Reserve its travel for both authored gaze and projection.
+          const side = j.pupil ? Math.abs(pose.yaw ?? 0) + Math.abs(pose.gaze) : 0;
+          const room = reach * opening * Math.max(0, 1 - Math.abs(gazeY) - side);
+          if (j.closed && room > 0 && natural < 1) {
+            const delta = (irisY - lid + (y - irisY) * openScale) * (1 - natural);
+            reveal = delta * room / Math.hypot(delta, room);
+          }
         }
         const u = clamp((x - white.x) / white.w);
         x += pose.gaze * travel * 4 * u * (1 - u);
       }
       const scale = role === 'blink' ? stroke : opening;
       y = lid + (y - lid) * scale;
-      if (role !== 'blink') y += offsetY;
+      if (role !== 'blink') y += offsetY + reveal;
       aperture = role === 'blink' ? stroke : natural;
       if (role === 'blink' && stroke && opening) {
         // During overlap, both painted lines share the upper lash's path

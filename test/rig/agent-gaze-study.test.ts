@@ -119,6 +119,29 @@ test('pupils against either corner slide with the glint, without bending the bac
       assert.equal(held[i + 1], first[i + 1]);
     }
     assert.equal(new Set(at(900).filter((_, i) => i % 2 === 1)).size, 1);
+    const halfway = { ...sample(motion, 1460), blink: 0.5 };
+    for (const centerGaze of [0, 0.5, 1]) {
+      const draw = (gazeY: number) =>
+        poseMesh(eye.mesh, layer, eye.joint, { ...halfway, centerGaze, gazeY }, 0);
+      const middle = draw(0);
+      const compressed = poseMesh(eye.mesh, layer, { ...eye.joint, verticalReach: undefined },
+        { ...halfway, centerGaze }, 0);
+      assert.deepEqual(middle.subarray(0, mesh.rest.length), compressed.subarray(0, mesh.rest.length));
+      const down = draw(1);
+      for (let i = mesh.rest.length; i < middle.length; i += 2) {
+        assert.equal(middle[i], compressed[i]);
+        assert.ok(down[i + 1] >= middle[i + 1]);
+        if (i > mesh.rest.length && middle[i - 2] === middle[i]) assert.ok(middle[i + 1] > middle[i - 1]);
+      }
+      assert.notDeepEqual(middle, compressed);
+    }
+    // Strong lateral projection plus gaze consumes the available travel.
+    // Preserve that corner rather than crowding it when the eye closes.
+    const side = { ...halfway, centerGaze: 1, yaw: -0.8, gaze: 0.7 };
+    assert.deepEqual(
+      poseMesh(eye.mesh, layer, eye.joint, side, 0),
+      poseMesh(eye.mesh, layer, { ...eye.joint, verticalReach: undefined }, side, 0),
+    );
     const { measurements, studies } = gazeSamples(figure);
     assert.equal(measurements.eyes.length, 1);
     const [{ visiblePx2, deltaPx }] = measurements.eyes;
@@ -153,6 +176,33 @@ test('a vertical look moves a centered iris inside both lids and closes on the s
         assert.equal(held[i + 1], base[i + 1]);
       else assert.ok((held[i + 1] - base[i + 1]) * gazeY > 0);
       assert.ok(held[i + 1] >= layer.y && held[i + 1] <= layer.y + layer.h);
+    }
+  }
+});
+
+test('a closing lid crops the pupil before flattening it and protects the authored aperture', () => {
+  const { mesh, layer, joint } = portrait({}).parts[1];
+  const reach = verticalReach({ mesh, layer, joint, map: layer.texture });
+  const draw = (blink: number, openEyes: number, gazeY: number, track = true) =>
+    poseMesh(mesh, layer, { ...joint, verticalReach: track ? reach : undefined },
+      { ...sample({ ...defaultMotion, turn: 0, gaze: 0, arm: 0 }, 1460), blink, openEyes, gazeY }, 0);
+  // The top and bottom of the white stay on the lid path. The two
+  // interior rows around the pupil retain more of their original height.
+  const rows = (xy: Float32Array) => mesh.rest
+    .flatMap((x, i) => i % 2 === 0 && x === 132 ? [xy[i + 1]] : [])
+    .sort((a, b) => a - b);
+  for (const openEyes of [0, 0.5, 1]) {
+    for (const blink of [0, 1])
+      assert.deepEqual(draw(blink, openEyes, 0), draw(blink, openEyes, 0, false));
+    const old = rows(draw(0.5, openEyes, 0, false));
+    const current = rows(draw(0.5, openEyes, 0));
+    assert.equal(current[0], old[0]);
+    assert.equal(current.at(-1), old.at(-1));
+    assert.ok(current[4] - current[2] > old[4] - old[2]);
+    for (const gaze of [-1, -0.4, 0, 0.4, 1]) {
+      const xy = draw(0.5, openEyes, gaze);
+      const prev = draw(0.5, openEyes, Math.max(-1, gaze - 0.01));
+      for (let i = 1; i < xy.length; i += 2) assert.ok(xy[i] >= prev[i]);
     }
   }
 });
