@@ -1,6 +1,6 @@
 import { canvas, pixels, tint } from '../artwork';
 import { lensPaint } from '../iris-motion';
-import { blinkReviewTime, duration, mouthPeakMs, openingMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, type Pose, type Motion } from '../rig';
+import { blinkReviewTime, duration, mouthPeakMs, openingMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, supportsSway, type Pose, type Motion } from '../rig';
 import { pixelDifferences } from './take-comparison';
 import { referenceWindow } from './playback';
 import { Stage, type Figure } from '../stage';
@@ -14,6 +14,34 @@ import type { Active } from '../project';
 type Part = Figure['parts'][number];
 type Focus = 'all' | 'face' | 'chest';
 type LayerInfo = { id: string; name: string; role: string; bounds: [number, number, number, number] };
+
+// Give the director a chance to act before the final export. Compare the
+// same pose with and without free movement, excluding the body translation.
+// The delivery check still measures the actual GLB at its own key times.
+export function draftSwing(figure: Figure) {
+  const { motion } = figure.structure;
+  const times = Array.from({ length: 16 }, (_, i) => (i + 1) * duration / 32);
+  const frames = times.map(ms => sample(motion, ms));
+  return figure.parts.flatMap(({ mesh, joint, layer }) => {
+    if (!supportsSway(joint)) return [];
+    const channel = joint.role === 'hair' ? 'hairFlow' : 'clothFlow';
+    let peakPx = 0, peakMs = 0;
+    const vertices = new Set(mesh.triangles);
+    for (const [i, pose] of frames.entries()) {
+      const active = poseMesh(mesh, layer, joint, pose, motion.leftCorrection);
+      const still = poseMesh(mesh, layer, joint, { ...pose, [channel]: 0 }, motion.leftCorrection);
+      for (const v of vertices) {
+        const k = 2 * v;
+        const distance = Math.hypot(active[k] - still[k], active[k + 1] - still[k + 1]);
+        if (distance > peakPx) {
+          peakPx = distance;
+          peakMs = times[i];
+        }
+      }
+    }
+    return [{ id: layer.id, peakPx: +peakPx.toFixed(3), peakMs }];
+  });
+}
 
 // A name or a non-zero motion parameter doesn't prove the control still
 // reaches the mesh. In particular a rigid attachment can bypass the limb.

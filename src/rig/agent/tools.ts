@@ -48,6 +48,7 @@ import {
   filmstrip,
   inspectLayers,
   armResponse,
+  draftSwing,
   playback,
   motionDetails,
   reviewMotion,
@@ -340,7 +341,7 @@ export function motionGuidance(job: Production, reviewed: boolean) {
   return 'Check the author request, make necessary edits then call check_face.';
 }
 
-export function plots(figure: Active['figure']) {
+export function plots(figure: Active['figure'], includeDraft = true) {
   const parts = inspectLayers(figure);
   const unbound = parts
     .filter((p) => {
@@ -402,6 +403,7 @@ export function plots(figure: Active['figure']) {
     articulatedJaw: !!figure.structure.jaw.size,
     matchedLipPaint: !!figure.matchedLips,
     armControlTravelPx: armResponse(figure),
+    draftSwing: includeDraft ? draftSwing(figure) : undefined,
   };
 }
 
@@ -548,7 +550,7 @@ export function productionTools(
       text: {
         take: candidate!.number,
         fitted: candidate!.fitted,
-        ...plots(work.figure),
+        ...plots(work.figure, !delivery),
         mouthTrial: review?.mouthTrial,
         ...checks,
         delivery: delivery?.measurements,
@@ -1713,7 +1715,7 @@ export function productionTools(
         num({
           minimum: 0,
           maximum: 1.5,
-          description: 'Swing amplitude of all sleeves and skirts. Default 1.',
+          description: 'Scales existing skirt and sleeve swing. With arm=0 a sleeve needs adjust_parts.sleeveFollow to move independently. Check draftSwing before polishing. Default 1.',
         }),
       ),
       mouth: opt(unit),

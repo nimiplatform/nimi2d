@@ -1,9 +1,32 @@
 import { pixels } from './artwork';
-import { gridStep, surfaceAnchor, type Point } from './rig';
+import { gridStep, surfaceAnchor, type Operation, type Point } from './rig';
 import { rasterize } from './seam';
 import type { Figure } from './stage';
 
 type Part = Figure['parts'][number];
+
+// With the arms at rest, clothFlow on its own can multiply zero.
+// A common control must never flatten separately authored sleeve weights.
+export function turnSleeves(figure: Figure) {
+  if (figure.structure.motion.arm) return;
+  const ids = figure.parts
+    .filter(p => p.joint.role === 'sleeve' && canFollowTurn(figure, p.layer.id))
+    .map(p => p.layer.id);
+  if (!ids.length) return;
+  const controls = ids.map(id => figure.structure.bindings.get(id)!);
+  const strength = controls[0].sleeveFollow ?? 0;
+  if (controls.some(b => (b.sleeveFollow ?? 0) !== strength)) return;
+  return {
+    ids,
+    strength,
+    change: (next: number) => controls.map((binding, i): Operation => {
+      const settings = { ...binding };
+      if (next) settings.sleeveFollow = next;
+      else delete settings.sleeveFollow;
+      return { kind: 'bind', layer: ids[i], settings };
+    }),
+  };
+}
 
 export function canFollowTurn({ parts, structure, page }: Pick<Figure, 'parts' | 'structure' | 'page'>, id: string) {
   const p = parts.find((p) => p.layer.id === id);

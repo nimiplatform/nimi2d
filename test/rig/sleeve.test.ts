@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { edit, matchBasis, pack, start, unpack } from '../../src/rig/document';
 import { defaultMotion, poseMesh, sample, structure, type Edit, type Page } from '../../src/rig/rig';
 import { rasterize } from '../../src/rig/seam';
-import { canFollowTurn } from '../../src/rig/sleeve';
+import { canFollowTurn, turnSleeves } from '../../src/rig/sleeve';
+import { draftSwing } from '../../src/rig/agent/frames';
 import { buildFigure, exportGLB, type Figure } from '../../src/rig/stage';
 
 function portrait(mirror = false, narrow = false) {
@@ -72,6 +73,46 @@ test('turning with still hands engages only loose fabric and preserves the full 
     assert.ok(lag(after, 562) > 2);
     assert.ok(Math.abs(lag(delayed, 742) - lag(after, 562)) < 0.001);
     assert.ok(lag(delayed, 562) < lag(after, 562));
+  }
+});
+
+test('a common turn adjustment preserves separate timings and yields to authored differences', () => {
+  const page = portrait();
+  const start: Edit[] = [local(0, 150)];
+  const control = turnSleeves(read(page, start))!;
+  assert.deepEqual(control.ids, ['p2', 'p4']);
+  const change: Edit = { kind: 'group', changes: control.change(0.75) };
+  const next = read(page, [...start, change]);
+  assert.equal(turnSleeves(next)?.strength, 0.75);
+  assert.equal(next.structure.bindings.get('p2')?.swayDelayMs, 150);
+  assert.equal(next.structure.bindings.get('p4')?.swayDelayMs, undefined);
+  assert.equal(turnSleeves(read(page, [change, local(0.4)])), undefined);
+  assert.equal(turnSleeves(read(page, [{ kind: 'motion', motion: { ...motion, arm: 1 } }])), undefined);
+  assert.equal(turnSleeves(read(page, [{ kind: 'motion', motion: { ...motion, drag: 0 } }])), undefined);
+  const cleared = read(page, [...start, change, ...turnSleeves(next)!.change(0)]);
+  assert.equal(cleared.structure.bindings.get('p2')?.sleeveFollow, undefined);
+  assert.deepEqual(at(cleared, 700), at(read(page, start), 700));
+});
+
+test('the director sees free sleeve movement separately from a moving torso before delivery', () => {
+  for (const mirror of [false, true]) {
+    const page = portrait(mirror);
+    const high = { ...motion, clothFlow: 1.5 };
+    const turn: Edit = { kind: 'motion', motion: high };
+    const still = read(page, [turn]);
+    assert.notDeepEqual(at(still, 0), at(still, 700));
+    assert.deepEqual(draftSwing(still).map(p => p.peakPx), [0, 0]);
+    const moving = read(page, [turn, local(0.8, 150)]);
+    const [swing, other] = draftSwing(moving);
+    assert.equal(swing.id, 'p2');
+    assert.equal(other.peakPx, 0);
+    assert.ok(swing.peakPx > 2);
+    const a = at(still, swing.peakMs), b = at(moving, swing.peakMs);
+    const actual = Math.max(...moving.parts[2].mesh.triangles.map(i =>
+      Math.hypot(b[2 * i] - a[2 * i], b[2 * i + 1] - a[2 * i + 1])));
+    assert.ok(Math.abs(actual - swing.peakPx) < 0.001);
+    const quiet = read(page, [local(0.8, 150), { kind: 'motion', motion: { ...high, drag: 0 } }]);
+    assert.deepEqual(draftSwing(quiet).map(p => p.peakPx), [0, 0]);
   }
 });
 

@@ -9,7 +9,7 @@ import { edit, importProject, pack, portable, start, unpack, withoutReview } fro
 import { keepReference, readIllustration, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { hasIdle, idleDuration, idlePose } from './idle';
-import { canFollowTurn } from './sleeve';
+import { canFollowTurn, turnSleeves } from './sleeve';
 import { compareLayers, makeRedraw, readRedraws, suggestedLayer } from './redraw';
 import {
   hasSurface,
@@ -57,7 +57,7 @@ import {
 import { settleDrawingFailure } from './agent/artwork';
 import { choices, previousSelection, produce, type Choices } from './agent/run';
 import { portraitPreview } from './agent/eye-art';
-import { reviewMotion } from './agent/frames';
+import { draftSwing, reviewMotion } from './agent/frames';
 import { takeChecks, tryDelivery } from './agent/assessment';
 import { edgeLayerLimit, inspectFringe, previewFringe } from './agent/fringe';
 import { inspectOpenings, recoverOpenings } from './agent/openings';
@@ -1716,6 +1716,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         heading.textContent = '身体与跟随';
         panel.append(heading);
       }
+      const sleeves = key === 'clothFlow' ? turnSleeves(current.figure) : undefined;
+      if (key === 'clothFlow') {
+        const follow = slider(panel, '衣袖随转身', sleeves?.strength ?? 0, 0, 1, 0.05, (n) => {
+          if (!current || !sleeves || !commit({ kind: 'group', changes: sleeves.change(n) })) return;
+          const peak = draftSwing(current.figure)
+            .filter(s => sleeves.ids.includes(s.id))
+            .sort((a, b) => b.peakPx - a.peakPx)[0];
+          if (peak?.peakPx) offerFrame('衣袖摆动', peak.peakMs);
+        });
+        follow.parentElement!.hidden = !sleeves;
+      }
       const control = slider(
         panel,
         label,
@@ -1769,6 +1780,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         const shown = key === 'hairFlow' ? ['hair'] : ['sleeve', 'skirt'];
         control.parentElement!.hidden = !current.figure.parts.some((p) => shown.includes(p.joint.role));
       }
+      if (sleeves && !sleeves.strength && !current.figure.parts.some(p => p.joint.role === 'skirt'))
+        control.parentElement!.hidden = true;
       if (key === 'mouth') {
         let cadence = panel.querySelector<HTMLSelectElement>('[aria-label="张口节奏"]');
         if (!cadence) {
