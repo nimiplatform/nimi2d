@@ -1,0 +1,8 @@
+# Local plans, private samples, diagnostics and disposable experiments.
+/.nimi/local/
+
+# Dependencies and generated files
+node_modules/
+dist/
+.vite/
+.DS_Store
