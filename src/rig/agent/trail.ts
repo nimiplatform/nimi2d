@@ -14,6 +14,7 @@ export type TrailSite = Pick<Exposure, 'base' | 'ms' | 'bounds' | 'restBounds'> 
   origins: Uint32Array;
   writable: Uint32Array;
   figure: Figure;
+  readonly requiresOutline: boolean;
 };
 
 // Only the original pixel grid can identify both sides of the same
@@ -40,8 +41,7 @@ function aligned(work: Active, part: Part) {
 }
 
 export function canRepairTrail(work: Active, layerId: string) {
-  if (!work.doc.generated || work.doc.kind !== 'psd' || !work.figure.structure.redraws.has(layerId))
-    return false;
+  if (!work.doc.generated || work.doc.kind !== 'psd') return false;
   const p = work.figure.parts.find((p) => p.layer.id === layerId);
   return !!p && aligned(work, p);
 }
@@ -50,12 +50,7 @@ export function inspectTrails(work: Active, layerId?: string) {
   const sites: TrailSite[] = [];
   const revealed = inspectExposure(work, (area, origins, writable) => {
     const { base, covers, ms, bounds, restBounds } = area;
-    if (
-      (layerId && base !== layerId) ||
-      !writable.length ||
-      writable.length === origins.length ||
-      !canRepairTrail(work, base)
-    )
+    if ((layerId && base !== layerId) || writable.length === origins.length || !canRepairTrail(work, base))
       return;
     const layer = work.figure.parts.find((p) => p.layer.id === base)!.layer;
     const current = pixels(layer.texture).data;
@@ -69,31 +64,34 @@ export function inspectTrails(work: Active, layerId?: string) {
         [0, 1, 2].some((c) => current[4 * i + c] !== initial[4 * i + c])
       );
     });
-    if (!changed.length) return;
+    // Eyelid and mouth layers use their own aperture and ink ownership.
+    const surfaceOnly = covers.every((id) => {
+      const part = work.figure.parts.find((p) => p.layer.id === id);
+      return part && hasSurface(part.joint.role);
+    });
     for (const cover of covers) {
       const top = work.figure.parts.find((p) => p.layer.id === cover);
       if (!top || !aligned(work, top)) continue;
       const alpha = pixels(top.map).data;
-      if (
-        !changed.some(
-          (p) => alpha[4 * offset(top.layer, p % work.page.w, Math.floor(p / work.page.w)) + 3] === 255,
-        )
-      )
-        continue;
+      const painted = changed.some(
+        (p) => alpha[4 * offset(top.layer, p % work.page.w, Math.floor(p / work.page.w)) + 3] === 255,
+      );
+      if (!painted && !surfaceOnly) continue;
       const site = { base, cover, ms, bounds, restBounds, origins, writable, figure: work.figure };
-      sites.push(site);
-      // Offer only edits which can still change this particular reveal.
-      if (!layerId) {
-        for (const carry of [false, true]) {
-          try {
-            trailPaint(work, site, carry);
-            if (carry) (area.outlineTo ??= []).push(cover);
-            else (area.repairedUnder ??= []).push(cover);
-          } catch (error) {
-            if (!(error instanceof NoTrail)) throw error;
-          }
+      const available = (carry: boolean) => {
+        try {
+          trailPaint(work, site, carry);
+          return true;
+        } catch (error) {
+          if (error instanceof NoTrail) return false;
+          throw error;
         }
-      }
+      };
+      const fill = painted && available(false);
+      const move = available(true);
+      if (fill) (area.repairedUnder ??= []).push(cover);
+      if (move) (area.outlineTo ??= []).push(cover);
+      if (fill || move) sites.push({ ...site, requiresOutline: !fill });
     }
   });
   return { sites, revealed };
@@ -112,7 +110,13 @@ const offset = (l: Layer, x: number, y: number) =>
   x < l.x || y < l.y || x >= l.x + l.w || y >= l.y + l.h ? -1 : (y - l.y) * l.w + x - l.x;
 const light = (data: Uint8ClampedArray, i: number) => data[4 * i] + 2 * data[4 * i + 1] + data[4 * i + 2];
 
-export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean) {
+function connected(stroke: ReadonlyMap<number, unknown>, j: number, w: number) {
+  return [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1].some(
+    d => Math.abs(((j + d) % w) - (j % w)) <= 1 && stroke.has(j + d),
+  );
+}
+
+export function trailPaint(work: Active, site: Omit<TrailSite, 'requiresOutline'>, carryOutline: boolean) {
   if (site.figure !== work.figure) throw new Error('画面已改变，请重新查看残影。');
   const {
     parts,
@@ -189,7 +193,66 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
     distance[i] = 0;
     queue[end++] = i;
   }
-  if (!end) throw new NoTrail('这处还没有可延伸的补色。请先补画遮挡物下面的图层。');
+  if (!end) {
+    // Before any underpainting, the cut may have extended a dark contour
+    // under its neighbour. Only an explicit two-layer move can preserve
+    // that original stroke. Never treat a newly drawn layer as a donor.
+    if (!carryOutline) throw new NoTrail('此处没有补色，可以试试「让轮廓跟随前景」。');
+    const layers = work.original.page.layers;
+    const first = layers.findIndex((l) => l.id === base.id);
+    if (!work.doc.generated || work.doc.kind !== 'psd' || first < 0 ||
+        layers.findIndex((l) => l.id === front.id) <= first)
+      throw new NoTrail('请选择原始分层中已有的下层和前景。');
+    const frontInk = new Uint32Array(top.data.buffer);
+    const surface = new Uint32Array(other.buffer);
+    const pigment = new Uint32Array(data.buffer);
+    const prior = new Uint32Array(saved.buffer);
+    const copies = new Map<number, { target: number; donor: number; edge: number }>();
+    const unalteredBank = (u: number, v: number) => {
+      const t = offset(front, u, v), i = offset(base, u, v);
+      return valid(i) && originalPaint(i) && (t < 0 || (!top.data[4 * t + 3] && !other[4 * t + 3]));
+    };
+    const difference = (r: number, s: number) =>
+      Math.max(...[0, 1, 2].map(c => Math.abs(saved[4 * r + c] - saved[4 * s + c])));
+    const exposed = new Set(site.origins);
+    for (const p of site.origins) {
+      const [x, y] = coords(p), i = offset(base, x, y), a = offset(front, x, y);
+      if (!valid(i) || !originalPaint(i) || !opaque(x, y) || frontInk[a] !== surface[a]) continue;
+      for (const [dx, dy] of adjacent) {
+        const u = x + dx, v = y + dy, j = offset(base, u, v), target = offset(front, u, v);
+        if (!unalteredBank(u, v) || prior[j] !== prior[i]) continue;
+        // A centre sample on an outside triangle does not prove the
+        // full texel is covered in a multisampled neutral render.
+        if (![-1, 0, 1].every(row => [-1, 0, 1].every(col => drawable[offset(front, u + col, v + row)])))
+          continue;
+        // Compare the change across the original two-texel sampling
+        // band with the next two texels on that same exposed surface.
+        if (![1, 2, 3, 4].every(k => unalteredBank(u + dx * k, v + dy * k))) continue;
+        const step = j - i, donor = j + 2 * step;
+        if (light(saved, j) >= light(saved, donor) || light(saved, j) > light(saved, j + step)) continue;
+        const variation = difference(donor, donor + step) + difference(donor + step, donor + 2 * step);
+        if (variation >= difference(j, donor)) continue;
+        copies.set(j, { target, donor, edge: i });
+      }
+    }
+    let moved = false;
+    for (const [j, { target, donor, edge }] of copies) {
+      if (!connected(copies, j, w)) continue;
+      frontInk[target] = prior[j];
+      pigment[j] = pigment[edge] = prior[donor];
+      // The cut's second copied texel can remain visible behind the
+      // moved stroke. Only follow the identical copy on this same reveal.
+      const deep = 2 * edge - j;
+      const x = base.x + deep % w, y = base.y + Math.floor(deep / w);
+      const t = offset(front, x, y);
+      if (Math.abs(deep % w - edge % w) <= 1 && valid(deep) && originalPaint(deep) &&
+        prior[deep] === prior[j] && opaque(x, y) && frontInk[t] === surface[t] && exposed.has(y * work.page.w + x))
+        pigment[deep] = prior[donor];
+      moved = true;
+    }
+    if (!moved) throw new NoTrail('没有能随前景移动的独立轮廓线。');
+    return [{ layer: base, image: ink }, { layer: front, image: top }];
+  }
   const transfer = new Map<number, number>();
   for (const p of site.origins) {
     const [x, y] = coords(p),
@@ -231,10 +294,7 @@ export function trailPaint(work: Active, site: TrailSite, carryOutline: boolean)
   }
   for (const j of transfer.keys()) {
     // A lone dark fabric dot next to the edge is not an outline.
-    const connected = [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1].some(
-      (d) => Math.abs(((j + d) % w) - (j % w)) <= 1 && transfer.has(j + d),
-    );
-    if (connected) flags[j] = untouched;
+    if (connected(transfer, j, w)) flags[j] = untouched;
   }
   // Reach an already repaired rim from this very patch before
   // expanding onto untouched pixels. A detached edit is never a donor.

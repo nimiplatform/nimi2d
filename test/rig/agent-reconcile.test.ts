@@ -512,13 +512,14 @@ test('a tint applies once over an existing mask and cannot miss its selection or
 test('a later tint only splits its own edge decision, while a shared gap stays together', async (t) => {
   tintCanvas(t);
   const base = await drawing();
-  const cleanup = (kind: 'edge' | 'paper') => {
+  const cleanup = (kind: 'edge' | 'paper' | 'outline') => {
     const textures = new Map<string, HTMLCanvasElement>();
     const changes = page.layers.slice(1, 4).map((item, i): Redraw => {
       const digest = String(i + 1).repeat(64);
       textures.set(digest, item.texture);
       return {
-        kind: 'redraw', cleanup: kind, layer: item.id, sourceName: item.name,
+        kind: 'redraw', layer: item.id, sourceName: item.name,
+        ...(kind === 'outline' ? (i === 1 ? { outlineFrom: 'p1' } : {}) : { cleanup: kind }),
         generated: true, settings: base.figure.structure.bindings.get(item.id)!,
         png: 'AQID', digest, bounds: [item.x, item.y, item.w, item.h], keepShade: true,
       };
@@ -538,6 +539,13 @@ test('a later tint only splits its own edge decision, while a shared gap stays t
   assert.equal(gap.length, 1);
   assert.equal(gap[0].proposed, '清理底色');
   assert.equal(gap[0].conflict, true);
+  const move = cleanup('outline');
+  const [transfer] = propose(base, move, base).choices;
+  assert.ok(transfer.rebind && !transfer.conflict);
+  assert.match(transfer.proposed, /轮廓随「右臂」移动/);
+  const reviewed = propose(base, move, latest).choices;
+  assert.equal(reviewed.length, 1);
+  assert.ok(reviewed[0].rebind && reviewed[0].conflict);
 });
 
 test('review a new support with its hand and cuff, independently of the original back layer', async (t) => {

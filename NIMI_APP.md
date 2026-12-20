@@ -22,7 +22,7 @@ In **一起改**, click the character to pause. Try “He looks a little stiff. 
 
 Choose **试做一版** to review usage before confirming. If you paused in the idle loop, the assistant can see that frame. The assistant sees the current work, recent edits and your request. It may receive the reference, original brief, initial review and related conversation. Motion-only requests use the vision model. Tick **必要时补画一处遮挡** to allow one image repair.
 
-Keep editing while you wait. Compare versions in **对照试放** and zoom in with **看变化处**. Select changes and choose **采用修改**, or keep your current version and continue the conversation. Conflicts default to your edits. You can undo or redo an accepted change.
+Keep editing while you wait. Compare versions in **对照试放** and zoom in with **看变化处**. Select changes and choose **采用修改**, or keep your current version and continue the conversation. Conflicts default to your edits. You can undo or redo an accepted change. If a moving hand leaves a second outline, ask for a repair while you watch it. Moving a line onto the foreground changes two layers together. Use **先看效果** to compare them before choosing.
 
 ## Start with layers
 

@@ -781,6 +781,32 @@ test('observations stay available after an informed verdict, but cannot decide i
   assert.deepEqual(submits, []);
 });
 
+test('a proposed transfer of an original contour needs review only while present in a first draft', async () => {
+  const { job, reopen } = await session();
+  const seed = await candidate();
+  const transfer = edit(seed.doc, {
+    kind: 'group',
+    changes: seed.page.layers.map(({ id, name, x, y, w, h }, i) => ({
+      kind: 'redraw', layer: id, sourceName: name, generated: true,
+      bounds: [x, y, w, h], png: 'AQID', digest: 'a'.repeat(64),
+      settings: seed.figure.structure.bindings.get(id)!, keepShade: true,
+      ...(i === 1 && { outlineFrom: 'p0' }),
+    })),
+  });
+  const checks = { blockers: [], observations: ['近看有一丝浅边'] };
+  for (const [doc, expected] of [[transfer, 'review'], [edit(transfer, 'undo'), 'ready']] as const) {
+    await job.checkpoint({ ...seed, doc }, true);
+    await job.checkDelivery(job.current.candidate!, { blinkHoldMs: 120 });
+    assert.equal(await job.finish('ready', '已核对。', checks), expected);
+    const restored = await reopen();
+    assert.equal(restored.readyIssues().some(s => s.includes('轮廓')), expected === 'review');
+  }
+  await job.checkpoint({ ...seed, doc: transfer }, true, {
+    editing: { stageReference: false, project: transfer.id, at: 0 },
+  });
+  assert.ok(!job.readyIssues().some(s => s.includes('轮廓')));
+});
+
 test('a model verdict cannot waive a missing, wrong or stale blink measurement', async () => {
   const { job, reopen } = await session();
   const work = await candidate();

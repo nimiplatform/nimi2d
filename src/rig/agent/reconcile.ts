@@ -468,10 +468,12 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
     )
       continue;
     const redraw = ops.filter((op) => op.kind === 'redraw');
+    const transfers = redraw.filter(op => op.outlineFrom);
     const cleanup = redraw.length && redraw.every(op => op.cleanup === redraw[0].cleanup && !op.insert)
       ? redraw[0].cleanup
       : undefined;
-    const paintTitle = cleanup === 'edge' ? '淡化亮边' : cleanup === 'paper' ? '清理底色' : '重绘';
+    const paintTitle = transfers.length ? '轮廓随「' + [...new Set(transfers.map(op => name(op.layer)))].join('、') + '」移动'
+      : cleanup === 'edge' ? '淡化亮边' : cleanup === 'paper' ? '清理底色' : '重绘';
     const shade = ops.some((op) => op.kind === 'shade');
     const title = [redraw.length ? paintTitle : '', shade ? '调色' : '', stacked.length ? '画序' : '']
       .filter(Boolean)
@@ -495,7 +497,7 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       drivers.some(changedLayer) ||
       anchors.some((id) => a.order[0] === id && c.order[0] !== id) ||
       added.some((id) => armChanged(b.bindings.get(id)!));
-    let label = ids.map(name).join('、') + (cleanup ? '' : ' · ' + title);
+    let label = ids.map(name).join('、') + (cleanup || transfers.length ? '' : ' · ' + title);
     if (cleanup && ids.length > 2) {
       const regions = [...new Set(ids.map(id => roles[b.bindings.get(id)!.role]))];
       label = (regions.length > 3 ? regions.slice(0, 3).join('、') + '等' : regions.join('、')) +
@@ -518,10 +520,11 @@ function plan(base: Active, proposed: Active, current: Active, selected: Readonl
       take({
         id: 'art.' + ids.join('.'),
         ...(cleanup === 'edge' && { edgeIds: ids }),
+        ...(transfers.length > 0 && { rebind: true as const }),
         label,
         before: '修改前',
         current: changed ? '已有其他修改' : '保持原样',
-        proposed: added.length ? '增加 ' + added.length + ' 层' : cleanup ? title : '采用' + title,
+        proposed: transfers.length || cleanup ? title : added.length ? '增加 ' + added.length + ' 层' : '采用' + title,
         conflict: changed,
         ...(blocked && { blocked }),
       })

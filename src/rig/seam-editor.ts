@@ -81,7 +81,7 @@ export async function chooseTrail(
     const base = '「' + layerName(layer.name) + '」',
       front = '「' + coverNames[choices.selectedIndex] + '」';
     at('Hint').textContent = carry.checked
-      ? '将同时修改' + base + '和' + front + '。缩放时边缘可能略有变化。'
+      ? '轮廓将从' + base + '移到' + front + '，同时修改这两层。缩放时边缘可能略有变化。'
       : '只修补' + base + '上被' + front + '遮住的部分。';
     apply.textContent = carry.checked ? '采用两层修补' : '采用修补';
     apply.disabled = true;
@@ -110,8 +110,10 @@ export async function chooseTrail(
     }
   }
   function select() {
-    carry.checked = false;
-    time.valueAsNumber = sites[choices.selectedIndex].ms;
+    const site = sites[choices.selectedIndex];
+    carry.checked = site.requiresOutline;
+    carry.disabled = site.requiresOutline;
+    time.valueAsNumber = site.ms;
     void preview();
   }
   try {

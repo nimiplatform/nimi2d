@@ -14,6 +14,7 @@ export async function compareTakes(
   proposed: Active,
   closeUp: boolean,
   position: Playhead,
+  previewOnly: boolean,
 ) {
   const container = dialog.querySelector<HTMLElement>('#rig-duetFrames')!;
   const play = dialog.querySelector<HTMLButtonElement>('#rig-duetPlay')!;
@@ -21,6 +22,7 @@ export async function compareTakes(
   const clock = dialog.querySelector<HTMLElement>('#rig-duetClock')!;
   const swap = dialog.querySelector<HTMLButtonElement>('#rig-duetSwap')!;
   const idle = dialog.querySelector<HTMLButtonElement>('#rig-duetIdle')!;
+  const accept = dialog.querySelector<HTMLButtonElement>('button[value="keep"]')!;
   const focus = dialog.querySelectorAll<HTMLButtonElement>('[data-focus]');
   const stages: Stage[] = [];
   let prior: Stage['view'][] | undefined;
@@ -153,6 +155,8 @@ export async function compareTakes(
       };
     }
     dialog.returnValue = '';
+    accept.hidden = accept.disabled = previewOnly;
+    dialog.querySelector('#rig-duetTitle')!.textContent = previewOnly ? '先看效果' : '对照试放';
     mode();
     idle.onclick = () => {
       const running = !!frame;
@@ -178,7 +182,7 @@ export async function compareTakes(
     dialog.showModal();
     if (position.idleAt === undefined && !matchMedia('(prefers-reduced-motion: reduce)').matches) toggle();
     await new Promise<void>((done) => dialog.addEventListener('close', () => done(), { once: true }));
-    return dialog.returnValue === 'keep';
+    return !previewOnly && dialog.returnValue === 'keep';
   } finally {
     generation++;
     pause();

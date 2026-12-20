@@ -378,3 +378,82 @@ test('the largest distinct reveals take precedence over repeated small ones', as
     ['p8', 'p7', 'p6', 'p5', 'p4', 'p3'],
   );
 });
+
+async function automaticSeam(
+  mode?: 'thin' | 'glint' | 'edited' | 'faded' | 'dot' | 'third' | 'mixed' | 'blocked' | 'tint',
+) {
+  const page = (current: boolean) => {
+    const base = sheet('p0', 0, 0, 80, 80);
+    const upper = sheet('p1', 18, 12, 34, 56);
+    for (const layer of [base, upper]) {
+      const image = layer.texture.getContext('2d')!.getImageData(0, 0, layer.w, layer.h);
+      for (let i = 0; i < layer.w * layer.h; i++) {
+        const x = layer.x + i % layer.w;
+        const y = layer.y + Math.floor(i / layer.w);
+        const ridge = 27 <= x && x <= (mode === 'thin' ? 27 : 29) && (mode !== 'dot' || y === 40);
+        const stroke = mode === 'glint' ? 250 : 18;
+        if (layer === base) {
+          image.data.fill(ridge ? stroke : 74, 4 * i, 4 * i + 3);
+          if (current && mode === 'edited' && x === 27) image.data[i * 4] = 17;
+          if (current && mode === 'tint' && x === 25) image.data[i * 4] = 73;
+        } else if (x < 28) image.data.fill(0, 4 * i, 4 * i + 4);
+        else if (mode === 'faded' && x === 28) image.data[i * 4 + 3] = 254;
+        else if (mode === 'mixed' && current && x === 28) image.data[i * 4] = 70;
+      }
+      Object.assign(layer.texture, {
+        getContext: () => ({ getImageData: () => ({ ...image, data: image.data.slice() }) }),
+      });
+    }
+    const layers = [base, upper];
+    if (mode === 'third') layers.push(sheet('p2', 27, 0, 1, 80, () => 150));
+    if (mode === 'blocked') layers.push(sheet('p2', 25, 0, 1, 80));
+    return drawing(layers, 80, 80);
+  };
+  const original = await page(false), work = await page(true);
+  work.original = original.figure;
+  work.doc.generated = true;
+  slide(work.figure, [0, 2, 0]);
+  return work;
+}
+
+test('a duplicated contour can travel with its occluder without a prior paid fill', async () => {
+  const work = await automaticSeam();
+  const { sites, revealed } = inspectTrails(work);
+  assert.equal(sites.length, 1);
+  const site = sites[0];
+  assert.ok(site.requiresOutline);
+  assert.equal(site.writable.length, 0);
+  assert.deepEqual(revealed[0].outlineTo, ['p1']);
+  assert.equal(revealed[0].repairedUnder, undefined);
+  assert.throws(() => trailPaint(work, site, false), /轮廓/);
+  const [under, top] = trailPaint(work, site, true);
+  const before = [under, top].map(({ layer }) =>
+    layer.texture.getContext('2d')!.getImageData(0, 0, layer.w, layer.h).data);
+  const at = (x: number, y = 40) => 4 * (y * 80 + x);
+  const hand = (x: number, y = 40) => 4 * ((y - 12) * 34 + x - 18);
+  assert.equal(top.image.data[hand(27) + 3], 255);
+  assert.equal(top.image.data[hand(27)], 18);
+  assert.equal(before[1][hand(27) + 3], 0);
+  for (const x of [27, 28, 29]) {
+    assert.equal(under.image.data[at(x)], 74);
+    assert.equal(before[0][at(x)], 18);
+  }
+  assert.equal(under.image.data[at(30)], 74);
+  for (let y = 12; y < 68; y++) for (let x = 18; x < 52; x++) {
+    const i = at(x, y), j = hand(x, y);
+    const original = before[1][j + 3] ? before[1][j] : before[0][i];
+    const displayed = top.image.data[j + 3] ? top.image.data[j] : under.image.data[i];
+    assert.equal(displayed, original);
+  }
+  work.doc.generated = false;
+  assert.equal(trailSites(work, 'p0').length, 0);
+});
+
+test('a missing copy, edited pigment, glint or obstructed bank cannot seed an outline move', async () => {
+  for (const choice of ['thin', 'edited', 'tint', 'glint', 'faded', 'dot', 'mixed', 'third', 'blocked'] as const) {
+    const work = await automaticSeam(choice);
+    const before = work.figure.parts[0].map.getContext('2d')!.getImageData(0, 0, 80, 80);
+    assert.equal(trailSites(work, 'p0').length, 0, choice);
+    assert.deepEqual(work.figure.parts[0].map.getContext('2d')!.getImageData(0, 0, 80, 80).data, before.data);
+  }
+});

@@ -116,6 +116,7 @@ const receipt = z
         fitted: z.boolean(),
         motion: lockedMotion.optional(),
         paintedEyes: z.literal(true).optional(),
+        movedOutline: z.literal(true).optional(),
         blinkHoldMs: count.optional(),
         // The reviewed crop belongs to this source and immutable PSD. An
         // imported project or a new separation cannot grant this approval.
@@ -693,6 +694,11 @@ export class Production {
     const paintedEyes =
       (!editingExisting || this.current.opening || this.current.candidate?.paintedEyes) &&
       work.figure.parts.some((p) => p.joint.role === 'white' && paintedEye(work, p.layer.id));
+    // Moving an original stroke between surfaces is proposed for review.
+    // Edits of an accepted project already resolve this per change.
+    const movedOutline = !editingExisting && work.doc.past.some(step =>
+      step.kind === 'group' && !step.direction &&
+      step.changes.some(op => op.kind === 'redraw' && op.outlineFrom));
     let crop = (review ?? this).reviewedCrop(work);
     if (!fitted || patch.guide || acceptCrop === false || crop?.source !== source) crop = undefined;
     if (acceptCrop) {
@@ -743,6 +749,7 @@ export class Production {
         ...(crop ? { crop } : {}),
         ...(motion && { motion }),
         ...(paintedEyes && { paintedEyes: true }),
+        ...(movedOutline && { movedOutline: true }),
       },
       checked: undefined,
     });

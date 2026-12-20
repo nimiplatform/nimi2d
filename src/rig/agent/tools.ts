@@ -511,9 +511,11 @@ export function productionTools(
     }
     // A different pose can move or remove a reveal. The previous take
     // only tells us to look again, never which paint or masks to use.
-    const seen = job.revealed;
-    const watched = candidate?.fitted && !layers && seen?.areas.some(hasTrail) ? seen : undefined;
-    const refresh = watched && watched.digest !== candidate?.digest;
+    const watched = candidate?.fitted && !layers ? job.revealed : undefined;
+    const changed = watched && watched.digest !== candidate?.digest;
+    // A new pose can expose a *new* edge. Renew the observation before
+    // the last two decisions, while preview and acceptance can still fit.
+    const refresh = changed && (job.current.maxCalls - job.current.calls >= 4 || watched.areas.some(hasTrail));
     const report = review ?? (detail || area || refresh ? motionDetails(work, source) : undefined);
     if (detail) {
       const spot = report?.contacts[detail - 1];
@@ -574,7 +576,7 @@ export function productionTools(
         repairableGaps: gaps,
         seams: report?.seams ?? inspectSeams(work.figure),
         matte: report?.matte,
-        revealed: report?.revealed ?? (!refresh ? watched?.areas : undefined),
+        revealed: report?.revealed ?? (!changed ? watched?.areas : undefined),
         enlargedDetails: trails?.map((trail) => trail.detail),
         ...(report?.revealed.some(hasTrail) && available(job, 'repair_trail') && {
           trailCheck:
@@ -2160,7 +2162,7 @@ export function productionTools(
   const trail = defineTool({
     name: 'repair_trail',
     description:
-      'Preview a local ghost outline repair using the current take, reveal and base as id. Try a cover from repairedUnder to extend the existing fill without another drawing. Only for a duplicated contour, carryOutline true and a cover from outlineTo propose moving the line onto the foreground for author review. Compare both poses and keep only an improvement.',
+      'Compare original, rest and motion around a possible duplicate line. Use the current take, reveal and base as id. Choose a cover from repairedUnder for a local fill. For a duplicated line, carryOutline true with a cover from outlineTo previews moving the original stroke to the foreground. Both layers change together for the author to review. No new drawing. Leave genuine details alone.',
     parameters: obj({
       id,
       take: int({ minimum: 1 }),
@@ -2185,7 +2187,7 @@ export function productionTools(
           region?.base !== id ||
           !(carryOutline ? region.outlineTo : region.repairedUnder)?.includes(cover)
         )
-          throw new ToolProblem('请从这一版的露出区域里选择已补过底色的图层和对应前景。');
+          throw new ToolProblem('请选择当前试放中可修补的底层、前景和对应方式。只有 outlineTo 标出的前景能带走轮廓。');
         const base = await current();
         job.paintReview = undefined;
         const site = trailSites(base, id).find(

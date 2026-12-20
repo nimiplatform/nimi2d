@@ -164,12 +164,13 @@ export function changedLock(intent: string, baseline?: LockedMotion, motion?: Lo
 export function readyIssues(
   intent: string,
   baseline: LockedMotion | undefined,
-  candidate?: { motion?: LockedMotion; paintedEyes?: true; blinkHoldMs?: number },
+  candidate?: { motion?: LockedMotion; paintedEyes?: true; movedOutline?: true; blinkHoldMs?: number },
 ) {
   const { hold, review } = requirements(intent);
   const lock = changedLock(intent, baseline, candidate?.motion);
   if (lock) review.push(lock);
   if (candidate?.paintedEyes) review.push('睁眼时的目光由助手补画，请核对眼形和瞳色。');
+  if (candidate?.movedOutline) review.push('请确认原画中的轮廓是否应该跟着前景移动。');
   if (hold !== undefined && candidate?.blinkHoldMs !== hold) {
     const actual = candidate?.blinkHoldMs;
     review.push(

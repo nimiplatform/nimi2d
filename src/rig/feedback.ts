@@ -189,7 +189,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
     button('endTurn').disabled = !!state?.pause;
     if (ready) {
       const none = !checked().length;
-      button('keepChange').disabled = button('watchChange').disabled = none;
+      button('keepChange').disabled = none;
+      const watch = button('watchChange');
+      watch.disabled = none && !items.some(c => !c.blocked);
+      watch.textContent = none ? '先看效果' : '对照试放';
     }
   }
   function list(work: Active, suggestion: Proposal) {
@@ -236,7 +239,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
       const copy = document.createElement('span');
       copy.textContent = c.label;
       const detail = document.createElement('small');
-      const impact = c.rebind ? '会改变这个部位以后的动作。' : c.conflict ? '保留你的修改，勾选可替换。' : '';
+      const impact = (c.rebind ? '会改变这个部位以后的动作。' : '') +
+        (c.conflict ? '保留你的修改，勾选可替换。' : '');
       detail.textContent = c.blocked || impact + c.current + ' → ' + c.proposed;
       if (c.blocked || impact) detail.className = 'warn';
       copy.append(detail);
@@ -675,15 +679,19 @@ export function feedback(root: HTMLElement, editor: Editor) {
     const state = shown,
       p = state?.suggestion,
       current = editor.current();
-    if (!state || !p || !current || !isHere(state) || !checked().length) return;
-    const selection = checked();
+    if (!state || !p || !current || !isHere(state)) return;
+    const chosen = checked();
+    const previewOnly = !chosen.length;
+    if (previewOnly && !preview) return;
+    const selection = previewOnly ? items.filter(c => !c.blocked).map(c => c.id) : chosen;
+    if (!selection.length) return;
     const valid = () =>
       compared === current &&
       editor.current() === current &&
       isHere(state) &&
       p === state.suggestion &&
       !editor.unavailable() &&
-      selection.join() === checked().join();
+      chosen.join() === checked().join();
     if (!valid()) {
       refresh();
       return;
@@ -699,7 +707,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
       const face = selection.some((id) =>
         /^motion\.(openEyes|gaze|yaw|centerGaze|blink|leftCorrection|mouth|singleOpening)/.test(id),
       );
-      if (preview && !(await compareTakes(dialog, current, next, face, editor.position()))) return;
+      if (preview) {
+        const accepted = await compareTakes(dialog, current, next, face, editor.position(), previewOnly);
+        if (previewOnly || !accepted) return;
+      }
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       if (preview) await ensureCurrent(p, current);
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
