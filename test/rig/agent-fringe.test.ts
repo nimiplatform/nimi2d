@@ -21,20 +21,26 @@ function raster(data: Uint8ClampedArray) {
 
 // Known coverage: the dark interior, a partially covered sample and
 // occasionally a sharpening overshoot just outside it.
-function example(mode: 'overshoot' | 'uniform' | 'highlight' | 'clean' | 'flat') {
+function example(
+  mode: 'overshoot' | 'uniform' | 'highlight' | 'clean' | 'flat' | 'rim',
+  matte = paper,
+  ink = stroke,
+) {
   const source = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x,
         depth = Math.min(x - 34, 165 - x, y - 28, 151 - y);
       let alpha = Number(depth > 0);
-      if (depth === 1 && mode !== 'flat') alpha = 0.3;
+      if (depth === 1 && mode !== 'flat' && mode !== 'rim') alpha = 0.3;
+      // With a crisp rim the intermediate shade is behind the outline.
+      if (depth === 2 && mode === 'rim') alpha = 0.6;
       if (depth === 0 && mode !== 'clean' && mode !== 'highlight')
         alpha = mode === 'uniform' ? -0.07 : -0.06 - 0.02 * Math.sin(p);
       const color =
         depth === 0 && mode === 'highlight'
           ? [255, 255, 255]
-          : stroke.map((v, c) => paper[c] + (v - paper[c]) * alpha);
+          : ink.map((v, c) => matte[c] + (v - matte[c]) * alpha);
       source.set([...color, 255], 4 * p);
     }
   }
@@ -98,6 +104,19 @@ test('an overshoot can use an equally valid exposed sample without touching cove
     for (let x = 36; x <= 39; x++) under.set([...stroke, 255], 4 * (y * w + x));
   const [blocked] = inspectFringe(work(cut, undefined, under), image, ['p0']);
   assert.ok(blocked.pixels < visible.pixels);
+});
+
+test('clipping needs a transition between the rim and the stroke, not a similar shade beyond it', () => {
+  for (const [matte, ink] of [
+    [[244, 222, 224], [32, 39, 52]],
+    [[230, 221, 244], [32, 39, 52]],
+    [[35, 12, 28], [216, 221, 236]],
+  ]) {
+    const rim = example('rim', matte, ink);
+    assert.deepEqual(inspectFringe(rim.work(), raster(rim.source)), []);
+    const soft = example('overshoot', matte, ink);
+    assert.ok(inspectFringe(soft.work(), raster(soft.source)).length);
+  }
 });
 
 test('a bright outline, ordinary antialiasing or colour variation alone cannot justify correction', async () => {

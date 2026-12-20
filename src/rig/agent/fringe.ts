@@ -76,11 +76,24 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array, blocked:
   for (const [i, candidate] of candidates) {
     const paper = tone(i),
       { alpha, donor } = candidate;
+    // Clipping on the far side of the paper tone can hide a real rim.
+    // Its signed coverage is ambiguous even if the colour fit is good.
+    const clipped = (q: number) => paper.some((base, c) => {
+      const value = data[4 * q + c];
+      return (
+        (value === 0 || value === 255) &&
+        Math.abs(value - base) > tolerance &&
+        (value - base) * (data[4 * donor + c] - base) < 0
+      );
+    });
     let varied = false,
       transition = false,
+      between = false,
+      saturated = clipped(i),
       identical = 0;
-    local(i, (q) => {
+    local(i, (q, dx, dy) => {
       if (owner[q] !== owner[i]) return;
+      if (!saturated && depth[q] <= 2 && clipped(q)) saturated = true;
       if (alpha < 0 && depth[q] && ink[4 * q + 3] && contrast(4 * q) > tolerance) {
         const mix = fit(data, q, donor, paper);
         if (
@@ -88,8 +101,14 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array, blocked:
           mix.alpha < 1 &&
           mix.error <= tolerance &&
           paper.some((_, c) => Math.abs(data[4 * q + c] - data[4 * donor + c]) > tolerance)
-        )
+        ) {
           transition = true;
+          // A real intermediate colour should lie on the same stroke,
+          // within half a pixel of the segment's midpoint on each axis.
+          const u = donor % w - i % w;
+          const v = Math.floor(donor / w) - Math.floor(i / w);
+          if (Math.abs(2 * dx - u) <= 1 && Math.abs(2 * dy - v) <= 1) between = true;
+        }
       }
       if ((candidates.get(q)?.alpha ?? 1) >= 0) return;
       const difference = Math.max(...paper.map((_, c) => Math.abs(data[4 * i + c] - data[4 * q + c])));
@@ -97,6 +116,7 @@ function fringe(source: ImageData, subject: Subject, owner: Uint8Array, blocked:
       if (difference > 1) varied = true;
     });
     if (alpha < 0 && varied) repeated++;
+    if (saturated && !between) continue;
     if (alpha < 0 ? !transition || (identical > 1 && !varied) : !varied) continue;
     result.set(i, candidate);
   }
