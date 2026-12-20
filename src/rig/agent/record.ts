@@ -6,7 +6,7 @@ import type { referencePaint } from './reference-paint';
 import { eyesSelection } from './portrait';
 import type { NimiAppScope } from '@nimiplatform/app-shell';
 import { Archive, encode } from '../../storage';
-import { pack, unpack, withoutReview } from '../document';
+import { pack, playhead, unpack, withoutReview } from '../document';
 import { savedDrawing, type Choice, type Format } from '../illustrate';
 import { paintedEye, prepare, type Active } from '../project';
 import { canHold } from '../grip-options';
@@ -35,7 +35,7 @@ const editBase = z.strictObject({
   number: z.int().positive(),
   digest,
   stageReference: z.boolean(),
-  at: z.int().min(0).max(3200),
+  ...playhead.shape,
 });
 const timing = z.strictObject({
   step: z.int().positive(),
@@ -196,7 +196,7 @@ export function answerReview(r: Receipt, text: string) {
   if (intent.length > 1600) throw new Error('原要求和补充说明合计最多 1600 字，请缩短这次回复。');
   return { intent, question: r.result, answer };
 }
-type Feedback = Pick<z.infer<typeof editBase>, 'draftId' | 'dialogue' | 'stageReference' | 'at'>;
+type Feedback = Pick<z.infer<typeof editBase>, 'draftId' | 'dialogue' | 'stageReference' | 'at' | 'idleAt'>;
 export type Limits = Pick<Receipt, 'maxCalls' | 'maxDrawings'>;
 export const productionBudgets = [
   { maxCalls: 6, maxDrawings: 1 },
@@ -491,6 +491,7 @@ export class Production {
           editing = {
             project: prior.project,
             at: prior.at,
+            idleAt: prior.idleAt,
             stageReference: prior.stageReference,
             draftId: prior.draftId,
             firstRequest: prior.firstRequest,

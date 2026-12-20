@@ -74,11 +74,12 @@ test('changing the model carries both the author baseline and the later proposal
   const author = await prepare({ ...moved, doc: edit(moved.doc, 'undo') });
   const job = await Production.start(scope, file, '缩短眨眼停顿', config, limits, noop, {
     take: author,
-    feedback: { stageReference: true, at: 817 },
+    feedback: { stageReference: true, at: 817, idleAt: 12800 },
   });
   const original = job.current.editBase!;
   const first = (await job.draft())!;
   const unchanged = await job.reviewFrom('candidate', changed, noop);
+  assert.equal(unchanged.current.editBase?.idleAt, 12800);
   assert.equal(unchanged.current.editBase!.digest, unchanged.current.candidate!.digest);
   assert.equal(unchanged.current.editBase!.project, author.doc.id);
 
@@ -91,6 +92,7 @@ test('changing the model carries both the author baseline and the later proposal
   assert.equal(reopened.current.dismissed, undefined);
   assert.equal(reopened.current.undoable, undefined);
   assert.equal(reopened.current.editBase?.at, 817);
+  assert.equal(reopened.current.editBase?.idleAt, 12800);
   assert.equal(reopened.current.editBase?.stageReference, true);
   assert.equal(belongsTo(author, reopened.current), true);
   assert.equal(belongsTo(first, reopened.current), false);
@@ -402,11 +404,12 @@ test('editing a saved take reads only the director and keeps the zero drawing bu
   const base = await take();
   const job = await Production.start(scope, file, '缩短眨眼停顿', config, limits, noop, {
     take: base,
-    feedback: { stageReference: true, at: 890 },
+    feedback: { stageReference: true, at: 890, idleAt: 7460 },
   });
   const restored = await Production.read(scope, job.current.id, noop);
   assert.equal(restored.current.editBase?.project, base.doc.id);
   assert.equal(restored.current.editBase?.at, 890);
+  assert.equal(restored.current.editBase?.idleAt, 7460);
   assert.ok(!('illustrator' in restored.current) && !('illustrationRevision' in restored.current));
   assert.equal(restored.current.maxDrawings, 0);
   state.drawing = true;

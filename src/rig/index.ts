@@ -5,7 +5,7 @@ import { projectTitle } from '../library';
 import { sha256 } from '../glb';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { addBackdrop, hasBackdrop } from './backdrop';
-import { edit, importProject, pack, portable, start, unpack, withoutReview } from './document';
+import { edit, importProject, pack, portable, start, unpack, withoutReview, type Playhead } from './document';
 import { keepReference, readIllustration, readReference } from './reference';
 import { exportGLB, Stage, wholeTakeSpan, type Figure } from './stage';
 import { hasIdle, idleDuration, idlePose } from './idle';
@@ -240,7 +240,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const views = { still: 'comparison', motionView: 'canvas', frames: 'film', zoomParts: 'detailsView' };
   function showFrames(view: keyof typeof views) {
     if (current || (view === 'motionView' && !reviewing)) return;
-    if (playing && view !== 'motionView') seek(timeline.valueAsNumber);
+    if (playing && view !== 'motionView') pausePlayback();
     studio.classList.toggle('reviewing', view === 'motionView');
     for (const [id, pane] of Object.entries(views)) {
       el(pane).hidden = id !== view;
@@ -277,7 +277,10 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       viewport.setAttribute('aria-label', '制作中的动作预览');
       control.textContent = '动作草稿';
       button('play').disabled = false;
-      if (!keepPlace) timeline.valueAsNumber = 0;
+      if (!keepPlace) {
+        showIdle(false);
+        timeline.valueAsNumber = 0;
+      }
       showFrames('motionView');
       if (!keepPlace && !matchMedia('(prefers-reduced-motion: reduce)').matches) togglePlay(true);
     } catch {
@@ -421,6 +424,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     idle.setAttribute('aria-pressed', String(on));
     idle.textContent = on ? '回到倾听' : '看待机';
   }
+  function editorPosition(): Playhead {
+    return { at: timeline.valueAsNumber, ...(!idleTime.hidden && { idleAt: idleTime.valueAsNumber }) };
+  }
+  function restorePosition({ at, idleAt }: Playhead) {
+    pausePlayback();
+    timeline.valueAsNumber = at;
+    idleTime.valueAsNumber = idleAt ?? 0;
+    showIdle(idleAt !== undefined);
+    draw();
+  }
   function draw(preview?: Motion) {
     const directing = studio.classList.contains('directing');
     const figure = current
@@ -483,32 +496,33 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     counter.ariaValueText = t + ' 毫秒';
   }
   const locate = button('locate');
-  let previousTime: number | undefined;
+  let visiting = false;
   function clearLocation() {
     locate.hidden = true;
-    previousTime = undefined;
+    visiting = false;
     locate.onclick = null;
   }
   function offerFrame(label: string, ms: number) {
-    if (playing || previousTime !== undefined) return;
+    if (playing || visiting) return;
+    const figure = current?.figure;
     locate.textContent = '查看' + label;
-    locate.hidden = timeline.valueAsNumber === ms && !input('original').checked && !input('compare').checked;
+    locate.hidden = idleTime.hidden && timeline.valueAsNumber === ms && !input('original').checked && !input('compare').checked;
     locate.onclick = () => {
-      const at = timeline.valueAsNumber;
+      const back = editorPosition();
       const original = input('original').checked,
         reference = input('compare').checked;
       input('original').checked = input('compare').checked = false;
       showReference();
       seek(ms);
-      previousTime = at;
+      visiting = true;
       locate.hidden = false;
-      locate.textContent = '返回 ' + at + ' ms';
+      locate.textContent = (back.idleAt === undefined ? '返回 ' : '返回待机 ') + (back.idleAt ?? back.at) + ' ms';
       locate.onclick = () => {
         input('original').checked = original;
         input('compare').checked = reference;
         showReference();
-        seek(at);
-        offerFrame(label, ms);
+        restorePosition(back);
+        if (figure === current?.figure) offerFrame(label, ms);
       };
     };
   }
@@ -1641,6 +1655,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     });
   function refresh() {
     if (!current) return;
+    if (!visiting) clearLocation();
     directions.refresh();
     button('eyeStudy').hidden = !hasIris(current);
     refreshTitle();
@@ -2200,7 +2215,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     for (const id of buttons) button(id).disabled = false;
     renderLayers(work);
     refresh();
-    seek(view?.at ?? 0);
+    restorePosition(view ?? { at: 0 });
     status('');
   }
   function renderLayers({ page, figure }: Active) {
@@ -2346,7 +2361,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   function atEditor(work: Active): Active {
     const focus = select('focus').value;
     const view: NonNullable<Active['doc']['view']> = {
-      at: timeline.valueAsNumber,
+      ...editorPosition(),
       focus: focus === 'page' || focus === 'face' || focus === 'chest' ? focus : 'all',
       pane: !el('feedback').hidden ? 'feedback' : !el('layer').hidden ? 'layer' : 'animate',
       selection: [...selected],
@@ -2805,7 +2820,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   function offer(work: Active | undefined, record?: Production, source?: Blob) {
     const position = playingTake !== undefined && !viewport.hidden && !playing
-      ? { at: timeline.valueAsNumber, focus: select('focus').value }
+      ? { ...editorPosition(), focus: select('focus').value }
       : undefined;
     const wasReviewing = !!reviewing;
     endMotionReview();
@@ -2826,6 +2841,8 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       backdrop.hidden = scenePiece.hidden = hasBackdrop(work);
       select('focus').value = position?.focus ?? 'all';
       timeline.valueAsNumber = position?.at ?? 0;
+      idleTime.valueAsNumber = position?.idleAt ?? 0;
+      showIdle(position?.idleAt !== undefined);
       button('play').disabled = false;
       viewport.setAttribute('aria-label', '候选动作预览');
       button('frames').hidden = !sheet;
@@ -3023,6 +3040,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         (frame, name, details, detailName) => {
           if (production === record && runs.value === id && !jobAbort) showFilm(frame, name, details, detailName);
         },
+        r.editBase,
         'all',
         replay?.measurements.timesMs,
         replay,
@@ -3562,13 +3580,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (!(await allowReplace()) || target !== selectedTake()) return;
       const position =
         reviewing === target.figure
-          ? { focus: select('focus').value, at: timeline.valueAsNumber }
+          ? { focus: select('focus').value, ...editorPosition() }
           : undefined;
       display(target, true);
       if (position) {
         select('focus').value = position.focus;
         stage!.focus(position.focus);
-        seek(position.at);
+        restorePosition(position);
       }
       job('已打开候选「' + target.doc.name + '」，请核对后保存。', target.doc.id);
       if (!target.figure.issues.length) inspect('feedback');
@@ -3579,7 +3597,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     current: () => current,
     reviewEdited: refreshSaved,
     scope,
-    time: () => timeline.valueAsNumber,
+    position: editorPosition,
     source: (work) => artwork.get(work.original),
     link: (work, source) => artwork.set(work.original, source),
     pair: (work, image) => {

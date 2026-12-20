@@ -2,6 +2,15 @@ import { z } from 'zod';
 import { sha256 } from '../glb';
 import { encode } from '../storage';
 import { duration, editSchema, slot, motion, type Page, type Edit } from './rig';
+import { idleDuration } from './idle';
+
+// Idle is a separate loop. While it is on screen, keep the point the
+// author will return to in the listening gesture as well.
+export const playhead = z.strictObject({
+  at: z.int().min(0).max(duration),
+  idleAt: z.int().min(0).max(idleDuration).optional(),
+});
+export type Playhead = z.infer<typeof playhead>;
 
 const meshSchema = z
   .strictObject({
@@ -73,7 +82,7 @@ const schema = z.strictObject({
   referenceReview: z.array(z.string().max(150)).max(4).optional(),
   view: z
     .strictObject({
-      at: z.int().min(0).max(duration),
+      ...playhead.shape,
       focus: z.enum(['all', 'page', 'face', 'chest']),
       pane: z.enum(['animate', 'feedback', 'layer']),
       selection: z.array(z.string().regex(/^p\d+$/)).max(128),

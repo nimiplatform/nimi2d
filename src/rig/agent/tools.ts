@@ -482,7 +482,7 @@ export function productionTools(
     let comparison: Awaited<ReturnType<typeof compareDelivery>> | undefined;
     if (delivery && base && candidate?.digest !== base.digest) {
       try {
-        comparison = await compareDelivery(await job.editSource(), work, base.at, delivery.bytes);
+        comparison = await compareDelivery(await job.editSource(), work, base, delivery.bytes);
       } catch (e) {
         checks.blockers.push('无法对照修改前后的动画。' + (e instanceof Error ? e.message : ''));
       }
@@ -490,7 +490,7 @@ export function productionTools(
     const focus = detail || view === 'first' ? 'all' : view === 'final' ? 'face' : view;
     const review =
       view === 'first' || view === 'final'
-        ? await reviewMotion(work, source, show, focus, times, delivery, comparison?.sheet)
+        ? await reviewMotion(work, source, show, base, focus, times, delivery, comparison?.sheet)
         : undefined;
     let crop: [number, number, number, number] | undefined;
     if (area) {

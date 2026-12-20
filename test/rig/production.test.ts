@@ -1957,6 +1957,7 @@ test('a saved feedback draft stays in its own editor and out of exports and prod
   const draft = { id: crypto.randomUUID(), text: '转头时围裙晚一点跟上。' };
   work.doc.view = {
     at: 1460,
+    idleAt: 0,
     focus: 'chest',
     pane: 'feedback',
     selection: ['p0'],
@@ -1971,7 +1972,7 @@ test('a saved feedback draft stays in its own editor and out of exports and prod
   for (const file of [exported, await job.takeBytes()]) {
     assert.equal(new TextDecoder().decode(file).includes(draft.text), false);
     const { doc } = await unpack(file);
-    assert.deepEqual(doc.view, { at: 1460, focus: 'chest', pane: 'feedback', selection: ['p0'] });
+    assert.deepEqual(doc.view, { at: 1460, idleAt: 0, focus: 'chest', pane: 'feedback', selection: ['p0'] });
   }
   const imported = await importProject(saved);
   assert.notEqual(imported.doc.id, work.doc.id);

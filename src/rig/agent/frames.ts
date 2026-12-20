@@ -1,4 +1,6 @@
 import { canvas, pixels, tint } from '../artwork';
+import type { Playhead } from '../document';
+import { idlePose } from '../idle';
 import { lensPaint } from '../iris-motion';
 import { blinkReviewTime, duration, mouthPeakMs, openingMs, poseMesh, sample, neutral, eyeTimes, blinkTiming, restPose, supportsSway, type Pose, type Motion } from '../rig';
 import { pixelDifferences } from './take-comparison';
@@ -329,6 +331,7 @@ export async function reviewMotion(
   work: Active,
   original: HTMLCanvasElement,
   show?: Preview,
+  position?: Playhead,
   focus: Focus = 'all',
   times = playback(work.figure.structure.motion),
   delivered?: {
@@ -365,6 +368,7 @@ export async function reviewMotion(
   }
   const sample = await filmstrip(work.figure, focus, times, undefined, undefined, {
     original,
+    position,
     contacts: details.contacts,
     onTrial: (trial) => { mouthTrial = trial; },
     show,
@@ -379,7 +383,7 @@ export async function filmstrip(
   layers?: string[],
   bounds?: [number, number, number, number],
   review?: { original: HTMLCanvasElement; show?: Preview } & (
-    | { contacts: Contact[]; onTrial?: (trial: MouthStudy['measures']) => void }
+    | { contacts: Contact[]; position?: Playhead; onTrial?: (trial: MouthStudy['measures']) => void }
     | { trails: RevealDetail[] }
   ),
   reference?: HTMLCanvasElement,
@@ -483,13 +487,15 @@ export async function filmstrip(
       eyes = blinkStudy(figure, stage, surface);
       if (review.onTrial) trial = mouthStudy(figure, stage, surface, poses);
       stage.focus('page');
+      const idleAt = review.position?.idleAt;
+      const evaluate = idleAt === undefined ? sample : idlePose;
       const overview = compositionStrip(
         figure.page,
         review.original,
-        '试放',
-        times[Math.floor(times.length / 2)],
+        idleAt === undefined ? '试放' : '待机',
+        idleAt ?? review.position?.at ?? times[Math.floor(times.length / 2)],
         (ms) => {
-          stage.draw(sample(figure.structure.motion, ms));
+          stage.draw(evaluate(figure.structure.motion, ms));
           return surface;
         },
       );

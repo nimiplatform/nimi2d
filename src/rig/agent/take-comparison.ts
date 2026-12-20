@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { canvas } from '../artwork';
 import type { Active } from '../project';
+import { playhead, type Playhead } from '../document';
 import { duration, eyeTimes } from '../rig';
 import { exportGLB } from '../stage';
 import { firstSwingAtKeys, openDelivery } from './playback';
@@ -108,13 +109,13 @@ export function pixelDifferences(a: Uint8Array, b: Uint8Array, width: number, he
 export async function compareDelivery(
   base: Active,
   candidate: Active,
-  atMs: number,
+  { at: atMs, idleAt }: Playhead,
   candidateBytes?: Uint8Array<ArrayBuffer>,
 ) {
   const { w, h } = base.page;
   if (base.doc.original !== candidate.doc.original || candidate.page.w !== w || candidate.page.h !== h)
     throw new Error('请选择同一原稿和画幅的两个版本。');
-  if (!Number.isFinite(atMs) || atMs < 0 || atMs > duration) throw new Error('请选择动作中的对照时刻。');
+  if (!playhead.safeParse({ at: atMs, idleAt }).success) throw new Error('请选择动作中的对照时刻。');
   const first = await openDelivery(base.figure, new Uint8Array(await exportGLB(base.figure)));
   let second: Delivery | undefined, renderer: THREE.WebGLRenderer | undefined;
   try {
@@ -165,13 +166,14 @@ export async function compareDelivery(
     // An idle-only revision has identical Listening tracks. Compare the
     // exported resting loops too, holding either static original at rest.
     const waiting = first.idle || second.idle ? [1750, 2440, 3720] : [];
-    function wait(take: Delivery, ms: number, buffer: Uint8Array) {
+    if (idleAt !== undefined && !waiting.includes(idleAt)) waiting.unshift(idleAt);
+    function wait(take: Delivery, ms: number, buffer?: Uint8Array) {
       if (take.idle) {
         take.stop();
         take.idle.seek(ms / 1000);
       } else take.seek(0);
       player.render(take.scene, camera);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buffer);
+      if (buffer) gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, buffer);
     }
     const idleFrames = waiting.map((ms) => {
       wait(first, ms, a);
@@ -206,16 +208,18 @@ export async function compareDelivery(
     g.font = '600 17px sans-serif';
     g.textAlign = 'center';
     const shots = [first, second];
-    function row(ms: number, y: number, label: string, dw: number, dh: number) {
+    function row(ms: number, y: number, label: string, dw: number, dh: number, idle = false) {
       shots.forEach((take, i) => {
         const mid = cell * (i + 0.5);
         g.fillText((i ? '修改后' : '当前') + '   ·   ' + ms + ' ms   ·   ' + label, mid, y + 23);
-        render(take, ms);
+        if (idle) wait(take, ms);
+        else render(take, ms);
         g.drawImage(player.domElement, mid - dw / 2, y + caption, dw, dh);
+        if (idle) take.idle?.stop();
       });
     }
     const fit = Math.min((cell - 3) / width, overview / height);
-    row(atMs, 0, '全图', width * fit, height * fit);
+    row(idleAt ?? atMs, 0, idleAt === undefined ? '倾听' : '待机', width * fit, height * fit, idleAt !== undefined);
     function detailBox(f: { x: number; y: number; ms: number; source: string }) {
       const span = Math.min(Math.max(w, h) / 6, w, (h * (cell - 2)) / zoom);
       const cropH = (span * zoom) / (cell - 2);
@@ -230,7 +234,7 @@ export async function compareDelivery(
       camera.setViewOffset(w, h, x, y, span, cropH);
       player.setSize(cell - 2, zoom, false);
       for (const [i, ms] of detailTimes.entries())
-        row(ms, overview + caption + i * (caption + zoom), '同一局部', cell - 2, zoom);
+        row(ms, overview + caption + i * (caption + zoom), '倾听局部', cell - 2, zoom);
     }
     let idleDetail;
     if (idleChange) {
@@ -239,20 +243,14 @@ export async function compareDelivery(
       camera.setViewOffset(w, h, box.x, box.y, box.width, box.height);
       player.setSize(cell - 2, zoom, false);
       const y = overview + caption + detailTimes.length * (caption + zoom);
-      shots.forEach((take, i) => {
-        take.stop();
-        take.idle?.seek(idleChange.ms / 1000);
-        player.render(take.scene, camera);
-        const mid = (i + 0.5) * cell;
-        g.fillText((i ? '修改后' : '当前') + '   ·   待机 ' + idleChange.ms + ' ms', mid, y + 23);
-        g.drawImage(player.domElement, i * cell + 1, y + caption, cell - 2, zoom);
-      });
+      row(idleChange.ms, y, '待机局部', cell - 2, zoom, true);
     }
     if (gl.isContextLost()) throw new Error('动画回放中断，请重新对照。');
     return {
       sheet,
       measurements: {
-        atMs,
+        listeningAtMs: atMs,
+        idleAtMs: idleAt,
         referencePx: { width: w, height: h },
         rasterPx: { width, height },
         background,

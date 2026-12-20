@@ -75,8 +75,10 @@ test('uses the composited pixels and locates their changed region in top-left pa
 test('an unrelated work or an invalid time cannot yield a comparison', async () => {
   const work = { page: { w: 100, h: 200 }, doc: { original: 'a' } } as Active;
   await assert.rejects(
-    compareDelivery(work, { ...work, doc: { ...work.doc, original: 'b' } }, 1220),
+    compareDelivery(work, { ...work, doc: { ...work.doc, original: 'b' } }, { at: 1220 }),
     /同一原稿/,
   );
-  await assert.rejects(compareDelivery(work, work, 3201), /时刻/);
+  await assert.rejects(compareDelivery(work, work, { at: 3201 }), /时刻/);
+  for (const idleAt of [12801, -1, 0.1, NaN])
+    await assert.rejects(compareDelivery(work, work, { at: 0, idleAt }), /时刻/);
 });

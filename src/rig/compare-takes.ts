@@ -4,6 +4,7 @@ import { hasIdle, idleDuration, idlePose } from './idle';
 import { Stage } from './stage';
 import { compareDelivery } from './agent/take-comparison';
 import type { Active } from './project';
+import type { Playhead } from './document';
 
 // Run the same clock for both real figures. The project playhead, stage
 // selection and any in-progress playback belong to the author.
@@ -12,7 +13,7 @@ export async function compareTakes(
   current: Active,
   proposed: Active,
   closeUp: boolean,
-  at: number,
+  position: Playhead,
 ) {
   const container = dialog.querySelector<HTMLElement>('#rig-duetFrames')!;
   const play = dialog.querySelector<HTMLButtonElement>('#rig-duetPlay')!;
@@ -26,8 +27,8 @@ export async function compareTakes(
   const pair = [current.figure, proposed.figure];
   const [a, b] = pair.map((f) => f.structure.motion);
   const breathing = !!((a.breath ?? 0) !== (b.breath ?? 0));
-  let waiting = breathing || !!a.idleBlink !== !!b.idleBlink;
-  let place = at, idleAt = 0;
+  let waiting = position.idleAt !== undefined || breathing || !!a.idleBlink !== !!b.idleBlink;
+  let place = position.at, idleAt = position.idleAt ?? 0;
   idle.hidden = !hasIdle(a) && !hasIdle(b);
   function mode() {
     idle.textContent = waiting ? '看倾听' : '看待机';
@@ -104,7 +105,7 @@ export async function compareTakes(
     changes.disabled = true;
     changes.textContent = '正在对照…';
     try {
-      const found = result ?? (await compareDelivery(current, proposed, at)).measurements;
+      const found = result ?? (await compareDelivery(current, proposed, position)).measurements;
       if (generation !== key || !dialog.open) return;
       result = found;
       const detail = waiting ? result.idleDetail : result.detail;
@@ -175,7 +176,7 @@ export async function compareTakes(
     swap.onclick = () => container.append(container.firstElementChild!);
     view((waiting ? !breathing : closeUp) ? 'face' : 'all');
     dialog.showModal();
-    toggle();
+    if (position.idleAt === undefined && !matchMedia('(prefers-reduced-motion: reduce)').matches) toggle();
     await new Promise<void>((done) => dialog.addEventListener('close', () => done(), { once: true }));
     return dialog.returnValue === 'keep';
   } finally {

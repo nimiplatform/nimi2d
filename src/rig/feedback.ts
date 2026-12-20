@@ -9,7 +9,7 @@ import {
   recentFeedback,
   unanswered,
 } from './agent/direction';
-import { reviewChanged, savedDraft, type FeedbackDraft } from './document';
+import { reviewChanged, savedDraft, type FeedbackDraft, type Playhead } from './document';
 import { applyChoices, propose, type Choice } from './agent/reconcile';
 import { authorIntent, requirementSummary } from './agent/requirements';
 import { canvas, decodeCanvas, encodePNG } from './artwork';
@@ -25,7 +25,7 @@ type Editor = {
   source: (work: Active) => (() => Promise<Blob>) | undefined;
   link: (work: Active, source: () => Promise<Blob>) => void;
   pair: (work: Active, image: Blob) => void;
-  time: () => number;
+  position: () => Playhead;
   unavailable: () => boolean;
   apply: (work: Active) => void;
   reviewEdited: () => void;
@@ -47,7 +47,7 @@ type Quote = {
   models: Choices;
   request: string;
   source?: () => Promise<Blob>;
-  at: number;
+  position: Playhead;
   reply?: Discussion;
 };
 type Session = {
@@ -463,6 +463,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       return;
     }
     const request = state.draft.text.trim(),
+      position = editor.position(),
       reply = state.reply,
       source = editor.source(work),
       withPaint = !!source && paint.checked;
@@ -480,9 +481,10 @@ export function feedback(root: HTMLElement, editor: Editor) {
         return;
       if (withPaint && !models.illustrator?.mask)
         throw new Error('补画需要支持蒙版的绘图模型。也可以只调动作。');
-      quoted = { work, request, models, source, at: editor.time(), reply };
+      quoted = { work, request, models, source, position, reply };
       el('requestScope').textContent = request;
       el('requestTerms').textContent =
+        (position.idleAt === undefined ? '' : '会对照待机第 ' + (position.idleAt / 1000).toFixed(2) + ' 秒的画面。') +
         models.director.provider +
         ' 最多看图和修改 ' +
         (withPaint ? 10 : 6) +
@@ -600,7 +602,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
           take: q.work,
           feedback: {
             stageReference: !q.source,
-            at: q.at,
+            ...q.position,
             draftId,
             dialogue: q.reply?.turns,
           },
@@ -697,7 +699,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       const face = selection.some((id) =>
         /^motion\.(openEyes|gaze|yaw|centerGaze|blink|leftCorrection|mouth|singleOpening)/.test(id),
       );
-      if (preview && !(await compareTakes(dialog, current, next, face, editor.time()))) return;
+      if (preview && !(await compareTakes(dialog, current, next, face, editor.position()))) return;
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');
       if (preview) await ensureCurrent(p, current);
       if (!valid()) throw new Error('编辑位置已变化，请重新对照。');

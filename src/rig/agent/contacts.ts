@@ -27,7 +27,7 @@ export function contactCrop(contact: Contact, close = false) {
 export function compositionStrip(
   page: Pick<Figure['page'], 'w' | 'h'>,
   reference: HTMLCanvasElement,
-  view: '导出' | '试放',
+  view: '导出' | '试放' | '待机',
   ms: number,
   draw: (at: number, width: number, height: number) => HTMLCanvasElement,
 ) {
