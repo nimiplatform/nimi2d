@@ -7,10 +7,10 @@ carriers:
 locales:
   en:
     display_name: Nimi 2D Studio
-    summary: Animate your VRM, adjust the timing of a blink and export a listening motion. Turn layered artwork into an editable 2D rig.
+    summary: Animate a portrait or layered drawing, then refine it in conversation. Edit VRM motions and export GLB or VRMA.
   zh:
     display_name: Nimi 2D Studio
-    summary: 为 VRM 角色调整眨眼和倾听动作，导出 VRMA。用分层原画制作可编辑的二维角色。
+    summary: 让立绘或分层稿动起来，边看边说想改哪里。也能编辑 VRM 动作，导出 GLB 或 VRMA。
 surface_tone: dark
 app_access:
   - runtime.consume
