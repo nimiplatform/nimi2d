@@ -1,8 +1,14 @@
 import { layerName } from './layer-name';
-import { waitForNimiShell, type NimiAppScope } from '@nimiplatform/app-shell';
+import type {
+  NimiAppScope,
+  NimiScopeChangeReason,
+  NimiShellRequireRuntimeOptions,
+} from '@nimiplatform/app-shell';
 import { Archive } from '../storage';
+import { connectionNotice, isNimiConnectionRequiredError } from '../nimi-runtime';
 import { projectTitle } from '../library';
 import { sha256 } from '../glb';
+import { SAMPLE_CHARACTER_NAME, sampleArtworkBytes } from './sample';
 import { canvas, decodeCanvas, importArtwork } from './artwork';
 import { addBackdrop, hasBackdrop } from './backdrop';
 import { edit, importProject, pack, portable, start, unpack, withoutReview, type Playhead } from './document';
@@ -135,7 +141,14 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
+export interface RigHost {
+  getScope(): NimiAppScope | null;
+  requireScope(options: NimiShellRequireRuntimeOptions, signal?: AbortSignal): Promise<NimiAppScope>;
+  requireSlots(feature: string, slotIds: readonly string[], signal?: AbortSignal): Promise<NimiAppScope>;
+  onPrivateClosed?: () => void;
+}
+
+export function mountRigStudio(root: HTMLElement, notifySaved: () => void, host: RigHost) {
   const studio = document.createElement('section');
   studio.className = 'rig-workspace';
   studio.innerHTML = layout.replaceAll(' id="', ' id="rig-');
@@ -152,13 +165,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     el('status').textContent = text;
     el('status').classList.toggle('warn', error);
   };
-  const fail = (e: unknown) => status(message(e), true);
-  const scope = async () => {
-    const active = (await waitForNimiShell({ signal: lifetime.signal })).scope;
-    if (!active) throw new Error('请连接 Nimi 后使用本机存档或 AI 功能');
-    lifetime.signal.throwIfAborted();
-    return active;
+  const fail = (e: unknown) => {
+    if (isNimiConnectionRequiredError(e)) {
+      status(e.result.prompted ? '' : connectionNotice(e.result), !e.result.prompted);
+      return;
+    }
+    status(message(e), true);
   };
+  const requireStorage = (feature: string) =>
+    host.requireScope({ feature, action: 'storage' }, lifetime.signal);
+  const requireAi = (feature: string, withDrawing: boolean) =>
+    host.requireSlots(feature, withDrawing ? ['director', 'illustrate'] : ['director'], lifetime.signal);
   let current: Active | undefined, stage: Stage | undefined, loaded: Figure | undefined;
   let donor: { page: Page; generated: boolean; name: string } | undefined;
   let trial: Active | undefined;
@@ -2283,7 +2300,17 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (current !== previous || place !== epoch) throw new Error('编辑位置已改变，请重新打开');
     display(ready);
   }
+  async function openSample() {
+    if (!(await allowReplace())) return;
+    const previous = current, place = epoch;
+    status('正在加载示例角色并绑定网格…');
+    const work = await start(sampleArtworkBytes(), SAMPLE_CHARACTER_NAME, 'svg');
+    const ready = await prepare(work);
+    if (current !== previous || place !== epoch) throw new Error('编辑位置已改变，请重新打开');
+    display(ready);
+  }
   button('pick').onclick = () => input('file').click();
+  button('trySample').onclick = () => void run(() => openSample());
   input('file').onchange = () => {
     const file = input('file').files?.[0];
     input('file').value = '';
@@ -2298,9 +2325,14 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         created.toLocaleString(),
       path,
     );
-  async function listHistory() {
+  async function listHistory(silent = false) {
     const version = ++historyVersion;
-    const requests = await ai.requests(await scope());
+    const active = silent ? host.getScope() : await requireStorage('找回绘图结果');
+    if (!active || active.signal.aborted) {
+      if (version === historyVersion) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
+      return;
+    }
+    const requests = await ai.requests(active);
     lifetime.signal.throwIfAborted();
     if (version !== historyVersion) return;
     const selected = history.value;
@@ -2336,13 +2368,13 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     void run(async () => {
       if (current && changed() && path === projects + current.doc.id + '.nrig') {
         const here = current;
-        const entries = await new Archive((await scope()).client.storage.assets).list(path);
+        const entries = await new Archive((await requireStorage('打开 2D 工程')).client.storage.assets).list(path);
         const stored = entries.find((entry) => entry.relativePath === path);
         if (current !== here || !stored || stored.sha256 === here.digest) return;
       }
       if (!path || !(await allowReplace())) return;
       const previous = current, place = epoch;
-      const s = await scope();
+      const s = await requireStorage('打开 2D 工程');
       const { bytes, digest } = await new Archive(s.client.storage.assets).read(path);
       const work = await unpack(bytes);
       if (path !== projects + work.doc.id + '.nrig') throw new Error('存档身份不匹配');
@@ -2374,7 +2406,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     const w = current;
     if (!w || trial) return false;
     const snapshot = atEditor(w);
-    const saved = await save(await scope(), snapshot);
+    const saved = await save(await requireStorage('保存 2D 工程到 Nimi'), snapshot);
     if (!current || current.doc.id !== w.doc.id || lifetime.signal.aborted) return false;
     current = {
       ...current,
@@ -2421,7 +2453,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
             doc: { ...withoutReview(w.doc), name, id: crypto.randomUUID() },
             digest: undefined,
           });
-          const saved = await save(await scope(), duplicate);
+          const saved = await save(await requireStorage('另存工程副本到 Nimi'), duplicate);
           if (current === w && directions.changed(w)) {
             status('已另存「' + name + '」。未发意见和审阅选择留在当前工程，还没有保存。');
           } else if (current === w) {
@@ -2461,7 +2493,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   }
   button('deliver').onclick = () => deliver(false);
   button('framedFile').onclick = () => deliver(true);
-  void listHistory().catch(() => {
+  void listHistory(true).catch(() => {
     if (historyVersion === 1) history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
   });
 
@@ -2801,7 +2833,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     return plan;
   }
   async function listTakes() {
-    const s = await scope();
+    const s = await requireStorage('查看制作记录');
     const options: HTMLOptionElement[] = [];
     for await (const { id, record } of listProductions(s)) {
       if (lifetime.signal.aborted || jobAbort) return;
@@ -2929,7 +2961,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (r.status === 'review' && r.opening) resume.textContent = '沿用睁眼试稿继续';
   }
   async function readTake(id: string) {
-    const s = await scope();
+    const s = await requireStorage('读取制作记录');
     const record = await Production.read(s, id, showReceipt);
     const [work, source] = await Promise.all([record.draft(), record.source()]);
     // The author may reopen an automatically saved take via the production
@@ -3077,7 +3109,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
     if (continuing && (!prior || prior.id !== runs.value)) throw new Error('请先查看要继续的制作记录。');
     if (!prior && !file) throw new Error('请先选择一张有权使用的 PNG 或 JPEG 原画。');
     const drawing = seed ? seed==='eyes'||seed==='occlusion' : !prior || !!prior.illustrator;
-    let verified = await choices(await scope(),drawing);
+    let verified = await choices(await requireAi('让原画动起来', drawing), drawing);
     if (
       request !== latestRead ||
       file !== selectedPNG ||
@@ -3326,7 +3358,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (!signal.aborted && !paused) job(text);
     };
     try {
-      const s = await scope();
+      const s = await requireAi('让原画动起来', !!authorized.illustrator);
       signal.throwIfAborted();
       const verified = await choices(s,!!authorized.illustrator);
       if (JSON.stringify(verified) !== JSON.stringify(authorized))
@@ -3395,13 +3427,16 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (signal.aborted) {
         const id = production?.current.painting?.request;
         const stopped = production;
+        const activeScope = host.getScope();
         job(
-          id && stopped
-            ? await ai.cancelArtwork(await scope(), id, undefined, (error) =>
+          id && stopped && activeScope && !activeScope.signal.aborted
+            ? await ai.cancelArtwork(activeScope, id, undefined, (error) =>
                 settleDrawingFailure(stopped, id, error),
               )
             : '已停止。已提交的步骤仍可能计费。',
         );
+      } else if (isNimiConnectionRequiredError(error)) {
+        job(error.result.prompted ? '' : connectionNotice(error.result));
       } else job(message(error));
       if (production) {
         const owner = production;
@@ -3415,14 +3450,18 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       if (production) {
         const r = production.current;
         showBrief(r);
-        void listHistory().catch(() => {});
+        void listHistory(true).catch(() => {});
       }
     }
   }
   button('send').onclick = () => void make();
   button('find').onclick = () =>
     void run(async () => {
-      if (jobAbort || !history.value) return;
+      if (jobAbort) return;
+      if (!history.value) {
+        await listHistory(false);
+        return;
+      }
       invalidate();
       const controller = (jobAbort = new AbortController());
       busyProduction(true);
@@ -3433,7 +3472,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       let requestId: string | undefined;
       button('stop').onclick = () => controller.abort();
       try {
-        const s = await scope();
+        const s = await requireStorage('找回绘图结果');
         const fmt = ai.requestKind(path);
         const result = await ai.recover(s, path, fmt);
         requestId = result.r.id;
@@ -3466,7 +3505,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
         job('已找回分层原稿，没有重新请求绘图。');
       } catch (error) {
         if (signal.aborted) job('已停止查找，没有重新请求绘图。');
-        else if (error instanceof ai.ArtworkIssue) {
+        else if (isNimiConnectionRequiredError(error)) {
+          job(error.result.prompted ? '' : connectionNotice(error.result));
+        } else if (error instanceof ai.ArtworkIssue) {
           if (requestId && production) await settleDrawingFailure(production, requestId, error);
           job(error.message, undefined, error.diagnostic);
         } else job(message(error));
@@ -3553,7 +3594,7 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
           if (!(await allowReplace()) || production !== record) return;
           const previous = current, place = epoch;
           const project = r.editBase!.project;
-          const archive = new Archive((await scope()).client.storage.assets);
+          const archive = new Archive((await requireStorage('读取原工程')).client.storage.assets);
           const path = projects + project + '.nrig';
           const exists = (await archive.list(path)).some((e) => e.relativePath === path);
           let base: Active;
@@ -3596,7 +3637,9 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
   const directions = feedback(studio, {
     current: () => current,
     reviewEdited: refreshSaved,
-    scope,
+    passiveScope: () => host.getScope(),
+    requireAi,
+    requireStorage,
     position: editorPosition,
     source: (work) => artwork.get(work.original),
     link: (work, source) => artwork.set(work.original, source),
@@ -3630,15 +3673,98 @@ export function mountRigStudio(root: HTMLElement, notifySaved: () => void) {
       status('已应用这次修改。保存工程后可以重开继续。');
     },
   });
+  function resetPrivateWorkspace() {
+    epoch++;
+    if (playing) pausePlayback();
+    current = undefined;
+    loaded = undefined;
+    donor = undefined;
+    trial = undefined;
+    reviewed = undefined;
+    selected.clear();
+    clearRange();
+    if (reference) URL.revokeObjectURL(reference);
+    reference = undefined;
+    selectedPNG = undefined;
+    for (const id of ['preview', 'comparison']) el(id).removeAttribute('src');
+    el('preview').hidden = el('comparison').hidden = true;
+    viewport.hidden = el('editing').hidden = true;
+    el('intro').hidden = false;
+    el('layers').replaceChildren();
+    el('layerTitle').textContent = '图层';
+    el('title').textContent = '原画';
+    el('saved').textContent = '';
+    for (const id of buttons) button(id).disabled = true;
+    button('sourceFile').disabled = true;
+    studio.classList.remove('generating', 'reviewing', 'directing');
+    inspect('generate');
+    status('');
+    host.onPrivateClosed?.();
+  }
+
+  function clearPrivateState() {
+    historyVersion++;
+    history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
+    jobAbort?.abort();
+    production = undefined;
+    previousRun = '';
+    choice = undefined;
+    candidate = undefined;
+    raw = undefined;
+    answers.clear();
+    loadingTakes.clear();
+    runs.replaceChildren();
+    button('retrieve').disabled = true;
+    button('raw').hidden = true;
+    button('adopt').hidden = button('redrawAi').hidden = true;
+    clearFilm();
+    invalidate();
+    directions.clearPrivate();
+    if (current && (current.digest || current.sourceLink)) {
+      resetPrivateWorkspace();
+    } else if (!current && reference && !selectedPNG) {
+      resetPrivateWorkspace();
+    }
+  }
+
+  function onScopeChange(
+    nextScope: NimiAppScope | null,
+    reason: NimiScopeChangeReason,
+    retained: boolean,
+    clearPrivate = false,
+  ) {
+    if (clearPrivate) {
+      clearPrivateState();
+    }
+    if (nextScope) {
+      void listHistory(true).catch(() => {});
+      return;
+    }
+    if (retained || reason === 'transient-disconnect') return;
+    if (reason === 'manual-disconnect') {
+      historyVersion++;
+      history.replaceChildren(new Option('连接 Nimi 后刷新', ''));
+      return;
+    }
+    // signed-out, revoked, or non-retained session-changed: clear private Nimi state.
+    if (!clearPrivate) {
+      clearPrivateState();
+    }
+  }
+
   inspect('generate');
   return {
     open,
+    openSample: () => {
+      void run(() => openSample());
+    },
     takes,
     pick: () => button('pick').click(),
     paint: () => paint(true),
     importFile: (file: File) => {
       void run(() => openFile(file));
     },
+    onScopeChange,
     away: () => {
       if (playing) seek(timeline.valueAsNumber);
     },

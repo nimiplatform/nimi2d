@@ -35,7 +35,7 @@ export class MotionView {
   private readonly bodySha256: string;
 
   constructor(
-    private archive: Archive,
+    private archive: Archive | undefined,
     project: Project,
   ) {
     this.projectId = project.id;
@@ -43,9 +43,14 @@ export class MotionView {
     this.path = 'motion/view/' + project.id + '.json';
   }
 
+  attach(archive: Archive | undefined) {
+    this.archive = archive;
+  }
+
   // The view is a separate conditional write. A shelf reopen can see a
   // new note or selection without any change to the motion revision.
   async reopen(project: Project) {
+    if (!this.archive) return;
     if (project.id !== this.projectId || project.bodySha256 !== this.bodySha256)
       throw new Error('动作工程或身体已改变，请核对原件。');
     const pending = this.writes;
@@ -67,6 +72,7 @@ export class MotionView {
   }
 
   async restore(project: Project): Promise<MotionDraft> {
+    if (!this.archive) return;
     try {
       if (!(await this.archive.list(this.path)).some((a) => a.relativePath === this.path)) return;
       const { bytes, digest } = await this.archive.read(this.path);
@@ -108,11 +114,12 @@ export class MotionView {
       ),
     });
     this.latest = text;
-    if (!this.readable) return this.writes;
+    if (!this.readable || !this.archive) return this.writes;
+    const target = this.archive;
     this.writes = this.writes.then(async () => {
-      if (text !== this.latest || text === this.saved) return;
+      if (text !== this.latest || text === this.saved || this.archive !== target) return;
       try {
-        this.digest = await this.archive.write(this.path, new TextEncoder().encode(text), this.digest);
+        this.digest = await target.write(this.path, new TextEncoder().encode(text), this.digest);
         this.saved = text;
         this.warning = '';
       } catch {

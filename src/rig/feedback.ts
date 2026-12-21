@@ -1,4 +1,5 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
+import { connectionNotice, isNimiConnectionRequiredError } from '../nimi-runtime';
 import { choices, produce, type Choices } from './agent/run';
 import { listProductions, Production } from './agent/record';
 import {
@@ -21,7 +22,9 @@ import { Stage, type Figure } from './stage';
 
 type Editor = {
   current: () => Active | undefined;
-  scope: () => Promise<NimiAppScope>;
+  passiveScope: () => NimiAppScope | null;
+  requireAi: (feature: string, withPaint: boolean) => Promise<NimiAppScope>;
+  requireStorage: (feature: string) => Promise<NimiAppScope>;
   source: (work: Active) => (() => Promise<Blob>) | undefined;
   link: (work: Active, source: () => Promise<Blob>) => void;
   pair: (work: Active, image: Blob) => void;
@@ -364,13 +367,17 @@ export function feedback(root: HTMLElement, editor: Editor) {
       pairing.showModal();
       await new Promise<void>((resolve) => pairing.addEventListener('close', () => resolve(), { once: true }));
       if (pairing.returnValue !== 'use' || !valid()) return;
-      const scope = await editor.scope();
+      const scope = editor.passiveScope();
       if (!valid()) return;
-      const paired = await keep(scope).catch(() => {
-        throw new Error('参考图未能保存到本机，工程没有改变。请检查本机存储后重试。');
-      });
-      if (!valid()) return;
-      editor.pair(paired, image);
+      if (scope && !scope.signal.aborted) {
+        const paired = await keep(scope).catch(() => {
+          throw new Error('参考图未能保存到本机，工程没有改变。请检查本机存储后重试。');
+        });
+        if (!valid()) return;
+        editor.pair(paired, image);
+      } else {
+        editor.pair(work, image);
+      }
       report(state, '');
     } catch (error) {
       if (valid()) report(state, editor.message(error), true);
@@ -382,8 +389,9 @@ export function feedback(root: HTMLElement, editor: Editor) {
     }
   };
   async function recover(work: Active, state: Session) {
+    const s = editor.passiveScope();
+    if (!s || s.signal.aborted) return;
     const draft = savedDraft(work.doc, state.submitted);
-    const s = await editor.scope();
     const here = () => !!isHere(state) && !state.sending && !state.suggestion;
     const history = await recentFeedback(work, listProductions(s), draft?.id, here);
     if (!history?.latest || !here()) return;
@@ -473,7 +481,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
       withPaint = !!source && paint.checked;
     button('askForChange').disabled = true;
     try {
-      const models = await choices(await editor.scope(), withPaint);
+      const models = await choices(await editor.requireAi('一起改 · AI 调整', withPaint), withPaint);
       if (
         !isHere(state) ||
         work !== editor.current() ||
@@ -505,7 +513,11 @@ export function feedback(root: HTMLElement, editor: Editor) {
       report(state, '');
       approve.disabled = false;
     } catch (e) {
-      report(state, editor.message(e), true);
+      if (isNimiConnectionRequiredError(e)) {
+        report(state, e.result.prompted ? '' : connectionNotice(e.result), !e.result.prompted);
+      } else {
+        report(state, editor.message(e), true);
+      }
     } finally {
       controls();
     }
@@ -572,8 +584,8 @@ export function feedback(root: HTMLElement, editor: Editor) {
     controls();
     let job: Production | undefined;
     try {
-      const scope = await editor.scope(),
-        drawing = !!q.models.illustrator;
+      const drawing = !!q.models.illustrator;
+      const scope = await editor.requireAi('一起改 · AI 调整', drawing);
       const models = await choices(scope, drawing);
       if (JSON.stringify(models) !== JSON.stringify(q.models))
         throw new Error('模型配置已改变，请重新核对。');
@@ -641,7 +653,11 @@ export function feedback(root: HTMLElement, editor: Editor) {
     } catch (e) {
       if (!editor.signal.aborted) {
         if (job) await receive(state, job).catch(() => {});
-        report(state, editor.message(e), true);
+        if (isNimiConnectionRequiredError(e)) {
+          report(state, e.result.prompted ? '' : connectionNotice(e.result), !e.result.prompted);
+        } else {
+          report(state, editor.message(e), true);
+        }
       }
     } finally {
       active = undefined;
@@ -724,7 +740,11 @@ export function feedback(root: HTMLElement, editor: Editor) {
       refresh();
       input.focus();
     } catch (e) {
-      report(state, editor.message(e), true);
+      if (isNimiConnectionRequiredError(e)) {
+        report(state, e.result.prompted ? '' : connectionNotice(e.result), !e.result.prompted);
+      } else {
+        report(state, editor.message(e), true);
+      }
     } finally {
       controls();
     }
@@ -733,7 +753,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
   button('watchChange').onclick = () => void accept(true);
   async function ensureCurrent(p: Proposal, work: Active) {
     const r = p.job.current;
-    const latest = await Production.read(await editor.scope(), r.id, () => {});
+    const latest = await Production.read(await editor.requireStorage('应用 AI 修改'), r.id, () => {});
     const now = latest.current;
     if (
       !belongsTo(work, now) ||
@@ -768,6 +788,21 @@ export function feedback(root: HTMLElement, editor: Editor) {
       .then(refresh)
       .catch((error) => report(state, editor.message(error), true));
   }
+  function clearPrivate() {
+    sessions.clear();
+    shown = undefined;
+    quoted = undefined;
+    compared = undefined;
+    items = [];
+    picking = undefined;
+    pairing.close('cancel');
+    sheet.close();
+    releaseFrame();
+    dialog.close();
+    el('conversation').replaceChildren();
+    progress.textContent = '';
+    refresh();
+  }
   function close() {
     picking = undefined;
     pairing.close('cancel');
@@ -783,6 +818,7 @@ export function feedback(root: HTMLElement, editor: Editor) {
     draft: (work: Active) => session(work).draft,
     skipped,
     returned,
+    clearPrivate,
     close,
     running: () => !!active,
   };

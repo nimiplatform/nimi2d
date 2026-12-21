@@ -42,6 +42,7 @@ export const layout = `
       <h2>打开原画</h2>
       <button class="primary" id="pick">选择分层稿</button>
       <p>RGB 8 位 PSD 或静态 SVG</p>
+      <button id="trySample">试玩示例角色</button>
       <button id="png">选择 PNG 或 JPEG 原画</button>
     </div>
     <input hidden type="file" id="file" accept=".svg,.psd,.nrig"/>

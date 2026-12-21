@@ -1,9 +1,11 @@
 schema_version: 2
 app_id: ai.nimi.studio
+public_slug: nimi2d
 profile: standalone
 manifest_role: submitted-input
 carriers:
   - managed-web
+  - web
 locales:
   en:
     display_name: Nimi 2D Studio
@@ -12,6 +14,7 @@ locales:
     display_name: Nimi 2D Studio
     summary: 让立绘或分层稿动起来，边看边说想改哪里。也能编辑 VRM 动作，导出 GLB 或 VRMA。
 surface_tone: dark
+access_mode: guest-preview
 app_access:
   - runtime.consume
   - agent.work
@@ -70,3 +73,5 @@ metadata:
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:1517
+  web:
+    command: pnpm run dev:web-renderer

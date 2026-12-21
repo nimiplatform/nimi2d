@@ -1,7 +1,16 @@
-import type { NimiAppScope } from '@nimiplatform/app-shell';
+import type {
+  NimiAppScope,
+  NimiScopeChangeReason,
+  NimiShellRequireRuntimeOptions,
+} from '@nimiplatform/app-shell';
 import { VRMUtils, type VRM } from '@pixiv/three-vrm';
 import { ZodError, type ZodNumber } from 'zod';
 import { inspectBody, sha256, type Body } from './glb';
+import {
+  connectionNotice,
+  isDesktopNativeClient,
+  isNimiConnectionRequiredError,
+} from './nimi-runtime';
 import {
   atTime,
   blinkPreviewTime,
@@ -105,6 +114,10 @@ export function notice(text: string, error = false) {
   get('notice').classList.toggle('error', error);
 }
 export function report(error: unknown) {
+  if (isNimiConnectionRequiredError(error)) {
+    notice(error.result.prompted ? '' : connectionNotice(error.result), !error.result.prompted);
+    return;
+  }
   notice(
     error instanceof ZodError
       ? '输入有误 · ' + error.issues[0].message
@@ -158,8 +171,23 @@ export class RequestForm {
     }
   }
 }
+export interface MotionHost {
+  getScope(): NimiAppScope | null;
+  requireScope(options: NimiShellRequireRuntimeOptions, signal?: AbortSignal): Promise<NimiAppScope>;
+  isDesktopCarrier(): boolean;
+  onPrivateClosed?: () => void;
+}
 type LocalForm = RequestForm & { view: MotionView; revisit?: boolean };
-type Session = OpenProject & { body: Body; model: VRM; support: ExpressionSupport; form: LocalForm };
+type Session = OpenProject & {
+  body: Body;
+  model: VRM;
+  support: ExpressionSupport;
+  form: LocalForm;
+  origin: 'local' | 'managed';
+  persisted: boolean;
+  lastSaved?: OpenProject;
+  bodyBytes?: Uint8Array<ArrayBuffer>;
+};
 
 // A shelf selection rechecks both files even if the editor is still mounted.
 // An unresolved initial write can also reopen as a candidate at the same digest.
@@ -195,8 +223,11 @@ export function motionQueue(signal: AbortSignal, opened: () => number) {
   return { enqueue, inProject };
 }
 
-export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved: () => void) {
-  const archive = new Archive(scope.client.storage.assets);
+export function createEditor(host: MotionHost, enter: () => void, notifySaved: () => void) {
+  const lifetime = new AbortController();
+  let currentScope: NimiAppScope | null = host.getScope();
+  const activeArchive = (s: NimiAppScope | null = currentScope) =>
+    s && !s.signal.aborted ? new Archive(s.client.storage.assets) : null;
   let session: Session | undefined;
   let stage: Stage | undefined;
   let viewed: Motion | undefined;
@@ -222,10 +253,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const receipts = new Map<string, PartnerReceipt>();
   const tracking = document.createElement('div');
   get('workState').after(tracking);
-  const serve = createSuggestionReceiver(scope);
+  let receiverScope: NimiAppScope | null = null;
+  let serve: ReturnType<typeof createSuggestionReceiver> | undefined;
   let sharing: { controller: AbortController; ready: boolean } | undefined;
   let partners: readonly Partner[] = [];
-  const { enqueue, inProject } = motionQueue(scope.signal, () => opened);
+  const { enqueue, inProject } = motionQueue(lifetime.signal, () => opened);
   let opening = 0;
   const current = () => session!.project.current.motion;
   // Keep the latest input visible while previous saves settle. Writes are
@@ -235,8 +267,14 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   const active = () => displayed().blinks.find((b) => b.id === selected)!;
   function run(work: () => Promise<void>) {
     return inProject(work).catch((e) => {
-      if (!scope.signal.aborted) report(e);
+      if (!lifetime.signal.aborted) report(e);
     });
+  }
+  function updateCrossApp() {
+    const crossApp = get('crossApp');
+    const desktop = host.isDesktopCarrier();
+    crossApp.hidden = !desktop;
+    if (!desktop) stopSharing();
   }
   function updateAddress() {
     button('connect').textContent = !sharing ? '接收建议' : sharing.ready ? '停止接收' : '正在连接…';
@@ -248,17 +286,71 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     sharing = undefined;
     updateAddress();
   }
+  async function ensurePersisted(s: NimiAppScope): Promise<OpenProject> {
+    if (!session) throw new Error('没有打开的动作工程。');
+    const archive = new Archive(s.client.storage.assets);
+    if (!session.persisted) {
+      if (!session.bodyBytes) throw new Error('请重新打开原始 VRM 后再保存到 Nimi。');
+      await archive.storeBody(session.bodyBytes);
+      const saved = await archive.save(session.project);
+      lifetime.signal.throwIfAborted();
+      if (!session) throw new Error('工程已关闭。');
+      session = {
+        ...session,
+        ...saved,
+        origin: 'managed',
+        persisted: true,
+        lastSaved: saved,
+        bodyBytes: undefined,
+      };
+      session.form.view.attach(archive);
+      saveView(session.form);
+      notifySaved();
+      motionActions();
+      return saved;
+    }
+    if (session.lastSaved && session.lastSaved.project.revision < session.project.revision) {
+      const saved = await archive.save(session.project, session.lastSaved);
+      lifetime.signal.throwIfAborted();
+      if (!session) throw new Error('工程已关闭。');
+      session = { ...session, ...saved, lastSaved: saved };
+      session.form.view.attach(archive);
+      notifySaved();
+      motionActions();
+      return saved;
+    }
+    session.form.view.attach(archive);
+    return session.lastSaved ?? { project: session.project, digest: session.digest };
+  }
   async function share() {
     if (sharing) {
       stopSharing();
       return;
     }
     if (!session) return;
+    if (!host.isDesktopCarrier()) {
+      report(new Error('跨应用建议仅在桌面端 Nimi 中可用。'));
+      return;
+    }
+    let s: NimiAppScope;
+    try {
+      s = await host.requireScope({ feature: '接收其他应用的建议', action: 'partners' }, lifetime.signal);
+      if (!isDesktopNativeClient(s.client)) throw new Error('跨应用建议需要本机桌面版本。');
+      await enqueue(() => ensurePersisted(s));
+    } catch (error) {
+      if (!lifetime.signal.aborted) report(error);
+      return;
+    }
+    if (!session || lifetime.signal.aborted || s.signal.aborted) return;
+    if (receiverScope !== s || !serve) {
+      receiverScope = s;
+      serve = createSuggestionReceiver(s);
+    }
     const projectId = session.project.id;
     const receiver = { controller: new AbortController(), ready: false };
     sharing = receiver;
     updateAddress();
-    const signal = AbortSignal.any([scope.signal, receiver.controller.signal]);
+    const signal = AbortSignal.any([lifetime.signal, s.signal, receiver.controller.signal]);
     const ready = () => {
       receiver.ready = true;
       updateAddress();
@@ -375,7 +467,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       if (ticket === opening) await work(ticket);
     })
       .catch((e) => {
-        if (ticket === opening && !scope.signal.aborted) report(e);
+        if (ticket === opening && !lifetime.signal.aborted) report(e);
       })
       .finally(() => {
         if (ticket === opening) button('motionTab').disabled = get('motion').inert = false;
@@ -383,10 +475,13 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   function open(file: string) {
     load(async (ticket) => {
-      const saved = await readMotionForOpen(archive, file, session);
+      const s = await host.requireScope({ feature: '打开动作工程', action: 'storage' }, lifetime.signal);
+      const archive = new Archive(s.client.storage.assets);
+      const saved = await readMotionForOpen(archive, file, session?.persisted ? session.lastSaved ?? session : undefined);
       if (ticket !== opening) return;
       const project = saved?.project ?? session!.project;
       const form = forms.get(project.id);
+      form?.view.attach(archive);
       let latest = await form?.view.reopen(project);
       if (ticket !== opening) return;
       if (latest && form?.view.unsaved) {
@@ -397,7 +492,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
         if (ticket !== opening) return;
         if (!replace) latest = undefined;
       }
-      if (saved) return mount(saved.project, saved.data, ticket, saved.digest, latest);
+      if (saved) return mount(saved.project, saved.data, ticket, saved.digest, latest, s);
       if (!session) return;
       if (latest) {
         Object.assign(session.form, latest);
@@ -445,7 +540,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   let editPosition: (MotionCursor & { timelineChoice: number; scrollTop: number }) | undefined;
   let delayed: number | undefined;
   function showViewWarning(form: LocalForm) {
-    if (scope.signal.aborted || session?.form !== form) return;
+    if (lifetime.signal.aborted || session?.form !== form) return;
     viewWarning.textContent = form.view.warning;
     viewWarning.hidden = !form.view.warning;
   }
@@ -507,6 +602,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     ticket: number,
     digest?: string,
     latest?: Pick<LocalForm, 'view' | 'draft'>,
+    explicitScope?: NimiAppScope,
   ) {
     const body = inspectBody(data);
     if (body.limitations.length) throw new Error(body.limitations.join(' '));
@@ -514,18 +610,25 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       throw new Error('身体与工程摘要不匹配，请选择原始 VRM。');
     const model = await loadModel(data);
     let form = forms.get(project.id);
+    const liveArchive = activeArchive(explicitScope ?? currentScope);
+    const origin: 'local' | 'managed' = digest ? 'managed' : 'local';
+    let persisted = Boolean(digest);
+    let savedDigest = digest ?? '';
     try {
-      scope.signal.throwIfAborted();
-      if (!digest) {
-        await archive.storeBody(data);
-        digest = (await archive.save(project)).digest;
+      lifetime.signal.throwIfAborted();
+      if (!digest && liveArchive) {
+        await liveArchive.storeBody(data);
+        savedDigest = (await liveArchive.save(project)).digest;
+        persisted = true;
       }
       if (!form) {
-        const view = new MotionView(archive, project);
+        const view = new MotionView(persisted ? liveArchive ?? undefined : undefined, project);
         form = Object.assign(new RequestForm(), { view });
         form.draft = await view.restore(project);
+      } else if (persisted && liveArchive) {
+        form.view.attach(liveArchive);
       }
-      scope.signal.throwIfAborted();
+      lifetime.signal.throwIfAborted();
       // Loading the model can outlive a newer choice on the project shelf.
       if (ticket !== opening) {
         VRMUtils.deepDispose(model.scene);
@@ -544,7 +647,18 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     if (form.draft?.workId && hasSuggestion(project, form.draft.workId)) form.draft = undefined;
     const support = expressionSupport(model);
     forms.set(project.id, form);
-    session = { project, digest, body, model, support, form };
+    session = {
+      project,
+      digest: savedDigest,
+      body,
+      model,
+      support,
+      form,
+      origin: persisted ? 'managed' : 'local',
+      persisted,
+      lastSaved: persisted ? { project, digest: savedDigest } : undefined,
+      bodyBytes: persisted ? undefined : data,
+    };
     for (const preset of ['happy', 'aa'] as const) {
       input(preset).disabled = !support[preset];
       input(preset).value = '0';
@@ -566,8 +680,10 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       ? '此身体缺少有效的' + missing.join('、') + '形变。'
       : body.warnings.join(' ');
     restorePosition(session);
-    if (!get('motion').hidden) notice('动作已保存到本机');
-    await checkPending();
+    if (!get('motion').hidden) {
+      notice(persisted ? '动作已保存到本机' : '当前为本地编辑 · 可随时导出 VRMA 或工程 JSON');
+    }
+    if (persisted && liveArchive) await checkPending();
   }
   function restorePosition({ form, project }: Session) {
     position++;
@@ -590,12 +706,15 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     refresh();
   }
   async function checkPending() {
-    if (!session) return;
+    if (!session || !session.persisted) return;
+    const archive = activeArchive();
+    if (!archive) return;
+    const activeScope = currentScope;
     const { project, form } = session;
     const reading = form.readPending(archive, project);
     workControls();
     const found = await reading;
-    scope.signal.throwIfAborted();
+    if (lifetime.signal.aborted || activeScope?.signal.aborted) return;
     if (session?.form !== form) return;
     if (found) for (const receipt of found) receipts.set(receipt.workId, receipt);
     workControls();
@@ -604,14 +723,24 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   async function commit(next: Project, sameView = false) {
     if (!session) return;
-    if (!get('motion').hidden) notice('正在保存…');
-    await present(await archive.save(next, session), sameView);
+    const archive = session.persisted ? activeArchive() : null;
+    if (archive) {
+      if (!get('motion').hidden) notice('正在保存…');
+      const saved = await archive.save(next, session.lastSaved);
+      await present(saved, sameView, undefined, true);
+    } else {
+      await present({ project: next, digest: session.digest }, sameView, undefined, false);
+    }
   }
-  async function present(saved: OpenProject, sameView: boolean, submitted?: Motion) {
-    if (scope.signal.aborted || !session) return;
+  async function present(saved: OpenProject, sameView: boolean, submitted?: Motion, synced = true) {
+    if (lifetime.signal.aborted || !session) return;
     const next = saved.project;
-    session = { ...session, ...saved };
-    notifySaved();
+    session = {
+      ...session,
+      ...saved,
+      ...(synced ? { persisted: true, lastSaved: saved } : {}),
+    };
+    if (synced) notifySaved();
     button('motionName').textContent = projectTitle(next.name);
     updateAddress();
     // An older acknowledgement must not repaint over a newer manual edit.
@@ -629,7 +758,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       input('auto').parentElement!.hidden = true;
       input('auto').checked = false;
     }
-    if (!get('motion').hidden) notice('动作已保存到本机');
+    motionActions();
+    if (!get('motion').hidden) {
+      notice(
+        synced
+          ? '动作已保存到本机'
+          : session.persisted
+            ? '已更新本地预览 · 连接 Nimi 后可保存，或直接导出 VRMA / JSON'
+            : '当前为本地编辑 · 可随时导出 VRMA 或工程 JSON',
+      );
+    }
   }
   function editError(error: unknown, reason: string) {
     return error instanceof ZodError && error.issues[0].code === 'custom'
@@ -641,6 +779,11 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     button('backup').disabled = !!draft;
     button('deliver').disabled =
       !!draft || !!viewed || !!unavailableExpression(session!.body, current(), session!.support);
+    const needsSync =
+      !!session && (!session.persisted || (session.lastSaved?.project.revision ?? 0) < session.project.revision);
+    const saveBtn = button('saveMotion');
+    saveBtn.hidden = !needsSync;
+    saveBtn.disabled = !!draft;
     for (const card of candidateChecks) card.controls();
   }
   function update(fn: (m: Motion) => Motion, reason: string, target?: number | 'posture', added?: Clip) {
@@ -674,17 +817,23 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       (submitted.expressions?.length ?? 0) < (before.expressions?.length ?? 0)
     )
       refresh(true);
-    notice('正在保存…');
+    notice(session.persisted && activeArchive() ? '正在保存…' : '');
     run(async () => {
       if (!session || key !== opened) return;
       try {
-        const saved = await archive.save(edit(session.project, fn(current()), reason), session);
-        await present(saved, false, submitted);
-        if (scope.signal.aborted || key !== opened || viewed || draft || cursor !== timelineChoice) return;
+        const nextProject = edit(session.project, fn(current()), reason);
+        const archive = session.persisted ? activeArchive() : null;
+        if (archive) {
+          const saved = await archive.save(nextProject, session.lastSaved);
+          await present(saved, false, submitted, true);
+        } else {
+          await present({ project: nextProject, digest: session.digest }, false, submitted, false);
+        }
+        if (lifetime.signal.aborted || key !== opened || viewed || draft || cursor !== timelineChoice) return;
         if (target === 'posture' && !timelineChoice) previewPosture(current());
         else if (typeof target === 'number') seek(target);
       } catch (e) {
-        if (scope.signal.aborted || key !== opened) return;
+        if (lifetime.signal.aborted || key !== opened) return;
         if (draft === submitted) {
           draft = undefined;
           refresh(true);
@@ -1389,21 +1538,33 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       (r) => r.projectId === project.id && !hasSuggestion(project, r.workId),
     );
   }
-  async function forget(receipt: PartnerReceipt) {
-    await archive.forget(receipt);
+  async function forget(receipt: PartnerReceipt, archiveOverride?: Archive) {
+    const target = archiveOverride ?? activeArchive();
+    if (!target) {
+      const s = await host.requireScope({ feature: '更新伙伴任务记录', action: 'storage' }, lifetime.signal);
+      await new Archive(s.client.storage.assets).forget(receipt);
+    } else {
+      await target.forget(receipt);
+    }
     receipts.delete(receipt.workId);
   }
-  async function finish(receipt: PartnerReceipt, message: string, initial?: OpenProject) {
+  async function finish(
+    receipt: PartnerReceipt,
+    message: string,
+    initial?: OpenProject,
+    activeScope?: NimiAppScope,
+  ) {
+    const archive = activeArchive(activeScope ?? currentScope);
     try {
-      await forget(receipt);
+      await forget(receipt, archive ?? undefined);
     } catch {
-      if (initial) {
-        scope.signal.throwIfAborted();
+      if (initial && archive) {
+        (activeScope ?? currentScope)?.signal.throwIfAborted();
         const actual = await archive.open('motion/projects/' + initial.project.id + '.json');
-        scope.signal.throwIfAborted();
+        (activeScope ?? currentScope)?.signal.throwIfAborted();
         if (actual.digest !== initial.digest) throw new Error('工程已更新，请重新打开。');
         if (actual.project.candidates.some((c) => c.id === receipt.workId)) {
-          await present(actual, !!viewed);
+          await present(actual, !!viewed, undefined, true);
           message = '未能确认初次采用，已保留候选。';
         }
       } else message += '本地核对记录尚未移除。';
@@ -1482,7 +1643,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               ))
             )
               return;
-            scope.signal.throwIfAborted();
+            lifetime.signal.throwIfAborted();
             await forget(receipt);
             if (session?.project.id === receipt.projectId)
               session.form.message = '已停止本地跟踪。原任务结果未确认。';
@@ -1496,13 +1657,20 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
   }
   async function ask(previous?: PartnerReceipt, cancel = false) {
     if (!session || task || session.form.archiveCheck || (!previous && (viewed || pendingWork().length))) return;
-    const { project: base, form } = session;
     const before = position;
     const auto = !previous && input('auto').checked;
     const prompt = previous?.request ?? promptField.value.trim();
     const agent = selectedPartner();
     if (!previous && !agent) throw new Error('请先选择可用伙伴。');
     if (!prompt) throw new Error('请先输入希望伙伴修改的内容。');
+    const s = await host.requireScope({ feature: '请伙伴调整动作', action: 'partners' }, lifetime.signal);
+    const archive = new Archive(s.client.storage.assets);
+    if (!session || session.form.archiveCheck) return;
+    if (!session.persisted || (session.lastSaved && session.lastSaved.project.revision < session.project.revision)) {
+      await enqueue(() => ensurePersisted(s));
+    }
+    if (!session) return;
+    const { project: base, form } = session;
     // Keep the submitted revision separate from later typing, even if the
     // author retypes the same words before a slow receipt arrives.
     if (!previous) form.draft = { text: promptField.value };
@@ -1520,12 +1688,12 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     workControls();
     try {
       const candidate = previous
-        ? await recoverPartner(scope, base, previous, cancel)
-        : await askPartner(scope, agent!, base, prompt, controller.signal, async (r) => {
+        ? await recoverPartner(s, base, previous, cancel)
+        : await askPartner(s, agent!, base, prompt, controller.signal, async (r) => {
             receipt = r;
             submitted.workId = r.workId;
             receipts.set(r.workId, r);
-            scope.signal.throwIfAborted();
+            s.signal.throwIfAborted();
             if (submitted === form.draft) saveView(form);
             if (!controller.signal.aborted) form.message = '伙伴正在处理。你可以继续手动编辑。';
             workControls();
@@ -1534,15 +1702,15 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
               tracked = true;
             } catch {
               form.message = '任务已提交，核对记录暂时无法保存。请勿关闭 Studio。';
-              if (!scope.signal.aborted) workControls();
+              if (!s.signal.aborted) workControls();
             }
           });
-      scope.signal.throwIfAborted();
+      s.signal.throwIfAborted();
       await enqueue(async () => {
         const visible = session?.project.id === base.id;
-        const open = visible ? session! : await archive.open('motion/projects/' + base.id + '.json');
+        const open = visible ? session!.lastSaved ?? session! : await archive.open('motion/projects/' + base.id + '.json');
         const untouched = () => {
-          scope.signal.throwIfAborted();
+          s.signal.throwIfAborted();
           return auto && tracked && before === position && visible && !viewed && !controller.signal.aborted;
         };
         const needsReview = untouched() && review(candidate).some(Boolean);
@@ -1557,7 +1725,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           if (next.current !== open.project.current) {
             const saved = await archive.saveInitial(open, next, offer(open.project, candidate), untouched);
             next = saved.project;
-            await present(saved, next.current === open.project.current);
+            await present(saved, next.current === open.project.current, undefined, true);
             deferred = !!saved.deferred;
             if (next.current !== open.project.current) initial = saved;
           } else if (visible) await commit(next, true);
@@ -1566,9 +1734,9 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
             notifySaved();
           }
         }
-        scope.signal.throwIfAborted();
-        const warning = receipt && !deferred ? await finish(receipt, '', initial) : '';
-        scope.signal.throwIfAborted();
+        s.signal.throwIfAborted();
+        const warning = receipt && !deferred ? await finish(receipt, '', initial, s) : '';
+        s.signal.throwIfAborted();
         form.message = '';
         if (form.draft?.workId === candidate.id) {
           form.draft = undefined;
@@ -1579,7 +1747,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           notice(warning || '已自动采用到本地', !!warning);
       });
     } catch (e) {
-      if (scope.signal.aborted) return;
+      if (lifetime.signal.aborted || s.signal.aborted) return;
       if (form.draft?.text.trim() !== prompt) form.failed = prompt;
       if (e instanceof PartnerBusy) {
         form.message = e.message;
@@ -1588,7 +1756,7 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           get('workState').scrollIntoView({ block: 'nearest' });
         }
       } else if (e instanceof WorkEnded && receipt) {
-        form.message = await finish(receipt, e.message);
+        form.message = await finish(receipt, e.message, undefined, s);
       } else {
         form.message = receipt
           ? '结果尚未确认。请核对原任务，不会重新提交。'
@@ -1597,14 +1765,14 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       }
     } finally {
       task = undefined;
-      if (!scope.signal.aborted) workControls();
+      if (!lifetime.signal.aborted) workControls();
     }
   }
   function bind() {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) leaveView();
-    }, { signal: scope.signal });
-    window.addEventListener('pagehide', leaveView, { signal: scope.signal });
+    }, { signal: lifetime.signal });
+    window.addEventListener('pagehide', leaveView, { signal: lifetime.signal });
     for (const event of ['pointerdown', 'keydown', 'input', 'change', 'click', 'wheel']) {
       get('motion').addEventListener(event, () => {
         position++;
@@ -1802,9 +1970,16 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
           ))
         )
           return;
-        scope.signal.throwIfAborted();
+        lifetime.signal.throwIfAborted();
         download(p.name + '.vrma', exportMotion(body, p.bodySha256, p.current.motion, session!.support));
         notice('播放时请搭配原始角色文件。');
+      });
+    button('saveMotion').onclick = () =>
+      run(async () => {
+        if (!session) return;
+        const s = await host.requireScope({ feature: '保存动作工程到 Nimi', action: 'storage' }, lifetime.signal);
+        await ensurePersisted(s);
+        if (!get('motion').hidden) notice('动作已保存到本机');
       });
     promptField.oninput = () => {
       if (session) session.form.draft = { text: promptField.value };
@@ -1829,17 +2004,37 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
     };
   }
   bind();
+  updateCrossApp();
 
-  async function refreshPartners() {
+  function setPartnerPlaceholder(text: string) {
+    select('partner').replaceChildren(new Option(text, ''));
+    partners = [];
+    updateSubmit();
+  }
+
+  async function refreshPartners(silent = false) {
     const target = select('partner');
     const refresh = button('refreshPartners');
+    let s = currentScope;
+    if (!s || s.signal.aborted) {
+      if (silent) {
+        setPartnerPlaceholder('连接 Nimi 后选择伙伴');
+        return;
+      }
+      try {
+        s = await host.requireScope({ feature: '刷新伙伴列表', action: 'partners' }, lifetime.signal);
+      } catch (e) {
+        if (!lifetime.signal.aborted) report(e);
+        return;
+      }
+    }
     refresh.disabled = true;
     target.replaceChildren(new Option('正在读取伙伴…', ''));
     partners = [];
     updateSubmit();
     try {
-      const all = await scope.client.agentWork.listReferences();
-      if (scope.signal.aborted) return;
+      const all = await s.client.agentWork.listReferences();
+      if (lifetime.signal.aborted || s.signal.aborted) return;
       partners = all;
       target.replaceChildren(
         new Option(all.length ? '选择一位伙伴' : '暂无可用伙伴', ''),
@@ -1848,25 +2043,100 @@ export function createEditor(scope: NimiAppScope, enter: () => void, notifySaved
       restorePartner();
       updateSubmit();
     } catch (e) {
-      if (!scope.signal.aborted) {
+      if (!lifetime.signal.aborted && !s.signal.aborted) {
         target.replaceChildren(new Option('伙伴列表不可用', ''));
-        report(e);
+        if (!silent) report(e);
       }
     } finally {
       refresh.disabled = false;
     }
   }
-  button('refreshPartners').onclick = () => void refreshPartners();
-  void refreshPartners();
+  button('refreshPartners').onclick = () => void refreshPartners(false);
+  void refreshPartners(true);
+
+  function closePrivateSession() {
+    if (!session || (session.origin !== 'managed' && !session.persisted)) return;
+    opened++;
+    opening++;
+    stopSharing();
+    pause();
+    flushView();
+    task?.controller?.abort();
+    VRMUtils.deepDispose(session.model.scene);
+    stage?.close();
+    stage = undefined;
+    session = undefined;
+    viewed = undefined;
+    compared = undefined;
+    gazeTrial = undefined;
+    draft = undefined;
+    get<HTMLDialogElement>('dialog').close();
+    get<HTMLDialogElement>('rename').close();
+    host.onPrivateClosed?.();
+  }
+
+  function clearPrivateState() {
+    task?.controller?.abort();
+    receipts.clear();
+    for (const [id, form] of forms) {
+      if (session?.project.id === id && session.origin === 'local' && !session.persisted) form.view.attach(undefined);
+      else forms.delete(id);
+    }
+    setPartnerPlaceholder('连接 Nimi 后选择伙伴');
+    closePrivateSession();
+  }
+
+  function onScopeChange(
+    nextScope: NimiAppScope | null,
+    reason: NimiScopeChangeReason,
+    retained: boolean,
+    clearPrivate = false,
+  ) {
+    const previousScope = currentScope;
+    currentScope = nextScope;
+    if (previousScope !== nextScope) stopSharing();
+    updateCrossApp();
+    if (clearPrivate) {
+      clearPrivateState();
+    }
+    if (nextScope) {
+      const archive = new Archive(nextScope.client.storage.assets);
+      if (session?.persisted) {
+        session.form.view.attach(archive);
+        void checkPending().catch(() => {});
+      }
+      void refreshPartners(true);
+      if (session) motionActions();
+      return;
+    }
+    if (retained || reason === 'transient-disconnect') {
+      if (session) motionActions();
+      return;
+    }
+    if (reason === 'manual-disconnect') {
+      session?.form.view.attach(undefined);
+      setPartnerPlaceholder('连接 Nimi 后选择伙伴');
+      if (session) motionActions();
+      return;
+    }
+    // signed-out, revoked, or non-retained session-changed: clear private Nimi state.
+    if (!clearPrivate) {
+      clearPrivateState();
+    }
+    if (session) motionActions();
+  }
+
   return {
     open,
     importFiles,
+    onScopeChange,
     away() {
       pause();
       flushView();
       position++;
     },
     close() {
+      lifetime.abort();
       opened++;
       opening++;
       button('motionTab').disabled = get('motion').inert = false;

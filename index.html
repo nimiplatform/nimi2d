@@ -22,7 +22,8 @@
           <div class="row shelfTop">
             <h1>最近工程</h1>
             <span></span>
-            <button id="takes" hidden>制作记录</button>
+            <button id="sample">试玩示例角色</button>
+            <button id="takes">制作记录</button>
             <button id="open" title="打开 NRIG，或同时选择 JSON 与原始 VRM">
               <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h8v3M3 19h16l3-8H6z" /></svg>打开工程…
             </button>
@@ -56,7 +57,7 @@
             <input type="search" id="search" placeholder="搜索工程" aria-label="搜索工程" />
           </div>
           <div id="recent"></div>
-          <p id="noProjects">正在读取本机工程…</p>
+          <p id="noProjects"></p>
         </div>
       </section>
       <input id="files" type="file" hidden />
@@ -78,6 +79,7 @@
             <div id="exports" popover>
               <button id="deliver">动画 · VRMA<small>搭配原始角色播放</small></button>
               <button id="backup">工程 · JSON<small>保留修改、指令和候选，需另存角色文件</small></button>
+              <button id="saveMotion" hidden>保存到 Nimi 工程库<small>同步本机存档，便于重开或请伙伴协作</small></button>
             </div>
           </div>
           <div id="viewport">
@@ -231,7 +233,7 @@
                   ><button id="cancel" type="button" hidden>取消任务</button>
                 </div>
               </form>
-              <details>
+              <details id="crossApp">
                 <summary>接收其他应用的建议</summary>
                 <small>开启后，获授权的应用可凭工程编号和修订建议调整前倾。只保留候选，不发送原件。</small>
                 <button id="connect">接收建议</button>

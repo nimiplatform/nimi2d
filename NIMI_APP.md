@@ -1,6 +1,12 @@
 # Nimi 2D Studio
 
-Turn a portrait into a desktop companion that breathes, blinks and responds. Sign in to Nimi Home, open Studio and start in **工程** (Projects). Use only material you have permission to use.
+Turn a portrait or layered drawing into a character that breathes, blinks and responds, or edit VRM 1.0 motions and export GLB or VRMA. Use only material you have permission to use.
+
+## Desktop and Web
+
+- **Start locally without signing in**: On Web (`guest-preview`) or before connecting a Nimi PC, open **试玩示例角色** to explore the built-in layered character, choose **导入分层稿** for a local PSD or SVG, choose **制作动作** for a local VRM 1.0 character, or choose **打开工程…** for an `.nrig` file or a JSON + VRM pair. All timeline editing, layer binding, previews and local file exports (GLB, NRIG, VRMA, JSON and layered source) run locally in the studio.
+- **Connect Nimi on demand**: Saving projects to your Nimi PC library, opening saved projects or **制作记录**, generating or refining artwork with AI models, and asking a companion to refine VRM motions connect to your Nimi PC through Nimi Center only when you choose those actions.
+- **Desktop-only integration**: **接收其他应用的建议** lets authorised desktop apps propose VRM lean adjustments in the desktop version of Nimi 2D Studio and is not available in the browser.
 
 ## Start with one picture
 
@@ -36,13 +42,13 @@ Choose **制作动作** and select a VRM 1.0 character with eye bones, bone-base
 
 - Adjusting the lean preserves the gaze target by default. Locking eye curves can let the gaze drift. If a smile weakens a blink, select the smile clip and try **眨眼或张口时减弱笑容**. Overlays in **试演** are previews only.
 - In **建议**, ask a companion to help. Nimi sends your request and motion settings. The character file stays local. Cloud charges may apply. Automatic local acceptance requires your opt-in and a first draft that passes checks. Review later suggestions individually. Revisit skipped ones in **再看未采用的建议**.
-- Enable **接收其他应用的建议** separately to let authorised apps propose lean changes using the project ID and revision. You review each proposal.
+- Enable **接收其他应用的建议** separately in the desktop version to let authorised apps propose lean changes using the project ID and revision. You review each proposal. This option is unavailable in the browser.
 
 ## Save and export
 
 - For **2D projects**, choose **保存**. Reopen from **工程** to return to the saved frame. If you saved during idle, **回到倾听** takes you back to your place in the listening gesture. NRIG includes the layered source, rig, revisions and accepted feedback with its related conversation. Reference images, unsent drafts and review selections stay local. Opening an NRIG starts a separate project. Pair a reference locally in **一起改** with **添加参考图** or **找回原画**.
 - For **2D playback**, choose **动画 · GLB** to keep the full motion. Preview **原画幅动画** before exporting as it crops to the original frame. Idle loops and speech-driven mouths need player support. Studio works without Cubism Core and cannot open proprietary editor projects.
-- **VRM projects** save automatically on this device. Export JSON to keep edits, instructions and proposals. In **打开工程**, select the JSON and original VRM together. For playback, pair the VRMA with that same VRM.
+- **VRM projects** save automatically on your Nimi PC when connected. In local guest mode, edits stay in memory for immediate VRMA and JSON export, or choose **保存到 Nimi 工程库** in the export menu to sync to your Nimi PC. Export JSON to keep edits, instructions and proposals. In **打开工程**, select the JSON and original VRM together. For playback, pair the VRMA with that same VRM.
 
 Saving, previewing and exporting leave your companion’s appearance unchanged. Choose the work and display app in the companion’s appearance settings in Home.
 

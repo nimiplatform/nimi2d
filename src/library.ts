@@ -87,17 +87,23 @@ function text(tag: string, value: string) {
   return el;
 }
 
-export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: string) => void) {
-  const assets = scope.client.storage.assets,
-    archive = new Archive(assets);
-  const shelf = new ProjectShelf();
+export function library(open: (kind: Entry['kind'], path: string) => void) {
+  let shelf = new ProjectShelf();
   const covers = new Map<string, Promise<string>>();
   const recent = document.getElementById('recent')!;
   const empty = document.getElementById('noProjects')!;
   const search = document.getElementById('search') as HTMLInputElement;
   const kinds = Array.from(document.querySelectorAll<HTMLButtonElement>('#library [data-kind]'));
   let filter = '',
-    round = 0;
+    round = 0,
+    connected = false;
+  let activeScope: NimiAppScope | null = null;
+  function emptyMessage() {
+    if (search.value || filter) return '没有匹配的工程';
+    return connected
+      ? '保存在本机的工程会显示在这里'
+      : '打开本地文件或示例角色即可开始编辑和导出。连接 Nimi 后显示本机工程。';
+  }
   function show() {
     let count = 0;
     for (const b of recent.querySelectorAll('button')) {
@@ -108,7 +114,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       if (match) count++;
     }
     empty.hidden = count > 0;
-    empty.textContent = search.value || filter ? '没有匹配的工程' : '保存在本机的工程会显示在这里';
+    empty.textContent = emptyMessage();
   }
   search.oninput = show;
   for (const b of kinds)
@@ -117,17 +123,19 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       for (const k of kinds) k.setAttribute('aria-pressed', String(k === b));
       show();
     };
+  const rows = new WeakMap<Element, Entry>();
   const visible = new IntersectionObserver(async (items) => {
+    const scope = activeScope;
     for (const item of items) {
       if (!item.isIntersecting || !item.target.isConnected) continue;
       visible.unobserve(item.target);
       const entry = rows.get(item.target);
-      if (!entry?.cover || !entry.key) continue;
+      if (!entry?.cover || !entry.key || !scope || scope.signal.aborted) continue;
       const cover = covers.get(entry.key) ?? entry.cover();
       covers.set(entry.key, cover);
       await cover
         .then((url) => {
-          if (!item.target.isConnected || scope.signal.aborted) return;
+          if (!item.target.isConnected || activeScope !== scope || scope.signal.aborted) return;
           const image = new Image();
           image.src = url;
           image.alt = '';
@@ -138,15 +146,6 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
         });
     }
   });
-  scope.signal.addEventListener(
-    'abort',
-    () => {
-      visible.disconnect();
-      covers.clear();
-    },
-    { once: true },
-  );
-  const rows = new WeakMap<Element, Entry>();
   function tile(entry: Entry) {
     const { name, updated, motion, detail, kind, path } = entry;
     const button = document.createElement('button');
@@ -183,12 +182,38 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
     }
     return button;
   }
-  async function list() {
+  function clearPrivate() {
+    round++;
+    connected = false;
+    activeScope = null;
+    visible.disconnect();
+    covers.clear();
+    shelf = new ProjectShelf();
+    recent.replaceChildren();
+    show();
+  }
+  function showEmpty(isConnected: boolean) {
+    connected = isConnected;
+    if (!recent.childElementCount) show();
+  }
+  async function refresh(scope: NimiAppScope | null) {
+    if (!scope || scope.signal.aborted) {
+      showEmpty(false);
+      return;
+    }
     const request = ++round;
+    connected = true;
+    activeScope = scope;
+    const assets = scope.client.storage.assets;
+    const archive = new Archive(assets);
+    if (!recent.childElementCount) {
+      empty.hidden = false;
+      empty.textContent = '正在读取本机工程…';
+    }
     const [docs, illustrations] = await Promise.all([archive.list(), shelf.list(assets, scope.signal)]);
     const entries: Entry[] = [];
     for (const a of docs) {
-      if (request !== round || scope.signal.aborted) return;
+      if (request !== round || activeScope !== scope || scope.signal.aborted) return;
       const base = { path: a.relativePath, kind: 'motion' as const, updated: a.updatedAt };
       try {
         const { project: p } = await archive.open(a.relativePath);
@@ -237,7 +262,7 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
       }
       entries.push(entry);
     }
-    if (request !== round || scope.signal.aborted) return;
+    if (request !== round || activeScope !== scope || scope.signal.aborted) return;
     entries.sort((a, b) => b.updated.localeCompare(a.updated));
     distinguish(entries);
     const keys = new Set(entries.map((e) => e.key));
@@ -246,5 +271,6 @@ export function library(scope: NimiAppScope, open: (kind: Entry['kind'], path: s
     recent.replaceChildren(...entries.map(tile));
     show();
   }
-  return list;
+  show();
+  return { refresh, clearPrivate, showEmpty };
 }
