@@ -1,8 +1,10 @@
 import type {
   NimiAppScope,
+  NimiAppSessionSnapshot,
   NimiRequireRuntimeBlockedResult,
   NimiScopeChangeReason,
   NimiShellElement,
+  NimiShellEvents,
   NimiShellRequireRuntimeOptions,
 } from '@nimiplatform/app-shell';
 import type { NimiLocalAppClient } from '@nimiplatform/sdk/app';
@@ -113,6 +115,17 @@ export function classifyScopeChange(
   previousViewKey: string | null,
 ): ScopeTransition {
   const { scope, viewKey, retained, reason } = detail;
+  if (reason === 'revoked') {
+    return {
+      reason: 'revoked',
+      retained: false,
+      clearLibrary: true,
+      clearPrivate: true,
+      shouldRefreshLibrary: false,
+      showGuestEmpty: true,
+      nextViewKey: null,
+    };
+  }
   if (scope) {
     const accountSwitched = Boolean(previousViewKey && viewKey && previousViewKey !== viewKey);
     return {
@@ -122,7 +135,7 @@ export function classifyScopeChange(
       clearPrivate: accountSwitched,
       shouldRefreshLibrary: true,
       showGuestEmpty: false,
-      nextViewKey: viewKey ?? scope.viewKey ?? previousViewKey,
+      nextViewKey: viewKey ?? previousViewKey,
     };
   }
   if (retained || reason === 'transient-disconnect') {
@@ -133,7 +146,7 @@ export function classifyScopeChange(
       clearPrivate: false,
       shouldRefreshLibrary: false,
       showGuestEmpty: false,
-      nextViewKey: previousViewKey,
+      nextViewKey: viewKey ?? previousViewKey,
     };
   }
   if (reason === 'manual-disconnect') {
@@ -156,5 +169,126 @@ export function classifyScopeChange(
     shouldRefreshLibrary: false,
     showGuestEmpty: true,
     nextViewKey: null,
+  };
+}
+
+export type StudioShellLifecycleTarget = Pick<
+  NimiShellElement,
+  'snapshot' | 'addEventListener' | 'removeEventListener'
+>;
+
+export interface StudioShellController {
+  readonly getScope: () => NimiAppScope | null;
+  readonly getViewKey: () => string | null;
+  readonly isRevoked: () => boolean;
+  readonly start: () => void;
+  readonly dispose: () => void;
+}
+
+export function createStudioShellController(
+  shell: StudioShellLifecycleTarget,
+  onTransition: (scope: NimiAppScope | null, transition: ScopeTransition) => void,
+): StudioShellController {
+  const initialSnapshot = shell.snapshot;
+  let revoked = initialSnapshot.revoked;
+  let scope: NimiAppScope | null = revoked ? null : (initialSnapshot.view?.scope ?? null);
+  let lastSnapshotViewKey: string | null = revoked ? null : (initialSnapshot.view?.viewKey ?? null);
+  let accountViewKey: string | null = lastSnapshotViewKey;
+  let started = false;
+
+  function applyRevoked(forceNotify = false) {
+    const needsClear =
+      forceNotify || !revoked || scope !== null || lastSnapshotViewKey !== null || accountViewKey !== null;
+    if (!needsClear) return;
+    const transition = classifyScopeChange(
+      { scope: null, viewKey: null, retained: false, reason: 'revoked' },
+      accountViewKey,
+    );
+    revoked = true;
+    scope = null;
+    lastSnapshotViewKey = null;
+    accountViewKey = null;
+    onTransition(null, transition);
+  }
+
+  function syncSnapshot(snapshot: NimiAppSessionSnapshot, options?: { readonly forceRevoked?: boolean }) {
+    if (options?.forceRevoked || snapshot.revoked) {
+      applyRevoked();
+      return;
+    }
+
+    const nextView = snapshot.view;
+    const nextScope = nextView?.scope ?? null;
+    const nextSnapshotViewKey = nextView?.viewKey ?? null;
+    const signedOutWithRetainedAccount =
+      nextScope === null && snapshot.identity.status === 'signed-out' && accountViewKey !== null;
+
+    if (nextScope === scope && nextSnapshotViewKey === lastSnapshotViewKey && !signedOutWithRetainedAccount) {
+      revoked = false;
+      return;
+    }
+
+    const disconnectReason = snapshot.runtime.status === 'disconnected' ? snapshot.runtime.reason : undefined;
+    const retained = nextScope === null && nextSnapshotViewKey !== null && nextSnapshotViewKey === accountViewKey;
+    const reason: NimiScopeChangeReason =
+      nextScope !== null
+        ? 'connected'
+        : snapshot.identity.status === 'signed-out'
+          ? 'signed-out'
+          : disconnectReason === 'manual-disconnect'
+            ? 'manual-disconnect'
+            : retained
+              ? 'transient-disconnect'
+              : 'session-changed';
+
+    const transition = classifyScopeChange(
+      { scope: nextScope, viewKey: nextSnapshotViewKey, retained, reason },
+      accountViewKey,
+    );
+    revoked = false;
+    scope = nextScope;
+    lastSnapshotViewKey = nextSnapshotViewKey;
+    accountViewKey = transition.nextViewKey;
+    onTransition(nextScope, transition);
+  }
+
+  const onScopeChange = (event: NimiShellEvents['nimi:scope-change']) => {
+    syncSnapshot(shell.snapshot, { forceRevoked: event.detail.reason === 'revoked' });
+  };
+  const onRevoked = () => {
+    syncSnapshot(shell.snapshot, { forceRevoked: true });
+  };
+  const onReady = (event: NimiShellEvents['nimi:ready']) => {
+    syncSnapshot(shell.snapshot ?? event.detail.snapshot);
+  };
+  const onStateChange = (event: NimiShellEvents['nimi:state-change']) => {
+    syncSnapshot(shell.snapshot ?? event.detail.snapshot);
+  };
+
+  return {
+    getScope: () => scope,
+    getViewKey: () => accountViewKey,
+    isRevoked: () => revoked,
+    start() {
+      if (started) return;
+      started = true;
+      shell.addEventListener('nimi:scope-change', onScopeChange);
+      shell.addEventListener('nimi:revoked', onRevoked);
+      shell.addEventListener('nimi:ready', onReady);
+      shell.addEventListener('nimi:state-change', onStateChange);
+      if (shell.snapshot.revoked) {
+        applyRevoked(true);
+      } else {
+        syncSnapshot(shell.snapshot);
+      }
+    },
+    dispose() {
+      if (!started) return;
+      started = false;
+      shell.removeEventListener('nimi:scope-change', onScopeChange);
+      shell.removeEventListener('nimi:revoked', onRevoked);
+      shell.removeEventListener('nimi:ready', onReady);
+      shell.removeEventListener('nimi:state-change', onStateChange);
+    },
   };
 }

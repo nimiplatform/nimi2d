@@ -2,11 +2,11 @@ import { waitForNimiShell, type NimiAppScope, type NimiShellRequireRuntimeOption
 import { createEditor, notice, report } from './editor';
 import { library } from './library';
 import {
-  classifyScopeChange,
+  createStudioShellController,
   isDesktopEnvironment,
   requireStudioRuntime,
   requireStudioSlots,
-  type ScopeChangeInput,
+  type ScopeTransition,
 } from './nimi-runtime';
 import './studio.css';
 
@@ -14,10 +14,10 @@ const shell = await waitForNimiShell();
 const home = document.getElementById('homeTab')!;
 const motion = document.getElementById('motionTab')!;
 const rig = document.getElementById('rigTab')!;
-let scope: NimiAppScope | null = shell.scope;
-let viewKey: string | null = scope?.viewKey ?? null;
 let art: ReturnType<(typeof import('./rig/index'))['mountRigStudio']> | undefined;
 let loadingArt: Promise<ReturnType<(typeof import('./rig/index'))['mountRigStudio']>> | undefined;
+
+const studioShell = createStudioShellController(shell, applyScopeTransition);
 
 const requireScope = (options: NimiShellRequireRuntimeOptions, signal?: AbortSignal) =>
   requireStudioRuntime(shell, options, signal);
@@ -26,10 +26,11 @@ const requireSlots = (feature: string, slotIds: readonly string[], signal?: Abor
   requireStudioSlots(shell, feature, slotIds, signal);
 
 function refreshLibrary() {
-  if (!scope || scope.signal.aborted) return;
+  const activeScope = studioShell.getScope();
+  if (!activeScope || activeScope.signal.aborted) return;
   if (!document.getElementById('library')!.hidden) {
-    void shelf.refresh(scope).catch((error) => {
-      if (scope && !scope.signal.aborted) report(error);
+    void shelf.refresh(activeScope).catch((error) => {
+      if (studioShell.getScope() === activeScope && !activeScope.signal.aborted) report(error);
     });
   }
 }
@@ -69,7 +70,7 @@ async function artwork() {
   loadingArt ??= import('./rig/index')
     .then(({ mountRigStudio }) => {
       art = mountRigStudio(document.getElementById('rig')!, refreshLibrary, {
-        getScope: () => scope,
+        getScope: () => studioShell.getScope(),
         requireScope,
         requireSlots,
         onPrivateClosed: () => closeTab('rig'),
@@ -87,9 +88,9 @@ async function artwork() {
 
 const editor = createEditor(
   {
-    getScope: () => scope,
+    getScope: () => studioShell.getScope(),
     requireScope,
-    isDesktopCarrier: () => isDesktopEnvironment(shell, scope),
+    isDesktopCarrier: () => isDesktopEnvironment(shell, studioShell.getScope()),
     onPrivateClosed: () => closeTab('motion'),
   },
   () => switchTab('motion'),
@@ -145,38 +146,20 @@ files.onchange = () => {
   else editor.importFiles(items);
 };
 
-function applyScopeChange(detail: ScopeChangeInput) {
-  const transition = classifyScopeChange(detail, viewKey);
-  scope = detail.scope;
-  viewKey = transition.nextViewKey;
-
+function applyScopeTransition(nextScope: NimiAppScope | null, transition: ScopeTransition) {
   if (transition.clearLibrary) shelf.clearPrivate();
-  editor.onScopeChange(scope, transition.reason, transition.retained, transition.clearPrivate);
-  art?.onScopeChange(scope, transition.reason, transition.retained, transition.clearPrivate);
+  editor.onScopeChange(nextScope, transition.reason, transition.retained, transition.clearPrivate);
+  art?.onScopeChange(nextScope, transition.reason, transition.retained, transition.clearPrivate);
 
-  if (transition.shouldRefreshLibrary && scope) {
+  if (transition.shouldRefreshLibrary && nextScope) {
     refreshLibrary();
   } else if (transition.showGuestEmpty) {
     shelf.showEmpty(false);
   }
 }
 
-shell.addEventListener('nimi:scope-change', (event) => {
-  applyScopeChange(event.detail);
-});
-
-shell.addEventListener('nimi:revoked', () => {
-  applyScopeChange({
-    scope: null,
-    viewKey: null,
-    retained: false,
-    reason: 'revoked',
-  });
-});
-
+studioShell.start();
 switchTab('library');
-if (scope) {
-  refreshLibrary();
-} else {
+if (!studioShell.getScope()) {
   shelf.showEmpty(false);
 }
