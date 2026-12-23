@@ -70,6 +70,7 @@ desktop:
     title_bar_style: hidden
 metadata:
   icon: assets/app-icon.png
+  release_notes: RELEASE_NOTES.md
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:1517
